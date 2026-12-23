@@ -4,7 +4,7 @@
  * realistic jump gravity, crouch, stride head-bob, step counter, and landing flow.
  */
 
-import { HUMAN, SIZE_LIMITS, formatLength, formatSpeedKmh } from './config.js?v=9';
+import { HUMAN, SIZE_LIMITS, formatLength, formatSpeedKmh } from './config.js?v=10';
 
 const Cesium = window.Cesium;
 
@@ -769,9 +769,10 @@ export class PlayerController {
     const eyeHeight = this.getCurrentEyeHeightMeters();
     const { origin, up, forward, right } = this._getSurfaceFrame();
 
-    // Dynamically adjust frustum clip planes, shadows & fog across 180 cm .. 1,500 km scales
+    // Keep frustum.near <= 0.5m (Cesium's logarithmic depth buffer handles huge far planes
+    // cleanly, whereas large near values clip Cesium's SkyBox cube faces at km scales!)
     const frustum = this.viewer.camera.frustum;
-    frustum.near = Math.max(0.1, eyeHeight * 0.045);
+    frustum.near = Math.min(0.5, Math.max(0.1, eyeHeight * 0.05));
     frustum.far = Math.max(150000, eyeHeight * 400);
     if (this.viewer.scene.fog) {
       this.viewer.scene.fog.density = 0.00014 / Math.max(1, Math.pow(s, 0.85));

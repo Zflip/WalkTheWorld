@@ -4,7 +4,7 @@
  * 1:1 Metric Demo Calibration Plaza, Sun/Lighting, Quality presets, and Geocoding.
  */
 
-import { DEMO_ORIGIN } from './config.js?v=9';
+import { DEMO_ORIGIN } from './config.js?v=10';
 
 const Cesium = window.Cesium;
 
@@ -155,7 +155,8 @@ export class WorldManager {
    * so stars are clearly visible at night, dusk, space, or when Stars Mode is on.
    */
   _createStarfieldSkyBox() {
-    const faceSize = this.isMobile ? 512 : 768;
+    // Power-of-two cube map dimensions for crisp mipmaps & seamless edges on all GPUs
+    const faceSize = this.isMobile ? 512 : 1024;
     const faceKeys = ['positiveX', 'negativeX', 'positiveY', 'negativeY', 'positiveZ', 'negativeZ'];
     const sources = {};
 
@@ -375,19 +376,24 @@ export class WorldManager {
       scene.skyBox.show = showStars;
     }
 
-    // Dynamic sky background color (used during clear daytime when SkyBox is hidden)
-    const bgR = 0.02 + 0.27 * dayFactor + 0.16 * twilightFactor;
-    const bgG = 0.04 + 0.50 * dayFactor + 0.05 * twilightFactor;
-    const bgB = 0.10 + 0.76 * dayFactor - 0.06 * twilightFactor;
-    scene.backgroundColor = new Cesium.Color(
-      Math.min(1, bgR),
-      Math.min(1, bgG),
-      Math.min(1, bgB),
-      1.0
-    );
+    // Dynamic sky background color (deep cosmos whenever stars are shown so no blue patches can bleed through)
+    if (showStars) {
+      scene.backgroundColor = Cesium.Color.fromCssColorString('#030714');
+    } else {
+      const bgR = 0.02 + 0.27 * dayFactor + 0.16 * twilightFactor;
+      const bgG = 0.04 + 0.50 * dayFactor + 0.05 * twilightFactor;
+      const bgB = 0.10 + 0.76 * dayFactor - 0.06 * twilightFactor;
+      scene.backgroundColor = new Cesium.Color(
+        Math.min(1, bgR),
+        Math.min(1, bgG),
+        Math.min(1, bgB),
+        1.0
+      );
+    }
 
     if (scene.skyAtmosphere) {
-      const showAtmo = !this.alwaysShowStars && sunElev > -0.10;
+      // Hide skyAtmosphere when showing stars so no hard curved blue band cuts across the starfield
+      const showAtmo = !showStars && sunElev > 0.05;
       scene.skyAtmosphere.show = showAtmo;
       if (showAtmo) {
         scene.skyAtmosphere.hueShift = -0.06 * twilightFactor;
