@@ -469,7 +469,8 @@ export class WorldManager {
 
     try {
       const h = scene.sampleHeight(cartographic);
-      if (Number.isFinite(h)) {
+      // Reject bogus low-LOD Earth-sphere chord hits (e.g. -8,900 m underground)
+      if (Number.isFinite(h) && h > -450 && h < 9000) {
         return h;
       }
     } catch {
@@ -509,7 +510,10 @@ export class WorldManager {
         new Cesium.Cartographic(cartographic.longitude, cartographic.latitude, 0),
       ]);
       if (results && results[0] && Number.isFinite(results[0].height)) {
-        return results[0].height;
+        const h = results[0].height;
+        if (h > -450 && h < 9000) {
+          return h;
+        }
       }
     } catch {
       // Fallback to synchronous sampleHeight

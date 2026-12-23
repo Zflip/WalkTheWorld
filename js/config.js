@@ -59,11 +59,11 @@ export function formatSpeedKmh(kmh) {
 }
 
 export const DEFAULT_CESIUM_ION_TOKEN =
-  'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJub25jZSI6IkQ0SlotYVFhZXJWVk9JWmciLCJqdGkiOiJiMzFiZTNiNC0yNmUzLTQwNWItOTc2Ni05NGVmNjY4NjNmMTMiLCJpZCI6NTc0MDU0LCJzdWIiOiJ6ZmxpcCIsImlzcyI6Imh0dHBzOi8vYXBpLmNlc2l1bS5jb20iLCJhdWQiOiJXYWxrVGhlV29ybGQiLCJpYXQiOjE3OTgwNjQ5OTJ9.XOCmzOzMPKO165rz_9Q_kxzqM2VbEnctE8PdiEjupOg';
+  'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJub25jZSI6IkNwUHo4MzdKc1NFdmRnX3MiLCJqdGkiOiJiMzFiZTNiNC0yNmUzLTQwNWItOTc2Ni05NGVmNjY4NjNmMTMiLCJpZCI6NTc0MDU0LCJzdWIiOiJ6ZmxpcCIsImlzcyI6Imh0dHBzOi8vYXBpLmNlc2l1bS5jb20iLCJhdWQiOiJXYWxrVGhlV29ybGQiLCJpYXQiOjE3OTgwNjUzNzZ9.MuCnxINkzjsPyXBKzuqPfMvRVvY4yfCaz_Es6trAdpM';
 
 export const STORAGE_KEYS = {
   GOOGLE_API_KEY: 'stride180_google_api_key',
-  CESIUM_ION_TOKEN: 'stride180_cesium_ion_token_v2',
+  CESIUM_ION_TOKEN: 'stride180_cesium_ion_token_v3',
   LAST_MODE: 'stride180_last_mode',
   LAST_PLACE: 'stride180_last_place',
 };
