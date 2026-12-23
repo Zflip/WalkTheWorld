@@ -1,0 +1,628 @@
+/**
+ * Stride 180 — World Manager
+ * Handles CesiumJS Viewer, Google Photorealistic 3D Tiles (API Key or Cesium Ion),
+ * 1:1 Metric Demo Calibration Plaza, Sun/Lighting, Quality presets, and Geocoding.
+ */
+
+import { DEMO_ORIGIN } from './config.js';
+
+const Cesium = window.Cesium;
+
+export class WorldManager {
+  constructor(containerId) {
+    this.containerId = containerId;
+    this.viewer = null;
+    this.googleTileset = null;
+    this.demoEntities = [];
+    this.demoColliders = []; // Analytical surfaces & walls for Demo Plaza
+    this.demoEnuMatrix = null;
+    this.demoInverseEnu = null;
+    this.osmLayer = null;
+
+    this.mode = 'none'; // 'google' | 'ion' | 'demo'
+    this.googleApiKey = '';
+    this.ionToken = '';
+    this.quality = 'auto';
+    this.sunHour = 14;
+    this.isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || window.innerWidth <= 768;
+
+    this._initViewer();
+  }
+
+  _initViewer() {
+    // Prevent default Cesium Ion request before user supplies a key
+    Cesium.Ion.defaultAccessToken = '';
+
+    this.viewer = new Cesium.Viewer(this.containerId, {
+      baseLayer: false,
+      animation: false,
+      baseLayerPicker: false,
+      fullscreenButton: false,
+      geocoder: false,
+      homeButton: false,
+      infoBox: false,
+      sceneModePicker: false,
+      selectionIndicator: false,
+      timeline: false,
+      navigationHelpButton: false,
+      shouldAnimate: true,
+      requestRenderMode: false,
+      msaaSamples: this.isMobile ? 1 : 4,
+      contextOptions: {
+        webgl: {
+          alpha: false,
+          antialias: !this.isMobile,
+          powerPreference: 'high-performance',
+        },
+      },
+    });
+
+    const { scene, camera } = this.viewer;
+
+    // Disable default Cesium camera input; our 180 cm controller owns all input
+    const ctrl = scene.screenSpaceCameraController;
+    ctrl.enableRotate = false;
+    ctrl.enableTranslate = false;
+    ctrl.enableZoom = false;
+    ctrl.enableTilt = false;
+    ctrl.enableLook = false;
+
+    // Crisp human-scale near plane so walls/doors/curbs don't clip
+    camera.frustum.near = 0.1;
+    camera.frustum.far = 150000.0;
+    this.updateFov();
+
+    // Sky & lighting polish
+    scene.skyAtmosphere.show = true;
+    scene.sun.show = true;
+    scene.moon.show = false;
+    scene.fog.enabled = true;
+    scene.fog.density = 0.00018;
+    scene.globe.enableLighting = false;
+    scene.globe.baseColor = Cesium.Color.fromCssColorString('#1e293b');
+    scene.backgroundColor = Cesium.Color.fromCssColorString('#0f172a');
+
+    // Performance scaling for phones
+    this.viewer.resolutionScale = this.isMobile
+      ? Math.min(window.devicePixelRatio || 1, 1.5)
+      : Math.min(window.devicePixelRatio || 1, 2.0);
+
+    // Increase concurrent tile requests to Google's 3D Tiles server
+    Cesium.RequestScheduler.requestsByServer['tile.googleapis.com:443'] = 18;
+
+    this.setSunHour(this.sunHour);
+
+    window.addEventListener('resize', () => this.updateFov());
+  }
+
+  updateFov() {
+    if (!this.viewer) return;
+    const isPortrait = window.innerHeight > window.innerWidth;
+    // Slightly wider FOV on portrait phones so horizontal view feels natural
+    const fovDeg = isPortrait ? 76 : 68;
+    this.viewer.camera.frustum.fov = Cesium.Math.toRadians(fovDeg);
+  }
+
+  getRecommendedSSE() {
+    if (this.quality === 'high') return 6;
+    if (this.quality === 'balanced') return 12;
+    if (this.quality === 'mobile') return 20;
+    // Auto
+    return this.isMobile ? 16 : 8;
+  }
+
+  setQuality(quality) {
+    this.quality = quality;
+    if (this.googleTileset) {
+      this.googleTileset.maximumScreenSpaceError = this.getRecommendedSSE();
+    }
+    if (quality === 'mobile') {
+      this.viewer.resolutionScale = 1.0;
+    } else if (quality === 'high') {
+      this.viewer.resolutionScale = Math.min(window.devicePixelRatio || 1, 2.0);
+    } else {
+      this.viewer.resolutionScale = this.isMobile
+        ? Math.min(window.devicePixelRatio || 1, 1.35)
+        : Math.min(window.devicePixelRatio || 1, 1.75);
+    }
+  }
+
+  setSunHour(hour) {
+    this.sunHour = hour;
+    const now = new Date();
+    const wholeHour = Math.floor(hour);
+    const mins = Math.round((hour - wholeHour) * 60);
+    // Use summer solstice-ish bright sun angle at UTC shifted roughly by longitude if available
+    const date = new Date(Date.UTC(now.getUTCFullYear(), 5, 21, wholeHour, mins, 0));
+    this.viewer.clock.currentTime = Cesium.JulianDate.fromDate(date);
+    this.viewer.clock.shouldAnimate = false;
+  }
+
+  _clearCurrentWorld() {
+    if (this.googleTileset) {
+      this.viewer.scene.primitives.remove(this.googleTileset);
+      if (!this.googleTileset.isDestroyed()) {
+        this.googleTileset.destroy();
+      }
+      this.googleTileset = null;
+    }
+
+    for (const entity of this.demoEntities) {
+      this.viewer.entities.remove(entity);
+    }
+    this.demoEntities = [];
+    this.demoColliders = [];
+
+    if (this.osmLayer) {
+      this.viewer.imageryLayers.remove(this.osmLayer, true);
+      this.osmLayer = null;
+    }
+  }
+
+  /**
+   * Load Google Photorealistic 3D Tiles directly using a Google Maps API Key.
+   */
+  async loadGoogle3DTiles(apiKey) {
+    const cleanKey = (apiKey || '').trim();
+    if (!cleanKey) {
+      throw new Error('Please enter a valid Google Maps API key with Map Tiles API enabled.');
+    }
+
+    this._clearCurrentWorld();
+    this.googleApiKey = cleanKey;
+    Cesium.GoogleMaps.defaultApiKey = cleanKey;
+
+    // Validate key & create Google Photorealistic 3D Tileset
+    const tileset = await Cesium.createGooglePhotorealistic3DTileset(
+      {
+        key: cleanKey,
+        onlyUsingWithGoogleGeocoder: true,
+      },
+      {
+        maximumScreenSpaceError: this.getRecommendedSSE(),
+        showCreditsOnScreen: true,
+        cacheBytes: this.isMobile ? 256 * 1024 * 1024 : 512 * 1024 * 1024,
+        maximumCacheOverflowBytes: this.isMobile ? 128 * 1024 * 1024 : 512 * 1024 * 1024,
+      }
+    );
+
+    this.viewer.scene.globe.show = false;
+    this.googleTileset = this.viewer.scene.primitives.add(tileset);
+    this.mode = 'google';
+    return tileset;
+  }
+
+  /**
+   * Load Google Photorealistic 3D Tiles via Cesium Ion Token (Asset 2275207).
+   */
+  async loadGoogleViaCesiumIon(ionToken) {
+    const cleanToken = (ionToken || '').trim();
+    if (!cleanToken) {
+      throw new Error('Please enter a valid Cesium Ion access token.');
+    }
+
+    this._clearCurrentWorld();
+    this.ionToken = cleanToken;
+    Cesium.Ion.defaultAccessToken = cleanToken;
+
+    const tileset = await Cesium.Cesium3DTileset.fromIonAssetId(2275207, {
+      maximumScreenSpaceError: this.getRecommendedSSE(),
+      showCreditsOnScreen: true,
+      cacheBytes: this.isMobile ? 256 * 1024 * 1024 : 512 * 1024 * 1024,
+    });
+
+    this.viewer.scene.globe.show = false;
+    this.googleTileset = this.viewer.scene.primitives.add(tileset);
+    this.mode = 'ion';
+    return tileset;
+  }
+
+  /**
+   * Load the 1:1 Metric Calibration Demo Plaza so users can test 180 cm walking
+   * immediately on PC or Phone even before pasting a Google API key.
+   */
+  async loadDemoPlaza() {
+    this._clearCurrentWorld();
+    this.mode = 'demo';
+
+    const { scene, imageryLayers } = this.viewer;
+    scene.globe.show = true;
+
+    try {
+      const osm = new Cesium.OpenStreetMapImageryProvider({
+        url: 'https://tile.openstreetmap.org/',
+      });
+      this.osmLayer = imageryLayers.addImageryProvider(osm);
+    } catch {
+      // Fallback gracefully to solid globe color if offline
+    }
+
+    const originCartesian = Cesium.Cartesian3.fromDegrees(
+      DEMO_ORIGIN.lon,
+      DEMO_ORIGIN.lat,
+      DEMO_ORIGIN.approxHeight
+    );
+    this.demoEnuMatrix = Cesium.Transforms.eastNorthUpToFixedFrame(originCartesian);
+    this.demoInverseEnu = Cesium.Matrix4.inverse(this.demoEnuMatrix, new Cesium.Matrix4());
+
+    this._buildDemoArchitecture();
+  }
+
+  _demoLocalToWorld(east, north, up) {
+    return Cesium.Matrix4.multiplyByPoint(
+      this.demoEnuMatrix,
+      new Cesium.Cartesian3(east, north, up),
+      new Cesium.Cartesian3()
+    );
+  }
+
+  _addDemoBox(east, north, bottomUp, sx, sy, sz, colorCss, options = {}) {
+    const center = this._demoLocalToWorld(east, north, bottomUp + sz / 2);
+    const hpr = new Cesium.HeadingPitchRoll(
+      Cesium.Math.toRadians(options.headingDeg || 0),
+      0,
+      0
+    );
+    const orientation = Cesium.Transforms.headingPitchRollQuaternion(center, hpr);
+
+    const material = options.material || Cesium.Color.fromCssColorString(colorCss);
+    const entity = this.viewer.entities.add({
+      position: center,
+      orientation,
+      box: {
+        dimensions: new Cesium.Cartesian3(sx, sy, sz),
+        material,
+        outline: options.outline ?? false,
+        outlineColor: Cesium.Color.fromCssColorString(options.outlineColor || 'rgba(0,0,0,0.28)'),
+      },
+    });
+    this.demoEntities.push(entity);
+
+    if (options.collide !== false) {
+      this.demoColliders.push({
+        minE: east - sx / 2,
+        maxE: east + sx / 2,
+        minN: north - sy / 2,
+        maxN: north + sy / 2,
+        topU: bottomUp + sz,
+        bottomU: bottomUp,
+      });
+    }
+    return entity;
+  }
+
+  _addDemoCylinder(east, north, bottomUp, length, topRadius, bottomRadius, colorCss) {
+    const center = this._demoLocalToWorld(east, north, bottomUp + length / 2);
+    const entity = this.viewer.entities.add({
+      position: center,
+      cylinder: {
+        length,
+        topRadius,
+        bottomRadius,
+        material: Cesium.Color.fromCssColorString(colorCss),
+      },
+    });
+    this.demoEntities.push(entity);
+    return entity;
+  }
+
+  _createHeightRulerMaterial() {
+    const canvas = document.createElement('canvas');
+    canvas.width = 512;
+    canvas.height = 512;
+    const ctx = canvas.getContext('2d');
+
+    ctx.fillStyle = '#142033';
+    ctx.fillRect(0, 0, 512, 512);
+
+    // Subtle vertical stripes
+    ctx.fillStyle = 'rgba(255,255,255,0.03)';
+    for (let x = 0; x < 512; x += 32) {
+      ctx.fillRect(x, 0, 16, 512);
+    }
+
+    // Ruler spans 0.0 m (bottom) to 3.0 m (top)
+    const maxM = 3.0;
+    const drawMark = (meters, label, color, thick = false) => {
+      const y = 512 - (meters / maxM) * 512;
+      ctx.fillStyle = color;
+      ctx.fillRect(0, y - (thick ? 3 : 1), 512, thick ? 6 : 2);
+      ctx.font = thick ? 'bold 26px sans-serif' : '600 20px sans-serif';
+      ctx.fillStyle = color;
+      ctx.fillText(label, 20, y - 8);
+    };
+
+    drawMark(0.5, '50 cm — Bench Seat', '#94a3b8');
+    drawMark(1.05, '105 cm — Crouch Eyes', '#f59e0b', true);
+    drawMark(1.46, '146 cm — Sedan Roof', '#cbd5e1');
+    drawMark(1.68, '168 cm — YOUR EYE LEVEL', '#38bdf8', true);
+    drawMark(1.80, '180 cm — YOUR HEAD TOP', '#34d399', true);
+    drawMark(2.10, '210 cm — Standard Door', '#e2e8f0');
+    drawMark(2.60, '260 cm — Shop Awning', '#94a3b8');
+
+    return new Cesium.ImageMaterialProperty({
+      image: canvas,
+      transparent: false,
+    });
+  }
+
+  _buildDemoArchitecture() {
+    // 1. Plaza stone floor (80m x 80m, slightly above ellipsoid so no z-fighting)
+    this._addDemoBox(0, 0, -0.25, 86, 86, 0.25, '#334155', { collide: false });
+    // Central light stone square (28m x 28m)
+    this._addDemoBox(0, 4, -0.02, 28, 28, 0.04, '#64748b', { collide: false });
+    // Street roadway running East-West at north = -14m
+    this._addDemoBox(0, -15, -0.01, 84, 9, 0.03, '#1e293b', { collide: false });
+    // Crosswalk stripes (real 3m long x 0.5m wide)
+    for (let i = -3; i <= 3; i++) {
+      this._addDemoBox(i * 1.1, -15, 0.02, 0.55, 3.6, 0.02, '#e2e8f0', { collide: false });
+    }
+    // Sidewalk curb (15 cm high!)
+    this._addDemoBox(0, -9.8, 0, 84, 1.4, 0.15, '#94a3b8', { outline: true });
+
+    // 2. 180 cm Calibration Height Wall (6m North of spawn)
+    this._addDemoBox(0, 7.5, 0, 3.8, 0.35, 3.0, '#1e293b', {
+      material: this._createHeightRulerMaterial(),
+      outline: true,
+    });
+
+    // 3. Walkable 10-Step Grand Staircase & Elevated Overlook Terrace (East side)
+    // Each step: 20 cm rise, 45 cm tread => rises to 2.0 m terrace!
+    for (let step = 0; step < 10; step++) {
+      const h = (step + 1) * 0.20;
+      const eastPos = 10.5 + step * 0.45;
+      this._addDemoBox(eastPos, 4, 0, 0.48, 4.5, h, step % 2 === 0 ? '#cbd5e1' : '#94a3b8', {
+        outline: true,
+      });
+    }
+    // Overlook Terrace Deck at +2.0 m
+    this._addDemoBox(18.0, 4, 0, 6.2, 10.0, 2.0, '#64748b', { outline: true });
+    // Low safety parapet around terrace (1.05 m waist height)
+    this._addDemoBox(20.95, 4, 2.0, 0.25, 10.0, 1.05, '#cbd5e1');
+    this._addDemoBox(18.0, 8.85, 2.0, 6.2, 0.25, 1.05, '#cbd5e1');
+    this._addDemoBox(18.0, -0.85, 2.0, 6.2, 0.25, 1.05, '#cbd5e1');
+
+    // 4. True-to-Scale Buildings around the plaza (3.2m per floor, 2.1m doorways)
+    // North Building (4 stories = 13.5m tall)
+    this._addDemoBox(0, 24, 0, 24, 10, 13.5, '#475569', { outline: true });
+    // Shopfront ground-floor facade accent & doorway (2.1m tall x 1.1m wide)
+    this._addDemoBox(0, 18.92, 0, 1.15, 0.16, 2.10, '#0f172a', { collide: false });
+    this._addDemoBox(0, 18.88, 2.15, 1.6, 0.18, 0.14, '#e2e8f0', { collide: false });
+    // Shop awning at 2.65m height (walkable underneath!)
+    this._addDemoBox(0, 18.1, 2.65, 8.0, 1.8, 0.12, '#dc2626', { collide: false });
+    // Upper floor windows
+    for (let floor = 1; floor <= 3; floor++) {
+      for (let wx = -8; wx <= 8; wx += 4) {
+        this._addDemoBox(wx, 18.96, floor * 3.2 + 0.9, 1.8, 0.1, 1.7, '#93c5fd', { collide: false });
+      }
+    }
+
+    // West Building (5 stories = 16.5m)
+    this._addDemoBox(-23, 6, 0, 11, 24, 16.5, '#64748b', { outline: true });
+    this._addDemoBox(-17.42, 6, 0, 0.16, 1.15, 2.10, '#0f172a', { collide: false });
+    this._addDemoBox(-16.5, 6, 2.70, 1.8, 7.5, 0.12, '#2563eb', { collide: false });
+
+    // South Building across the street (6 stories = 20m)
+    this._addDemoBox(-10, -29, 0, 18, 12, 20.0, '#334155', { outline: true });
+    this._addDemoBox(14, -29, 0, 16, 12, 14.5, '#475569', { outline: true });
+
+    // 5. True-to-Scale Sedan Cars on the street (4.5m x 1.82m x 1.46m tall)
+    const addCar = (e, n, color) => {
+      // Lower body (0.88m)
+      this._addDemoBox(e, n, 0.22, 4.5, 1.82, 0.68, color, { outline: true });
+      // Cabin (up to 1.46m — shorter than a 180 cm person!)
+      this._addDemoBox(e - 0.15, n, 0.90, 2.35, 1.56, 0.56, '#1e293b', { outline: true });
+      // Wheels
+      this._addDemoCylinder(e - 1.35, n - 0.85, 0, 0.24, 0.34, 0.34, '#0f172a');
+      this._addDemoCylinder(e + 1.35, n - 0.85, 0, 0.24, 0.34, 0.34, '#0f172a');
+    };
+    addCar(-7.5, -13.0, '#ef4444');
+    addCar(8.5, -16.8, '#3b82f6');
+
+    // 6. Park Benches (0.45m seat height, 1.8m wide)
+    const addBench = (e, n) => {
+      this._addDemoBox(e, n, 0.42, 1.8, 0.52, 0.08, '#b45309', { outline: true });
+      this._addDemoBox(e, n + 0.24, 0.45, 1.8, 0.08, 0.45, '#92400e', { collide: false });
+      this._addDemoBox(e - 0.72, n, 0, 0.1, 0.45, 0.42, '#1e293b', { collide: false });
+      this._addDemoBox(e + 0.72, n, 0, 0.1, 0.45, 0.42, '#1e293b', { collide: false });
+    };
+    addBench(-6.5, 3.5);
+    addBench(-6.5, 9.5);
+    addBench(6.5, -4.5);
+
+    // 7. Streetlamps (5.2m tall) & Trees (6.5m tall)
+    const lampSpots = [[-9, -8.5], [9, -8.5], [-9, 13], [9, 13]];
+    for (const [le, ln] of lampSpots) {
+      this._addDemoCylinder(le, ln, 0, 5.2, 0.06, 0.11, '#334155');
+      this._addDemoBox(le, ln, 5.2, 0.45, 0.45, 0.25, '#fef08a', { collide: false });
+    }
+
+    const treeSpots = [[-12, -3], [-12, 11], [12, 14], [14, -7]];
+    for (const [te, tn] of treeSpots) {
+      this._addDemoCylinder(te, tn, 0, 2.4, 0.18, 0.26, '#78350f');
+      this._addDemoCylinder(te, tn, 2.2, 4.2, 0.4, 2.2, '#15803d');
+    }
+  }
+
+  /**
+   * Sample ground height at a given Cartographic position (radians).
+   * In Google 3D Maps mode: uses Cesium's scene.sampleHeight against the 3D tiles mesh.
+   * In Demo mode: uses exact analytical heights for our 1:1 metric plaza & stairs.
+   */
+  sampleGroundHeight(cartographic, excludeObjects = [], currentFeetHeight = 0) {
+    if (this.mode === 'demo' && this.demoInverseEnu) {
+      return this._sampleDemoGroundHeight(cartographic, currentFeetHeight);
+    }
+
+    const { scene } = this.viewer;
+    if (!scene.sampleHeightSupported) return undefined;
+
+    // Temporarily hide excluded entities synchronously so scene.sampleHeight
+    // never samples the player's own 3rd-person avatar geometry.
+    const hidden = [];
+    for (const obj of excludeObjects) {
+      if (obj && obj.show) {
+        obj.show = false;
+        hidden.push(obj);
+      }
+    }
+
+    try {
+      const h = scene.sampleHeight(cartographic);
+      if (Number.isFinite(h)) {
+        return h;
+      }
+    } catch {
+      // Ignore transient pick errors while tiles stream
+    } finally {
+      for (const obj of hidden) {
+        obj.show = true;
+      }
+    }
+    return undefined;
+  }
+
+  /**
+   * Async high-detail ground sampling (traverses highest-LOD 3D tiles at a point).
+   * Ideal for spawning, teleporting, and ground-snap rescue.
+   */
+  async sampleMostDetailedHeight(cartographic, excludeObjects = []) {
+    if (this.mode === 'demo') {
+      return this.sampleGroundHeight(cartographic, excludeObjects, 0);
+    }
+
+    const { scene } = this.viewer;
+    if (!scene.sampleHeightSupported || typeof scene.sampleHeightMostDetailed !== 'function') {
+      return this.sampleGroundHeight(cartographic, excludeObjects, 0);
+    }
+
+    const hidden = [];
+    for (const obj of excludeObjects) {
+      if (obj && obj.show) {
+        obj.show = false;
+        hidden.push(obj);
+      }
+    }
+
+    try {
+      const results = await scene.sampleHeightMostDetailed([
+        new Cesium.Cartographic(cartographic.longitude, cartographic.latitude, 0),
+      ]);
+      if (results && results[0] && Number.isFinite(results[0].height)) {
+        return results[0].height;
+      }
+    } catch {
+      // Fallback to synchronous sampleHeight
+    } finally {
+      for (const obj of hidden) {
+        obj.show = true;
+      }
+    }
+
+    return this.sampleGroundHeight(cartographic, excludeObjects, 0);
+  }
+
+  areTilesLoaded() {
+    if (this.mode === 'demo') return true;
+    return Boolean(this.googleTileset && this.googleTileset.tilesLoaded);
+  }
+
+  _sampleDemoGroundHeight(cartographic, currentFeetHeight) {
+    const worldPos = Cesium.Cartesian3.fromRadians(
+      cartographic.longitude,
+      cartographic.latitude,
+      0
+    );
+    const local = Cesium.Matrix4.multiplyByPoint(
+      this.demoInverseEnu,
+      worldPos,
+      new Cesium.Cartesian3()
+    );
+
+    const e = local.x;
+    const n = local.y;
+    const pad = 0.28; // Player shoulder radius
+
+    let highestWalkable = 0.0;
+    let blockedWall = null;
+
+    for (const c of this.demoColliders) {
+      if (e >= c.minE - pad && e <= c.maxE + pad && n >= c.minN - pad && n <= c.maxN + pad) {
+        if (c.topU <= currentFeetHeight + 1.25) {
+          if (c.topU > highestWalkable) {
+            highestWalkable = c.topU;
+          }
+        } else {
+          // Tall structure (wall/building)
+          if (blockedWall === null || c.topU > blockedWall) {
+            blockedWall = c.topU;
+          }
+        }
+      }
+    }
+
+    // Return wall height if colliding with a building so player wall-slide detects it
+    return blockedWall !== null ? blockedWall : DEMO_ORIGIN.approxHeight + highestWalkable;
+  }
+
+  /**
+   * Geocode a place query or "lat, lon" string into { name, lat, lon }.
+   */
+  async geocodeQuery(query) {
+    const trimmed = (query || '').trim();
+    if (!trimmed) throw new Error('Enter a city, address, or coordinates.');
+
+    // 1. Direct "lat, lon" parser
+    const coordMatch = trimmed.match(/^(-?\d+(?:\.\d+)?)\s*[,\s]\s*(-?\d+(?:\.\d+)?)$/);
+    if (coordMatch) {
+      const lat = parseFloat(coordMatch[1]);
+      const lon = parseFloat(coordMatch[2]);
+      if (lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180) {
+        return {
+          name: `${lat.toFixed(4)}, ${lon.toFixed(4)}`,
+          lat,
+          lon,
+          headingDeg: 0,
+        };
+      }
+    }
+
+    // 2. If user provided a Google Maps API key, try Google Geocoding API first
+    if (this.googleApiKey) {
+      try {
+        const url = `https://maps.googleapis.com/maps/api/geocode/json?address=${encodeURIComponent(trimmed)}&key=${encodeURIComponent(this.googleApiKey)}`;
+        const res = await fetch(url);
+        if (res.ok) {
+          const data = await res.json();
+          if (data.status === 'OK' && data.results && data.results.length > 0) {
+            const first = data.results[0];
+            return {
+              name: first.formatted_address.split(',').slice(0, 2).join(', '),
+              lat: first.geometry.location.lat,
+              lon: first.geometry.location.lng,
+              headingDeg: 0,
+            };
+          }
+        }
+      } catch {
+        // Fall through to Nominatim if Geocoding API isn't enabled on the key
+      }
+    }
+
+    // 3. Fallback: OpenStreetMap Nominatim
+    const nomUrl = `https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(trimmed)}`;
+    const res = await fetch(nomUrl, { headers: { Accept: 'application/json' } });
+    if (!res.ok) throw new Error('Location search failed. Try pasting "lat, lon" coordinates.');
+    const results = await res.json();
+    if (!results || results.length === 0) {
+      throw new Error(`Could not find "${trimmed}". Try a nearby city or coordinates.`);
+    }
+    const r = results[0];
+    return {
+      name: (r.display_name || trimmed).split(',').slice(0, 2).join(', '),
+      lat: parseFloat(r.lat),
+      lon: parseFloat(r.lon),
+      headingDeg: 0,
+    };
+  }
+}
