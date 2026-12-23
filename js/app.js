@@ -1,5 +1,5 @@
 /**
- * Stride 180 — Main Application Entry Point
+ * WalkTheWorld — Main Application Entry Point
  * Connects WorldManager (Google 3D Maps / Demo Plaza), HumanAvatar (180 cm),
  * PlayerController, InputController (Desktop + Phone), and HUD/Modals.
  */
@@ -18,7 +18,7 @@ import { HumanAvatar } from './avatar.js';
 import { PlayerController } from './player.js';
 import { InputController } from './controls.js';
 
-class Stride180App {
+class WalkTheWorldApp {
   constructor() {
     this.world = new WorldManager('cesiumContainer');
     this.avatar = new HumanAvatar(this.world.viewer);
@@ -561,5 +561,5 @@ class Stride180App {
 
 // Boot once CesiumJS script & DOM are ready
 window.addEventListener('DOMContentLoaded', () => {
-  window.strideApp = new Stride180App();
+  window.walkTheWorldApp = new WalkTheWorldApp();
 });

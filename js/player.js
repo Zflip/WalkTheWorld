@@ -1,5 +1,5 @@
 /**
- * Stride 180 — 180 cm First-Person & Third-Person Human Physics Controller
+ * WalkTheWorld — 180 cm First-Person & Third-Person Human Physics Controller
  * Manages WGS84 ENU movement, ground clamping on Google 3D Tiles, wall sliding,
  * realistic jump gravity, crouch, stride head-bob, step counter, and landing flow.
  */

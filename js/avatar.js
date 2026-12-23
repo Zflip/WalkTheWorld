@@ -1,5 +1,5 @@
 /**
- * Stride 180 — True-to-Scale 180 cm Articulated 3D Human Avatar
+ * WalkTheWorld — True-to-Scale 180 cm Articulated 3D Human Avatar
  * Visible in 3rd-person mode so you can visually feel 180 cm scale against
  * real-world cars, doorways, sidewalks, and buildings.
  *

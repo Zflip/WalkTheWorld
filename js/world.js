@@ -1,5 +1,5 @@
 /**
- * Stride 180 — World Manager
+ * WalkTheWorld — World Manager
  * Handles CesiumJS Viewer, Google Photorealistic 3D Tiles (API Key or Cesium Ion),
  * 1:1 Metric Demo Calibration Plaza, Sun/Lighting, Quality presets, and Geocoding.
  */

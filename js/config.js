@@ -1,5 +1,5 @@
 /**
- * Stride 180 — Configuration, Human Biomechanics (180 cm), & World Presets
+ * WalkTheWorld — Configuration, Human Biomechanics (180 cm), & World Presets
  */
 
 export const HUMAN = {
@@ -62,10 +62,10 @@ export const DEFAULT_CESIUM_ION_TOKEN =
   'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJub25jZSI6IkNwUHo4MzdKc1NFdmRnX3MiLCJqdGkiOiJiMzFiZTNiNC0yNmUzLTQwNWItOTc2Ni05NGVmNjY4NjNmMTMiLCJpZCI6NTc0MDU0LCJzdWIiOiJ6ZmxpcCIsImlzcyI6Imh0dHBzOi8vYXBpLmNlc2l1bS5jb20iLCJhdWQiOiJXYWxrVGhlV29ybGQiLCJpYXQiOjE3OTgwNjUzNzZ9.MuCnxINkzjsPyXBKzuqPfMvRVvY4yfCaz_Es6trAdpM';
 
 export const STORAGE_KEYS = {
-  GOOGLE_API_KEY: 'stride180_google_api_key',
-  CESIUM_ION_TOKEN: 'stride180_cesium_ion_token_v3',
-  LAST_MODE: 'stride180_last_mode',
-  LAST_PLACE: 'stride180_last_place',
+  GOOGLE_API_KEY: 'walktheworld_google_api_key',
+  CESIUM_ION_TOKEN: 'walktheworld_cesium_ion_token',
+  LAST_MODE: 'walktheworld_last_mode',
+  LAST_PLACE: 'walktheworld_last_place',
 };
 
 export const DEMO_ORIGIN = {

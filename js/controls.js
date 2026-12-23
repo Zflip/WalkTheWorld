@@ -1,5 +1,5 @@
 /**
- * Stride 180 — Unified Desktop & Mobile Input Controller
+ * WalkTheWorld — Unified Desktop & Mobile Input Controller
  * - Desktop: Pointer Lock mouse look + click-drag fallback + WASD/Arrows/Shift/Space/C/V/F/G/M
  * - Mobile: Independent multi-touch virtual joystick (left) + drag-to-look (right)
  *           + Jump/Crouch/Run/Ground buttons + optional DeviceOrientation Gyroscope Look
