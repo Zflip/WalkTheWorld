@@ -12,7 +12,7 @@
 
   <!-- CesiumJS 1.128.0 CDN (Official Google Photorealistic 3D Tiles support) -->
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/cesium@1.128.0/Build/Cesium/Widgets/widgets.css" />
-  <link rel="stylesheet" href="./styles.css?v=6" />
+  <link rel="stylesheet" href="./styles.css?v=7" />
 </head>
 <body>
   <!-- 3D Viewport -->
@@ -50,6 +50,10 @@
     </div>
 
     <div class="hud-group hud-right">
+      <button id="btnTimePanel" class="hud-pill hud-time-btn" type="button" title="Time of Day, Stars & Sun Shadows">
+        <span id="hudTimeIcon" aria-hidden="true">🌇</span>
+        <strong id="hudTimeBadge">16:30</strong>
+      </button>
       <button id="btnSizePanel" class="hud-pill hud-size-btn" type="button" title="Change player size ([ / ] or Mouse Wheel, R to reset 180 cm)">
         <span aria-hidden="true">📏</span>
         <strong id="hudSizeBadge">180 cm</strong>
@@ -65,6 +69,45 @@
       </button>
     </div>
   </header>
+
+  <!-- Floating Non-Blocking Time of Day, Stars & Shadows Panel -->
+  <section id="timePanel" class="size-panel time-panel hidden" aria-label="Time of day, starfield, and sun shadow controls">
+    <div class="size-panel-header">
+      <div class="size-panel-title">
+        <strong>Local Solar Time: <span id="timePanelClock">16:30</span></strong>
+        <small id="timePanelPhase">Golden Afternoon</small>
+      </div>
+      <div class="size-step-btns">
+        <button id="btnTimeCycle" class="size-reset-btn time-cycle-btn" type="button" title="Play/Pause 24h day-night cycle">▶ Cycle</button>
+      </div>
+    </div>
+    <input
+      id="rangeTimeHud"
+      class="size-slider"
+      type="range"
+      min="0"
+      max="24"
+      step="0.083333"
+      value="16.5"
+      aria-label="Local time of day slider (00:00 to 24:00)"
+    />
+    <div class="size-presets-row">
+      <button class="size-preset-chip time-preset-btn" type="button" data-hour="6.25">🌅 Dawn</button>
+      <button class="size-preset-chip time-preset-btn" type="button" data-hour="12.5">☀️ Noon</button>
+      <button class="size-preset-chip time-preset-btn" type="button" data-hour="19.0">🌇 Sunset</button>
+      <button class="size-preset-chip time-preset-btn" type="button" data-hour="23.0">🌌 Night</button>
+    </div>
+    <div class="time-toggles-row">
+      <label class="time-toggle-chip">
+        <input id="checkShadows" type="checkbox" checked />
+        <span>Sun Shadows</span>
+      </label>
+      <label class="time-toggle-chip">
+        <input id="checkAlwaysStars" type="checkbox" />
+        <span>Stars in Day</span>
+      </label>
+    </div>
+  </section>
 
   <!-- Floating Non-Blocking Player Size Panel (works live while walking on PC & Phone) -->
   <section id="sizePanel" class="size-panel hidden" aria-label="Player size scaling controls">
@@ -261,8 +304,8 @@
           </label>
 
           <label class="setting-item">
-            <span>Sun Time of Day (<strong id="sunTimeLabel">14:00</strong>)</span>
-            <input id="rangeSunTime" type="range" min="6" max="20" step="0.5" value="14" />
+            <span>Sun Time of Day (<strong id="sunTimeLabel">16:30</strong>)</span>
+            <input id="rangeSunTime" type="range" min="0" max="24" step="0.25" value="16.5" />
           </label>
 
           <label class="setting-item setting-toggle">
@@ -320,6 +363,6 @@
   <!-- CesiumJS Global Script -->
   <script src="https://cdn.jsdelivr.net/npm/cesium@1.128.0/Build/Cesium/Cesium.js"></script>
   <!-- App Entry Module -->
-  <script type="module" src="./js/app.js?v=6"></script>
+  <script type="module" src="./js/app.js?v=7"></script>
 </body>
 </html>

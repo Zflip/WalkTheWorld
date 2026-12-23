@@ -295,14 +295,16 @@ html, body {
   color: #ffffff;
 }
 
-.hud-size-btn {
+.hud-size-btn,
+.hud-time-btn {
   height: 42px;
   padding: 0 11px;
   gap: 6px;
   font-variant-numeric: tabular-nums;
 }
 
-.hud-size-btn strong {
+.hud-size-btn strong,
+.hud-time-btn strong {
   font-size: 13px;
   font-weight: 700;
   white-space: nowrap;
@@ -312,6 +314,46 @@ html, body {
   background: rgba(16, 185, 129, 0.25);
   border-color: rgba(52, 211, 153, 0.65);
   color: #ecfdf5;
+}
+
+.hud-time-btn.night {
+  background: rgba(99, 102, 241, 0.28);
+  border-color: rgba(129, 140, 248, 0.65);
+  color: #eef2ff;
+}
+
+.time-toggles-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.time-toggle-chip {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 6px 8px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  font-size: 12px;
+  font-weight: 600;
+  color: #dbe3f0;
+  cursor: pointer;
+}
+
+.time-toggle-chip input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  accent-color: #38bdf8;
+  margin: 0;
+}
+
+.time-cycle-btn.active {
+  background: rgba(245, 158, 11, 0.28);
+  border-color: rgba(251, 191, 36, 0.65);
+  color: #fef3c7;
 }
 
 /* Floating Non-Blocking Size Control Panel */
@@ -1067,11 +1109,38 @@ html, body {
   }
 
   .hud-location-text strong {
-    max-width: 115px;
+    max-width: 82px;
+    font-size: 12px;
+  }
+
+  .hud-location-text small {
+    display: none;
+  }
+
+  .hud-pill {
+    padding: 5px 8px;
+    gap: 5px;
+  }
+
+  .hud-size-btn,
+  .hud-time-btn {
+    height: 36px;
+    padding: 0 8px;
+  }
+
+  .hud-size-btn strong,
+  .hud-time-btn strong {
+    font-size: 11.5px;
+  }
+
+  .hud-icon-btn {
+    min-width: 36px;
+    height: 36px;
+    font-size: 13px;
   }
 
   .compass-bar {
-    padding: 6px 10px;
+    display: none;
   }
 
   .preset-grid {
