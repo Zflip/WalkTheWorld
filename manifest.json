@@ -1,0 +1,17 @@
+{
+  "name": "Stride 180 — Google 3D Maps Explorer",
+  "short_name": "Stride 180",
+  "description": "Walk anywhere on Earth in Google Photorealistic 3D Maps at 180 cm human scale — or grow to planetary size.",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#0b1018",
+  "theme_color": "#0b1018",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

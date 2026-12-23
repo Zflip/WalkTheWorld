@@ -1,0 +1,325 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="theme-color" content="#0b1018" />
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+  <title>Stride 180 — Google 3D Maps First-Person Explorer</title>
+
+  <!-- CesiumJS 1.128.0 CDN (Official Google Photorealistic 3D Tiles support) -->
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/cesium@1.128.0/Build/Cesium/Widgets/widgets.css" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <!-- 3D Viewport -->
+  <div id="cesiumContainer" class="viewport" aria-label="3D World Viewport"></div>
+
+  <!-- Subtle Crosshair (1st Person Desktop Pointer Lock) -->
+  <div id="crosshair" class="crosshair hidden" aria-hidden="true">
+    <span class="crosshair-dot"></span>
+  </div>
+
+  <!-- Landing / Streaming Banner -->
+  <div id="statusToast" class="status-toast hidden" role="status" aria-live="polite">
+    <span class="status-spinner"></span>
+    <span id="statusToastText">Streaming 3D terrain...</span>
+    <button id="btnDropNow" class="toast-action hidden" type="button">Drop Now</button>
+  </div>
+
+  <!-- Top HUD Bar -->
+  <header id="topHud" class="top-hud hidden">
+    <div class="hud-group hud-left">
+      <button id="btnLocation" class="hud-pill hud-location-btn" type="button" title="Teleport to another location (M)">
+        <span class="hud-icon" aria-hidden="true">📍</span>
+        <span class="hud-location-text">
+          <strong id="hudPlaceName">Demo Plaza</strong>
+          <small id="hudModeBadge">Demo Mode</small>
+        </span>
+      </button>
+    </div>
+
+    <div class="hud-group hud-center">
+      <div class="compass-bar" aria-label="Compass heading">
+        <span id="hudHeadingDir" class="compass-dir">N</span>
+        <span id="hudHeadingDeg" class="compass-deg">000°</span>
+      </div>
+    </div>
+
+    <div class="hud-group hud-right">
+      <button id="btnSizePanel" class="hud-pill hud-size-btn" type="button" title="Change player size ([ / ] or Mouse Wheel, R to reset 180 cm)">
+        <span aria-hidden="true">📏</span>
+        <strong id="hudSizeBadge">180 cm</strong>
+      </button>
+      <button id="btnViewMode" class="hud-icon-btn" type="button" title="Toggle 1st / 3rd Person (V)">
+        <span id="viewModeLabel">1P</span>
+      </button>
+      <button id="btnFlyMode" class="hud-icon-btn" type="button" title="Toggle Walk / Fly Mode (F)">
+        <span id="flyModeLabel">🚶</span>
+      </button>
+      <button id="btnApiSettings" class="hud-icon-btn" type="button" title="Google 3D Maps Key & Settings">
+        <span>⚙️</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- Floating Non-Blocking Player Size Panel (works live while walking on PC & Phone) -->
+  <section id="sizePanel" class="size-panel hidden" aria-label="Player size scaling controls">
+    <div class="size-panel-header">
+      <div class="size-panel-title">
+        <strong>Player Height: <span id="sizePanelHeight">180 cm</span></strong>
+        <small id="sizePanelScale">1× scale</small>
+      </div>
+      <div class="size-step-btns">
+        <button id="btnSizeShrink" class="size-mini-btn" type="button" title="Shrink ([)">−</button>
+        <button id="btnSizeGrow" class="size-mini-btn" type="button" title="Grow (])">+</button>
+        <button id="btnSizeReset" class="size-reset-btn" type="button" title="Reset to 180 cm & land here (R)">180 cm</button>
+      </div>
+    </div>
+    <input
+      id="rangePlayerSize"
+      class="size-slider"
+      type="range"
+      min="0"
+      max="1000"
+      step="1"
+      value="0"
+      aria-label="Player height slider from 180 cm to 1,500 km"
+    />
+    <div id="sizePresetsRow" class="size-presets-row"></div>
+  </section>
+
+  <!-- Telemetry Pill (Biometrics) -->
+  <aside id="telemetryCard" class="telemetry-card hidden" aria-label="Character scale and movement stats">
+    <div class="telemetry-row">
+      <span class="telemetry-label">Height</span>
+      <span id="hudPlayerHeight" class="telemetry-value">180 cm</span>
+    </div>
+    <div class="telemetry-row">
+      <span class="telemetry-label">Eye Level</span>
+      <span id="hudEyeHeight" class="telemetry-value">168 cm</span>
+    </div>
+    <div class="telemetry-row">
+      <span class="telemetry-label">Speed</span>
+      <span id="hudSpeed" class="telemetry-value">0.0 km/h</span>
+    </div>
+    <div class="telemetry-row">
+      <span class="telemetry-label">Steps</span>
+      <span id="hudSteps" class="telemetry-value">0</span>
+    </div>
+    <div class="telemetry-row">
+      <span class="telemetry-label">Elevation</span>
+      <span id="hudElevation" class="telemetry-value">0 m</span>
+    </div>
+  </aside>
+
+  <!-- Desktop Pointer-Lock Hint & Quick Actions -->
+  <div id="desktopHint" class="desktop-hint hidden">
+    <span>Click to lock mouse (or drag to look)</span>
+    <span class="hint-sep">•</span>
+    <span><kbd>WASD</kbd> Walk</span>
+    <span><kbd>Shift</kbd> Run</span>
+    <span><kbd>Space</kbd> Jump</span>
+    <span><kbd>C</kbd> Crouch</span>
+    <span><kbd>Scroll</kbd> / <kbd>[ ]</kbd> Size</span>
+    <span><kbd>R</kbd> 180 cm</span>
+    <span><kbd>V</kbd> 1P/3P</span>
+    <span><kbd>F</kbd> Fly</span>
+    <span><kbd>G</kbd> Ground</span>
+    <span><kbd>M</kbd> Map</span>
+  </div>
+
+  <!-- Mobile Touch Controls Overlay -->
+  <div id="mobileControls" class="mobile-controls hidden">
+    <!-- Left Virtual Joystick Zone -->
+    <div id="joystickZone" class="joystick-zone" aria-label="Movement joystick">
+      <div id="joystickBase" class="joystick-base">
+        <div class="joystick-ring-sprint"></div>
+        <div id="joystickKnob" class="joystick-knob"></div>
+      </div>
+    </div>
+
+    <!-- Right Look Touch Zone -->
+    <div id="lookZone" class="look-zone" aria-label="Drag to look around">
+      <div id="lookHint" class="look-hint">Drag here to look</div>
+    </div>
+
+    <!-- Mobile Action Buttons -->
+    <div class="mobile-actions">
+      <button id="mobBtnGyro" class="mob-btn mob-btn-sm" type="button" title="Toggle Gyroscope Look">
+        <span>🧭</span>
+        <small>Gyro</small>
+      </button>
+      <button id="mobBtnGround" class="mob-btn mob-btn-sm" type="button" title="Snap feet to ground">
+        <span>⬇️</span>
+        <small>Ground</small>
+      </button>
+      <button id="mobBtnSprint" class="mob-btn mob-btn-md" type="button">
+        <span>⚡</span>
+        <small>Run</small>
+      </button>
+      <button id="mobBtnCrouch" class="mob-btn mob-btn-md" type="button">
+        <span>🧎</span>
+        <small>Crouch</small>
+      </button>
+      <button id="mobBtnJump" class="mob-btn mob-btn-lg" type="button">
+        <span>⬆️</span>
+        <small>Jump</small>
+      </button>
+    </div>
+  </div>
+
+  <!-- Setup / Settings Modal (hidden on boot when default token is configured) -->
+  <div id="setupModal" class="modal-backdrop hidden">
+    <div class="modal-card setup-card" role="dialog" aria-modal="true" aria-labelledby="setupTitle">
+      <div class="modal-header">
+        <div>
+          <span class="brand-badge">1:1 HUMAN SCALE • 180 CM</span>
+          <h1 id="setupTitle">Stride 180</h1>
+          <p class="modal-subtitle">Walk anywhere on Earth in Google Photorealistic 3D Maps — from desktop or phone.</p>
+        </div>
+        <button id="btnCloseSetup" class="modal-close hidden" type="button" aria-label="Close">✕</button>
+      </div>
+
+      <div class="setup-tabs" role="tablist">
+        <button id="tabGoogle" class="setup-tab active" type="button" role="tab" aria-selected="true">Google Maps API Key</button>
+        <button id="tabIon" class="setup-tab" type="button" role="tab" aria-selected="false">Cesium Ion Token</button>
+      </div>
+
+      <!-- Google Maps Key Form -->
+      <div id="panelGoogle" class="setup-panel">
+        <label class="field-label" for="inputGoogleKey">Google Maps Platform API Key (Map Tiles API enabled)</label>
+        <div class="input-row">
+          <input id="inputGoogleKey" class="text-input" type="password" placeholder="AIzaSy..." autocomplete="off" spellcheck="false" />
+          <button id="btnToggleGoogleKey" class="btn-ghost-sm" type="button" title="Show/hide key">👁️</button>
+        </div>
+        <details class="help-accordion">
+          <summary>How to get a free Google Map Tiles API key (2 min)</summary>
+          <ol>
+            <li>Open <a href="https://console.cloud.google.com/google/maps-apis/overview" target="_blank" rel="noopener">Google Cloud Console → Maps Platform</a>.</li>
+            <li>Create or select a project and enable <strong>Map Tiles API</strong> (and optionally <strong>Geocoding API</strong> for address search).</li>
+            <li>Go to <strong>Credentials → Create Credentials → API Key</strong>.</li>
+            <li>Paste the key above. It is stored only in your browser's <code>localStorage</code>.</li>
+          </ol>
+        </details>
+      </div>
+
+      <!-- Cesium Ion Token Form -->
+      <div id="panelIon" class="setup-panel hidden">
+        <label class="field-label" for="inputIonToken">Cesium Ion Access Token (streams Google 3D Tiles via Ion)</label>
+        <div class="input-row">
+          <input id="inputIonToken" class="text-input" type="password" placeholder="eyJhbGciOi..." autocomplete="off" spellcheck="false" />
+          <button id="btnToggleIonToken" class="btn-ghost-sm" type="button" title="Show/hide token">👁️</button>
+        </div>
+        <details class="help-accordion">
+          <summary>How to use Cesium Ion for Google 3D Tiles</summary>
+          <ol>
+            <li>Sign up for a free account at <a href="https://ion.cesium.com/" target="_blank" rel="noopener">ion.cesium.com</a>.</li>
+            <li>Copy your default Access Token from <strong>Access Tokens</strong>.</li>
+            <li>Paste it above to stream Google Photorealistic 3D Tiles (Asset <code>2275207</code>).</li>
+          </ol>
+        </details>
+      </div>
+
+      <div id="setupError" class="error-banner hidden" role="alert"></div>
+
+      <div class="setup-actions">
+        <button id="btnLaunchGoogle" class="btn-primary" type="button">
+          🌍 Launch Google 3D Maps
+        </button>
+        <button id="btnLaunchDemo" class="btn-secondary" type="button">
+          🏙️ Try 180 cm Demo Plaza (No Key Needed)
+        </button>
+      </div>
+
+      <!-- Settings inside modal when already running -->
+      <div id="inAppSettings" class="settings-section hidden">
+        <hr class="divider" />
+        <h2 class="section-title">Experience Settings</h2>
+        <div class="settings-grid">
+          <label class="setting-item">
+            <span>Walking Speed Multiplier</span>
+            <select id="selectSpeedMult" class="select-input">
+              <option value="1" selected>1× Default (10 km/h walk / 20 km/h run)</option>
+              <option value="2.5">2.5× Brisk Explore</option>
+              <option value="6">6× City Runner</option>
+              <option value="15">15× Super Speed</option>
+            </select>
+          </label>
+
+          <label class="setting-item">
+            <span>Graphics Detail (3D Tiles)</span>
+            <select id="selectQuality" class="select-input">
+              <option value="auto" selected>Auto (Recommended)</option>
+              <option value="high">High Detail (Desktop)</option>
+              <option value="balanced">Balanced</option>
+              <option value="mobile">Performance (Phone)</option>
+            </select>
+          </label>
+
+          <label class="setting-item">
+            <span>Sun Time of Day (<strong id="sunTimeLabel">14:00</strong>)</span>
+            <input id="rangeSunTime" type="range" min="6" max="20" step="0.5" value="14" />
+          </label>
+
+          <label class="setting-item setting-toggle">
+            <span>Walking Head Bob</span>
+            <input id="checkHeadBob" type="checkbox" checked />
+          </label>
+
+          <label class="setting-item setting-toggle">
+            <span>Force Touch Controls on Desktop</span>
+            <input id="checkForceTouch" type="checkbox" />
+          </label>
+        </div>
+      </div>
+
+      <div class="setup-footer">
+        <span>Standing: <strong>180 cm</strong> • Eyes: <strong>168 cm</strong> • Crouch: <strong>105 cm</strong></span>
+        <span>Works on PC &amp; Mobile</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Teleport / Location Picker Modal -->
+  <div id="teleportModal" class="modal-backdrop hidden">
+    <div class="modal-card teleport-card" role="dialog" aria-modal="true" aria-labelledby="teleportTitle">
+      <div class="modal-header">
+        <div>
+          <span class="brand-badge">WORLD TELEPORT</span>
+          <h2 id="teleportTitle">Go Anywhere on Earth</h2>
+        </div>
+        <button id="btnCloseTeleport" class="modal-close" type="button" aria-label="Close">✕</button>
+      </div>
+
+      <form id="searchForm" class="search-row">
+        <input
+          id="inputSearchPlace"
+          class="text-input"
+          type="text"
+          placeholder="Search city, address, or paste lat, lng (e.g. 48.8584, 2.2945)"
+          autocomplete="off"
+        />
+        <button id="btnSearchGo" class="btn-primary btn-compact" type="submit">Go</button>
+      </form>
+      <div id="searchFeedback" class="search-feedback hidden"></div>
+
+      <div class="teleport-tools">
+        <button id="btnMyLocation" class="btn-ghost-pill" type="button">📡 Teleport to My GPS Location</button>
+        <button id="btnSnapGroundModal" class="btn-ghost-pill" type="button">⬇️ Re-snap Feet to Ground</button>
+      </div>
+
+      <h3 class="section-title">Featured Street-Level Locations</h3>
+      <div id="presetGrid" class="preset-grid"></div>
+    </div>
+  </div>
+
+  <!-- CesiumJS Global Script -->
+  <script src="https://cdn.jsdelivr.net/npm/cesium@1.128.0/Build/Cesium/Cesium.js"></script>
+  <!-- App Entry Module -->
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>
