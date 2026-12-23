@@ -4,7 +4,7 @@
  * 1:1 Metric Demo Calibration Plaza, Sun/Lighting, Quality presets, and Geocoding.
  */
 
-import { DEMO_ORIGIN } from './config.js?v=8';
+import { DEMO_ORIGIN } from './config.js?v=9';
 
 const Cesium = window.Cesium;
 
@@ -244,33 +244,32 @@ export class WorldManager {
 
   _createTilesetLightingShader() {
     return new Cesium.CustomShader({
-      lightingModel: Cesium.LightingModel.PBR,
+      // Google Photorealistic 3D Tiles use KHR_materials_unlit (no vertex normals),
+      // so UNLIT preserves vivid full-color photogrammetry while our fragmentMain
+      // computes real directional sun shading via czm_sunDirectionEC + dFdx/dFdy
+      // and Cesium's ShadowMap casts dynamic sun shadows across streets & buildings!
+      lightingModel: Cesium.LightingModel.UNLIT,
       mode: Cesium.CustomShaderMode.MODIFY_MATERIAL,
       uniforms: {
         u_sunTint: {
           type: Cesium.UniformType.VEC3,
-          value: new Cesium.Cartesian3(1.06, 1.0, 0.92),
+          value: new Cesium.Cartesian3(0.85, 0.76, 0.62),
         },
         u_ambientFloor: {
           type: Cesium.UniformType.VEC3,
-          value: new Cesium.Cartesian3(0.32, 0.34, 0.38),
+          value: new Cesium.Cartesian3(0.38, 0.40, 0.46),
         },
       },
       fragmentShaderText: `
         void fragmentMain(FragmentInput fsInput, inout czm_modelMaterial material) {
-          // Google Photorealistic 3D Tiles omit vertex normals; synthesize geometric
-          // eye-space normals from screen-space derivatives so PBR lighting & sun
-          // shadow maps work cleanly without NaN black artifacts.
           vec3 posEC = fsInput.attributes.positionEC;
           vec3 n = cross(dFdx(posEC), dFdy(posEC));
           float nLen = length(n);
-          material.normalEC = (nLen > 1e-6) ? (n / nLen) : vec3(0.0, 0.0, 1.0);
+          vec3 normalEC = (nLen > 1e-6) ? (n / nLen) : vec3(0.0, 0.0, 1.0);
 
-          vec3 baseColor = material.diffuse;
-          material.diffuse = baseColor * u_sunTint;
-          material.emissive = baseColor * u_ambientFloor;
-          material.specular = vec3(0.02);
-          material.roughness = 0.94;
+          float sunDot = max(dot(normalEC, normalize(czm_sunDirectionEC)), 0.0);
+          vec3 lighting = u_ambientFloor + u_sunTint * (0.22 + 0.78 * sunDot);
+          material.diffuse *= lighting;
         }
       `,
     });
@@ -402,17 +401,17 @@ export class WorldManager {
       scene.fog.enabled = !showStars && dayFactor > 0.3;
     }
 
-    // Update Google 3D Tiles PBR lighting tints for Day / Golden Hour / Moonlit Night
+    // Update Google 3D Tiles directional sun & ambient tints for Day / Golden Hour / Moonlit Night
     if (this.tilesetShader) {
-      // Sun tint: bright vivid midday -> warm golden sunset -> soft cool moonlight at night
-      const sunR = 0.12 + 1.05 * dayFactor + 0.28 * twilightFactor;
-      const sunG = 0.16 + 0.96 * dayFactor + 0.06 * twilightFactor;
-      const sunB = 0.28 + 0.78 * dayFactor - 0.18 * twilightFactor;
+      // Sun tint: bright vivid midday -> warm golden sunset -> soft moonlight at night
+      const sunR = 0.06 + 0.72 * dayFactor + 0.36 * twilightFactor;
+      const sunG = 0.08 + 0.68 * dayFactor + 0.12 * twilightFactor;
+      const sunB = 0.14 + 0.56 * dayFactor - 0.14 * twilightFactor;
 
-      // Ambient floor keeps shadows crisp yet readable, and softly illuminates streets at night
-      const ambR = 0.20 + 0.20 * dayFactor + 0.06 * twilightFactor;
-      const ambG = 0.24 + 0.19 * dayFactor + 0.02 * twilightFactor;
-      const ambB = 0.36 + 0.14 * dayFactor - 0.04 * twilightFactor;
+      // Ambient floor keeps shadowed facades crisp yet readable, and illuminates streets softly at night
+      const ambR = 0.24 + 0.18 * dayFactor + 0.06 * twilightFactor;
+      const ambG = 0.30 + 0.15 * dayFactor + 0.02 * twilightFactor;
+      const ambB = 0.44 + 0.06 * dayFactor - 0.04 * twilightFactor;
 
       this.tilesetShader.setUniform('u_sunTint', new Cesium.Cartesian3(sunR, sunG, sunB));
       this.tilesetShader.setUniform('u_ambientFloor', new Cesium.Cartesian3(ambR, ambG, ambB));
