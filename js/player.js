@@ -21,8 +21,8 @@ export class PlayerController {
     this.targetGroundHeight = 0;
     this.hasGroundLock = false;
 
-    // Look orientation
-    this.headingRad = 0;  // 0 = North, PI/2 = East
+    // Look orientation (singularity-free 3D ECEF forward tangent vector + vertical pitch)
+    this.forwardEcef = new Cesium.Cartesian3(0, 0, 1);
     this.pitchRad = 0;    // Radians, clamped [-80°, +80°]
 
     // Physics state
@@ -51,10 +51,80 @@ export class PlayerController {
     this._teleportToken = 0;
     this.onStatusChange = null;
 
-    // Frame throttling for scene.sampleHeight
+    // Frame throttling & reusable ECEF scratch vectors
     this._sampleFrameCounter = 0;
-    this._enuScratch = new Cesium.Matrix4();
     this._originScratch = new Cesium.Cartesian3();
+    this._upScratch = new Cesium.Cartesian3();
+    this._rightScratch = new Cesium.Cartesian3();
+  }
+
+  /**
+   * Compute orthonormal local surface basis { origin, up, forward, right } in ECEF.
+   * Works identically at the Equator, Antimeridian, and directly on the North/South Poles.
+   */
+  _getSurfaceFrame() {
+    const origin = Cesium.Cartesian3.fromRadians(
+      this.lonRad,
+      this.latRad,
+      this.feetHeight,
+      undefined,
+      this._originScratch
+    );
+    const up = Cesium.Ellipsoid.WGS84.geodeticSurfaceNormal(origin, this._upScratch);
+
+    // Project forwardEcef onto the tangent plane perpendicular to up
+    const dotFU = Cesium.Cartesian3.dot(this.forwardEcef, up);
+    this.forwardEcef.x -= up.x * dotFU;
+    this.forwardEcef.y -= up.y * dotFU;
+    this.forwardEcef.z -= up.z * dotFU;
+
+    if (Cesium.Cartesian3.magnitudeSquared(this.forwardEcef) < 1e-10) {
+      // Fallback arbitrary tangent vector if ever degenerate
+      const ref = Math.abs(up.z) < 0.9 ? Cesium.Cartesian3.UNIT_Z : Cesium.Cartesian3.UNIT_X;
+      Cesium.Cartesian3.cross(ref, up, this.forwardEcef);
+    }
+    Cesium.Cartesian3.normalize(this.forwardEcef, this.forwardEcef);
+
+    // right = forward x up (right-handed ECEF frame)
+    const right = Cesium.Cartesian3.cross(this.forwardEcef, up, this._rightScratch);
+    Cesium.Cartesian3.normalize(right, right);
+
+    return { origin, up, forward: this.forwardEcef, right };
+  }
+
+  /**
+   * Initialize forwardEcef from a compass heading (radians, 0 = North, +PI/2 = East).
+   */
+  _setForwardFromHeading(headingRad) {
+    const origin = Cesium.Cartesian3.fromRadians(
+      this.lonRad,
+      this.latRad,
+      this.feetHeight,
+      undefined,
+      this._originScratch
+    );
+    const up = Cesium.Ellipsoid.WGS84.geodeticSurfaceNormal(origin, this._upScratch);
+
+    // Local North tangent = project +Z onto tangent plane
+    const north = new Cesium.Cartesian3(-up.x * up.z, -up.y * up.z, 1 - up.z * up.z);
+    if (Cesium.Cartesian3.magnitudeSquared(north) < 1e-10) {
+      // Exactly at North/South Pole: use prime meridian direction
+      north.x = 1;
+      north.y = 0;
+      north.z = 0;
+    }
+    Cesium.Cartesian3.normalize(north, north);
+
+    // Local East = north x up
+    const east = Cesium.Cartesian3.cross(north, up, new Cesium.Cartesian3());
+    Cesium.Cartesian3.normalize(east, east);
+
+    const sinH = Math.sin(headingRad);
+    const cosH = Math.cos(headingRad);
+    this.forwardEcef.x = north.x * cosH + east.x * sinH;
+    this.forwardEcef.y = north.y * cosH + east.y * sinH;
+    this.forwardEcef.z = north.z * cosH + east.z * sinH;
+    Cesium.Cartesian3.normalize(this.forwardEcef, this.forwardEcef);
   }
 
   /**
@@ -63,17 +133,22 @@ export class PlayerController {
    * continuously tracks refining street height during descent, and keeps clamping for
    * several seconds after touchdown so you never end up underground as detail loads in.
    */
-  teleport(latDeg, lonDeg, headingDeg = 0, approxHeight = 15) {
+  teleport(latDeg, lonDeg, headingDeg = 0, approxHeight = 15, { preserveForward = false } = {}) {
     this._teleportToken++;
     const token = this._teleportToken;
 
-    this.latRad = Cesium.Math.toRadians(latDeg);
+    this.latRad = Cesium.Math.toRadians(Cesium.Math.clamp(latDeg, -89.9999, 89.9999));
     this.lonRad = Cesium.Math.toRadians(lonDeg);
-    this.headingRad = Cesium.Math.toRadians(headingDeg);
     this.pitchRad = Cesium.Math.toRadians(-6);
     this.verticalVelocity = 0;
     this.crouchAmount = 0;
     this.flyMode = false;
+
+    if (!preserveForward) {
+      this._setForwardFromHeading(Cesium.Math.toRadians(headingDeg));
+    } else {
+      this._getSurfaceFrame();
+    }
 
     // Reset to 180 cm human scale on explicit world teleport
     this.scale = 1.0;
@@ -241,8 +316,7 @@ export class PlayerController {
     ) {
       const latDeg = Cesium.Math.toDegrees(this.latRad);
       const lonDeg = Cesium.Math.toDegrees(this.lonRad);
-      const headingDeg = Cesium.Math.toDegrees(this.headingRad);
-      this.teleport(latDeg, lonDeg, headingDeg, Math.max(0, this.feetHeight));
+      this.teleport(latDeg, lonDeg, 0, Math.max(0, this.feetHeight), { preserveForward: true });
       return;
     }
 
@@ -261,8 +335,17 @@ export class PlayerController {
   }
 
   addLookDelta(deltaYawRad, deltaPitchRad) {
-    this.headingRad = (this.headingRad + deltaYawRad) % (Math.PI * 2);
-    if (this.headingRad < 0) this.headingRad += Math.PI * 2;
+    // Rotate forwardEcef smoothly around the local surface normal (pole-safe!)
+    const { forward, right } = this._getSurfaceFrame();
+    const cosY = Math.cos(deltaYawRad);
+    const sinY = Math.sin(deltaYawRad);
+    const nx = forward.x * cosY + right.x * sinY;
+    const ny = forward.y * cosY + right.y * sinY;
+    const nz = forward.z * cosY + right.z * sinY;
+    this.forwardEcef.x = nx;
+    this.forwardEcef.y = ny;
+    this.forwardEcef.z = nz;
+    Cesium.Cartesian3.normalize(this.forwardEcef, this.forwardEcef);
 
     const maxPitch = Cesium.Math.toRadians(80);
     this.pitchRad = Cesium.Math.clamp(this.pitchRad + deltaPitchRad, -maxPitch, maxPitch);
@@ -398,27 +481,26 @@ export class PlayerController {
     }
     const maxSpeed = baseSpeed * this.speedMultiplier;
 
-    const sinH = Math.sin(this.headingRad);
-    const cosH = Math.cos(this.headingRad);
-
-    // Local ENU horizontal step (meters)
-    const dEast = (moveFwd * sinH + moveRight * cosH) * maxSpeed * safeDt;
-    const dNorth = (moveFwd * cosH - moveRight * sinH) * maxSpeed * safeDt;
+    // Local camera-relative step distances (meters) — completely pole-safe!
+    const dForward = moveFwd * maxSpeed * safeDt;
+    const dRight = moveRight * maxSpeed * safeDt;
 
     if (this.flyMode) {
-      this._updateFlyMovement(safeDt, dEast, dNorth, input, maxSpeed);
+      this._updateFlyMovement(safeDt, dForward, dRight, input, maxSpeed);
     } else {
-      this._updateWalkMovement(safeDt, dEast, dNorth, input, mag);
+      this._updateWalkMovement(safeDt, dForward, dRight, input, mag);
     }
 
     // Update proportionally scaled 3D Avatar (for 3rd-person view)
+    const { up, forward } = this._getSurfaceFrame();
     const scaledWalk = HUMAN.WALK_SPEED * s;
     const speedRatio = this.flyMode ? 0 : Math.min(this.currentSpeedMs / Math.max(scaledWalk, 0.01), 1.5);
     this.avatar.update(
       this.lonRad,
       this.latRad,
       this.feetHeight,
-      this.headingRad,
+      forward,
+      up,
       this.walkPhase,
       speedRatio,
       this.crouchAmount,
@@ -437,42 +519,47 @@ export class PlayerController {
     this._applyCamera(bobX, bobY);
   }
 
-  _updateFlyMovement(dt, dEast, dNorth, input, maxSpeed) {
+  _updateFlyMovement(dt, dForward, dRight, input, maxSpeed) {
     const vertInput = (input.jumpHeld ? 1 : 0) - (input.crouch ? 1 : 0);
     const dUp = vertInput * maxSpeed * 0.75 * dt;
 
-    const moved = this._offsetPositionENU(dEast, dNorth, dUp);
-    this.lonRad = moved.longitude;
-    this.latRad = moved.latitude;
-    this.feetHeight = moved.height;
-    this.currentSpeedMs = Math.hypot(dEast, dNorth, dUp) / Math.max(dt, 0.001);
+    const step = this._stepGeodesic(dForward, dRight, dUp);
+    this.lonRad = step.carto.longitude;
+    this.latRad = step.carto.latitude;
+    this.feetHeight = step.carto.height;
+    Cesium.Cartesian3.clone(step.nextForward, this.forwardEcef);
+    this.currentSpeedMs = Math.hypot(dForward, dRight, dUp) / Math.max(dt, 0.001);
   }
 
-  _updateWalkMovement(dt, dEast, dNorth, input, inputMag) {
+  _updateWalkMovement(dt, dForward, dRight, input, inputMag) {
     const s = this.scale;
-    const movingHorizontally = Math.hypot(dEast, dNorth) > 0.0001;
+    const movingHorizontally = Math.hypot(dForward, dRight) > 0.0001;
     let actualStepMeters = 0;
 
     if (movingHorizontally) {
       // At regional/planetary giant scale (> 150×), stride effortlessly across Earth's surface
-      // without being blocked by buildings/mountains or slow per-frame depth picks.
+      // using exact geodesic parallel transport (smooth right over both poles!).
       if (s > 150) {
-        const nextCarto = this._offsetPositionENU(dEast, dNorth, 0);
-        this.lonRad = nextCarto.longitude;
-        this.latRad = nextCarto.latitude;
-        actualStepMeters = Math.hypot(dEast, dNorth);
+        const step = this._stepGeodesic(dForward, dRight, 0);
+        this.lonRad = step.carto.longitude;
+        this.latRad = step.carto.latitude;
+        Cesium.Cartesian3.clone(step.nextForward, this.forwardEcef);
+        actualStepMeters = Math.hypot(dForward, dRight);
         // Settle gently toward sea-level ellipsoid when striding across oceans/continents
         this._sampleFrameCounter++;
         if (this._sampleFrameCounter >= 8) {
           this._sampleFrameCounter = 0;
-          const h = this.world.sampleGroundHeight(nextCarto, this.avatar.getExcludedObjects(), this.feetHeight);
+          const h = this.world.sampleGroundHeight(step.carto, this.avatar.getExcludedObjects(), this.feetHeight);
           this.targetGroundHeight = Number.isFinite(h) ? Math.max(0, h) : 0;
           this.hasGroundLock = true;
         }
       } else {
-        const res = this._tryMoveWithWallSlide(dEast, dNorth);
+        const res = this._tryMoveWithWallSlide(dForward, dRight);
         this.lonRad = res.lonRad;
         this.latRad = res.latRad;
+        if (res.nextForward) {
+          Cesium.Cartesian3.clone(res.nextForward, this.forwardEcef);
+        }
         actualStepMeters = res.movedDist;
         if (Number.isFinite(res.groundHeight)) {
           this.targetGroundHeight = res.groundHeight;
@@ -556,77 +643,113 @@ export class PlayerController {
   }
 
   /**
-   * Attempts horizontal movement in ENU meters.
+   * Attempts horizontal movement in camera-relative meters (forward, right).
    * Samples the target ground height; if there's a steep wall (> MAX_STEP_UP * scale),
-   * tries sliding along East-only or North-only so walking along buildings feels smooth.
+   * slides cleanly along forward-only or right-only axes (pole-safe!).
    */
-  _tryMoveWithWallSlide(dEast, dNorth) {
+  _tryMoveWithWallSlide(dForward, dRight) {
     const exclude = this.avatar.getExcludedObjects();
     const maxStep = HUMAN.MAX_STEP_UP * this.scale;
 
-    const tryCandidate = (eOff, nOff) => {
-      const nextCarto = this._offsetPositionENU(eOff, nOff, 0);
+    const tryCandidate = (fOff, rOff) => {
+      const step = this._stepGeodesic(fOff, rOff, 0);
+      const nextCarto = step.carto;
       const sampled = this.world.sampleGroundHeight(nextCarto, exclude, this.feetHeight);
 
       if (!Number.isFinite(sampled)) {
-        // Tile hasn't loaded yet under target point: allow walking safely at current height
-        return { ok: true, lonRad: nextCarto.longitude, latRad: nextCarto.latitude, groundHeight: undefined };
+        return {
+          ok: true,
+          lonRad: nextCarto.longitude,
+          latRad: nextCarto.latitude,
+          nextForward: step.nextForward,
+          groundHeight: undefined,
+        };
       }
 
       const deltaH = sampled - this.feetHeight;
-      // Allow climbing steps/curbs/buildings up to maxStep (scales with player height!)
       if (deltaH > maxStep) {
         return { ok: false };
       }
 
-      return { ok: true, lonRad: nextCarto.longitude, latRad: nextCarto.latitude, groundHeight: sampled };
+      return {
+        ok: true,
+        lonRad: nextCarto.longitude,
+        latRad: nextCarto.latitude,
+        nextForward: step.nextForward,
+        groundHeight: sampled,
+      };
     };
 
     // 1. Try full diagonal move
-    const full = tryCandidate(dEast, dNorth);
+    const full = tryCandidate(dForward, dRight);
     if (full.ok) {
-      return { ...full, movedDist: Math.hypot(dEast, dNorth) };
+      return { ...full, movedDist: Math.hypot(dForward, dRight) };
     }
 
-    // 2. Slide along East axis
-    const slideE = tryCandidate(dEast, 0);
-    if (slideE.ok && Math.abs(dEast) > 0.0001) {
-      return { ...slideE, movedDist: Math.abs(dEast) };
+    // 2. Slide along forward axis
+    const slideF = tryCandidate(dForward, 0);
+    if (slideF.ok && Math.abs(dForward) > 0.0001) {
+      return { ...slideF, movedDist: Math.abs(dForward) };
     }
 
-    // 3. Slide along North axis
-    const slideN = tryCandidate(0, dNorth);
-    if (slideN.ok && Math.abs(dNorth) > 0.0001) {
-      return { ...slideN, movedDist: Math.abs(dNorth) };
+    // 3. Slide along right/strafe axis
+    const slideR = tryCandidate(0, dRight);
+    if (slideR.ok && Math.abs(dRight) > 0.0001) {
+      return { ...slideR, movedDist: Math.abs(dRight) };
     }
 
     // Blocked on both axes
-    return { lonRad: this.lonRad, latRad: this.latRad, groundHeight: undefined, movedDist: 0 };
+    return { lonRad: this.lonRad, latRad: this.latRad, nextForward: null, groundHeight: undefined, movedDist: 0 };
   }
 
-  _offsetPositionENU(dEast, dNorth, dUp) {
-    Cesium.Cartesian3.fromRadians(
-      this.lonRad,
-      this.latRad,
-      this.feetHeight,
-      undefined,
-      this._originScratch
-    );
-    Cesium.Transforms.eastNorthUpToFixedFrame(this._originScratch, undefined, this._enuScratch);
+  /**
+   * Exact spherical parallel transport along a great circle in ECEF.
+   * Rotates both position and forward direction together around (up x moveDir),
+   * completely eliminating polar gimbal lock, heading flips, and meridian spazzing!
+   */
+  _stepGeodesic(dForward, dRight, dUp) {
+    const { origin, up, forward, right } = this._getSurfaceFrame();
+    const stepDist = Math.hypot(dForward, dRight);
 
-    const localOffset = new Cesium.Cartesian3(dEast, dNorth, dUp);
-    const nextCartesian = Cesium.Matrix4.multiplyByPoint(
-      this._enuScratch,
-      localOffset,
-      new Cesium.Cartesian3()
-    );
-    const carto = Cesium.Cartographic.fromCartesian(nextCartesian);
-    if (!carto) {
-      return new Cesium.Cartographic(this.lonRad, this.latRad, this.feetHeight + dUp);
+    if (stepDist < 1e-7) {
+      return {
+        carto: new Cesium.Cartographic(this.lonRad, this.latRad, this.feetHeight + dUp),
+        nextForward: Cesium.Cartesian3.clone(forward),
+      };
     }
-    // Preserve feetHeight along Earth's curved surface so giant steps wrap smoothly around the globe
+
+    const moveDir = new Cesium.Cartesian3(
+      (forward.x * dForward + right.x * dRight) / stepDist,
+      (forward.y * dForward + right.y * dRight) / stepDist,
+      (forward.z * dForward + right.z * dRight) / stepDist
+    );
+
+    // Axis perpendicular to both up and moveDir; positive rotation moves up -> moveDir
+    const rotAxis = Cesium.Cartesian3.cross(up, moveDir, new Cesium.Cartesian3());
+    Cesium.Cartesian3.normalize(rotAxis, rotAxis);
+
+    const radius = Cesium.Cartesian3.magnitude(origin);
+    const theta = stepDist / Math.max(radius, 1);
+
+    const q = Cesium.Quaternion.fromAxisAngle(rotAxis, theta);
+    const rotMat = Cesium.Matrix3.fromQuaternion(q);
+
+    const nextOrigin = Cesium.Matrix3.multiplyByVector(rotMat, origin, new Cesium.Cartesian3());
+    const nextForward = Cesium.Matrix3.multiplyByVector(rotMat, forward, new Cesium.Cartesian3());
+
+    // Re-project nextForward onto the new surface tangent plane to prevent float drift
+    const nextUp = Cesium.Ellipsoid.WGS84.geodeticSurfaceNormal(nextOrigin, new Cesium.Cartesian3());
+    const dotFU = Cesium.Cartesian3.dot(nextForward, nextUp);
+    nextForward.x -= nextUp.x * dotFU;
+    nextForward.y -= nextUp.y * dotFU;
+    nextForward.z -= nextUp.z * dotFU;
+    Cesium.Cartesian3.normalize(nextForward, nextForward);
+
+    const carto = Cesium.Cartographic.fromCartesian(nextOrigin) ||
+      new Cesium.Cartographic(this.lonRad, this.latRad, this.feetHeight + dUp);
     carto.height = this.feetHeight + dUp;
-    return carto;
+
+    return { carto, nextForward };
   }
 
   getCurrentEyeHeightMeters() {
@@ -636,8 +759,7 @@ export class PlayerController {
   _applyCamera(bobX, bobY) {
     const s = this.scale;
     const eyeHeight = this.getCurrentEyeHeightMeters();
-    const sinH = Math.sin(this.headingRad);
-    const cosH = Math.cos(this.headingRad);
+    const { origin, up, forward, right } = this._getSurfaceFrame();
 
     // Dynamically adjust frustum clip planes & fog so both 180 cm curbs and 1,500 km planetary views stay crisp
     const frustum = this.viewer.camera.frustum;
@@ -647,54 +769,74 @@ export class PlayerController {
       this.viewer.scene.fog.density = 0.00018 / Math.max(1, Math.pow(s, 0.85));
     }
 
-    let camEast = 0;
-    let camNorth = 0;
-    let camUp = eyeHeight + bobY;
+    let offRight = 0;
+    let offForward = 0;
+    let offUp = eyeHeight + bobY;
 
     if (this.viewMode === '1p') {
-      // Right vector in ENU is (cosH, -sinH)
-      camEast = bobX * cosH;
-      camNorth = -bobX * sinH;
+      offRight = bobX;
     } else {
       // 3rd-person over-the-shoulder / behind proportionally scaled avatar
       const dist = HUMAN.THIRD_PERSON_DIST * s;
       const horizBack = dist * Math.cos(this.pitchRad * 0.65);
       const vertBack = -dist * Math.sin(this.pitchRad * 0.65);
 
-      camEast = -sinH * horizBack;
-      camNorth = -cosH * horizBack;
-      camUp = eyeHeight + HUMAN.THIRD_PERSON_LIFT * s + Math.max(-0.9 * s, vertBack);
+      offForward = -horizBack;
+      offUp = eyeHeight + HUMAN.THIRD_PERSON_LIFT * s + Math.max(-0.9 * s, vertBack);
     }
 
-    Cesium.Cartesian3.fromRadians(
-      this.lonRad,
-      this.latRad,
-      this.feetHeight,
-      undefined,
-      this._originScratch
+    const camPos = new Cesium.Cartesian3(
+      origin.x + right.x * offRight + forward.x * offForward + up.x * offUp,
+      origin.y + right.y * offRight + forward.y * offForward + up.y * offUp,
+      origin.z + right.z * offRight + forward.z * offForward + up.z * offUp
     );
-    Cesium.Transforms.eastNorthUpToFixedFrame(this._originScratch, undefined, this._enuScratch);
 
-    const camPos = Cesium.Matrix4.multiplyByPoint(
-      this._enuScratch,
-      new Cesium.Cartesian3(camEast, camNorth, camUp),
-      new Cesium.Cartesian3()
+    // Pitch camera directly in ECEF (direction + up) — zero Euler heading singularity at poles!
+    const cosP = Math.cos(this.pitchRad);
+    const sinP = Math.sin(this.pitchRad);
+    const camDir = new Cesium.Cartesian3(
+      forward.x * cosP + up.x * sinP,
+      forward.y * cosP + up.y * sinP,
+      forward.z * cosP + up.z * sinP
+    );
+    const camUp = new Cesium.Cartesian3(
+      up.x * cosP - forward.x * sinP,
+      up.y * cosP - forward.y * sinP,
+      up.z * cosP - forward.z * sinP
     );
 
     this.viewer.camera.setView({
       destination: camPos,
       orientation: {
-        heading: this.headingRad,
-        pitch: this.pitchRad,
-        roll: 0.0,
+        direction: camDir,
+        up: camUp,
       },
     });
   }
 
   getTelemetry() {
-    const headingDeg = ((Cesium.Math.toDegrees(this.headingRad) % 360) + 360) % 360;
-    const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
-    const dir = dirs[Math.round(headingDeg / 45) % 8];
+    const { up, forward } = this._getSurfaceFrame();
+    const latDeg = Cesium.Math.toDegrees(this.latRad);
+    const lonDeg = Cesium.Math.toDegrees(this.lonRad);
+
+    let dir = 'POLE';
+    let headingDegStr = '---';
+
+    if (Math.abs(latDeg) < 89.85) {
+      const north = new Cesium.Cartesian3(-up.x * up.z, -up.y * up.z, 1 - up.z * up.z);
+      Cesium.Cartesian3.normalize(north, north);
+      const east = Cesium.Cartesian3.cross(north, up, new Cesium.Cartesian3());
+      Cesium.Cartesian3.normalize(east, east);
+
+      const headingRad = Math.atan2(
+        Cesium.Cartesian3.dot(forward, east),
+        Cesium.Cartesian3.dot(forward, north)
+      );
+      const headingDeg = ((Cesium.Math.toDegrees(headingRad) % 360) + 360) % 360;
+      const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+      dir = dirs[Math.round(headingDeg / 45) % 8];
+      headingDegStr = Math.round(headingDeg).toString().padStart(3, '0');
+    }
 
     return {
       heightText: formatLength(this.getHeightMeters()),
@@ -703,10 +845,10 @@ export class PlayerController {
       scale: this.scale,
       steps: this.steps,
       elevationM: Math.round(this.feetHeight),
-      headingDeg: Math.round(headingDeg).toString().padStart(3, '0'),
+      headingDeg: headingDegStr,
       headingDir: dir,
-      latDeg: Cesium.Math.toDegrees(this.latRad),
-      lonDeg: Cesium.Math.toDegrees(this.lonRad),
+      latDeg,
+      lonDeg,
     };
   }
 }

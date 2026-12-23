@@ -23,9 +23,12 @@ export class HumanAvatar {
     this._lastScale = 1.0;
 
     this._scratchOrigin = new Cesium.Cartesian3();
-    this._scratchEnu = new Cesium.Matrix4();
-    this._scratchPos = new Cesium.Cartesian3();
-    this._scratchLocal = new Cesium.Cartesian3();
+    this._scratchRight = new Cesium.Cartesian3();
+    this._scratchFwd = new Cesium.Cartesian3();
+    this._scratchUp = new Cesium.Cartesian3();
+    this._scratchRotFwd = new Cesium.Cartesian3();
+    this._scratchRotUp = new Cesium.Cartesian3();
+    this._scratchMat3 = new Cesium.Matrix3();
 
     this._buildAvatar();
     this.setVisible(false);
@@ -84,16 +87,19 @@ export class HumanAvatar {
 
   /**
    * Update avatar world transform, scale, & walking/crouching animation.
+   * Uses a singularity-free ECEF orthonormal basis (right, forward, up) so
+   * walking directly over the North and South Poles never spins or glitches.
    * @param {number} lonRad
    * @param {number} latRad
    * @param {number} feetHeight
-   * @param {number} headingRad - 0 = North, +PI/2 = East
+   * @param {Cesium.Cartesian3} forwardEcef - Unit forward vector tangent to surface
+   * @param {Cesium.Cartesian3} upEcef - Unit geodetic surface normal
    * @param {number} walkPhase - Stride animation phase
    * @param {number} speedRatio - 0 (idle) to 1 (walking/sprinting)
    * @param {number} crouchAmount - 0 (standing) to 1 (crouching)
    * @param {number} scale - Player scale multiplier (1.0 = 180 cm)
    */
-  update(lonRad, latRad, feetHeight, headingRad, walkPhase, speedRatio, crouchAmount, scale = 1.0) {
+  update(lonRad, latRad, feetHeight, forwardEcef, upEcef, walkPhase, speedRatio, crouchAmount, scale = 1.0) {
     if (!this.visible) return;
 
     const s = Math.max(1.0, scale);
@@ -106,37 +112,52 @@ export class HumanAvatar {
     }
 
     Cesium.Cartesian3.fromRadians(lonRad, latRad, feetHeight, undefined, this._scratchOrigin);
-    Cesium.Transforms.eastNorthUpToFixedFrame(this._scratchOrigin, undefined, this._scratchEnu);
+    Cesium.Cartesian3.normalize(upEcef, this._scratchUp);
+    // Ensure forward is strictly tangent to up
+    const dotFU = Cesium.Cartesian3.dot(forwardEcef, this._scratchUp);
+    this._scratchFwd.x = forwardEcef.x - this._scratchUp.x * dotFU;
+    this._scratchFwd.y = forwardEcef.y - this._scratchUp.y * dotFU;
+    this._scratchFwd.z = forwardEcef.z - this._scratchUp.z * dotFU;
+    Cesium.Cartesian3.normalize(this._scratchFwd, this._scratchFwd);
+    // right = forward x up (right-handed basis: [right, forward, up])
+    Cesium.Cartesian3.cross(this._scratchFwd, this._scratchUp, this._scratchRight);
+    Cesium.Cartesian3.normalize(this._scratchRight, this._scratchRight);
 
-    const cosH = Math.cos(headingRad);
-    const sinH = Math.sin(headingRad);
+    const R = this._scratchRight;
+    const F = this._scratchFwd;
+    const U = this._scratchUp;
+    const O = this._scratchOrigin;
 
-    // Helper: place part at local (right, forward, up) in base meters * scale relative to feet
-    const place = (key, right, forward, up, pitchRad = 0) => {
+    // Place part at local (right, forward, up) in base meters * scale relative to feet
+    const place = (key, right, forward, up, swingRad = 0) => {
       const r = right * s;
       const f = forward * s;
       const u = up * s;
 
-      // Heading 0 => forward is North (+Y ENU), right is East (+X ENU)
-      const east = r * cosH + f * sinH;
-      const north = -r * sinH + f * cosH;
-
-      Cesium.Cartesian3.fromElements(east, north, u, this._scratchLocal);
-      const worldPos = Cesium.Matrix4.multiplyByPoint(
-        this._scratchEnu,
-        this._scratchLocal,
-        new Cesium.Cartesian3()
+      const worldPos = new Cesium.Cartesian3(
+        O.x + R.x * r + F.x * f + U.x * u,
+        O.y + R.y * r + F.y * f + U.y * u,
+        O.z + R.z * r + F.z * f + U.z * u
       );
 
-      // Heading rotates around vertical Z; roll rotates around local +X (shoulder/hip axis)
-      // to swing limbs forward and backward cleanly.
-      const hpr = new Cesium.HeadingPitchRoll(
-        headingRad,
-        0,
-        pitchRad
-      );
-      const quat = Cesium.Transforms.headingPitchRollQuaternion(worldPos, hpr);
+      // Rotate forward & up around right axis by swingRad for limb swing
+      const c = Math.cos(swingRad);
+      const sn = Math.sin(swingRad);
+      const rf = this._scratchRotFwd;
+      const ru = this._scratchRotUp;
+      rf.x = F.x * c + U.x * sn;
+      rf.y = F.y * c + U.y * sn;
+      rf.z = F.z * c + U.z * sn;
+      ru.x = U.x * c - F.x * sn;
+      ru.y = U.y * c - F.y * sn;
+      ru.z = U.z * c - F.z * sn;
 
+      const m = this._scratchMat3;
+      m[0] = R.x;  m[1] = R.y;  m[2] = R.z;
+      m[3] = rf.x; m[4] = rf.y; m[5] = rf.z;
+      m[6] = ru.x; m[7] = ru.y; m[8] = ru.z;
+
+      const quat = Cesium.Quaternion.fromRotationMatrix(m);
       const entity = this.parts[key];
       entity.position = worldPos;
       entity.orientation = quat;
