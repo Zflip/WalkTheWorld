@@ -703,14 +703,24 @@ html, body {
 }
 
 .mob-btn-md {
-  width: 56px;
-  height: 56px;
+  width: 58px;
+  height: 58px;
+}
+
+.mob-btn-scale {
+  background: rgba(16, 185, 129, 0.28);
+  border-color: rgba(52, 211, 153, 0.55);
+}
+
+.mob-btn-scale:active,
+.mob-btn-scale.active {
+  background: rgba(16, 185, 129, 0.55);
+  border-color: #6ee7b7;
 }
 
 .mob-btn-lg {
   width: 68px;
   height: 68px;
-  grid-column: 2;
 }
 
 /* ==========================================================================

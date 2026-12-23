@@ -12,7 +12,7 @@
 
   <!-- CesiumJS 1.128.0 CDN (Official Google Photorealistic 3D Tiles support) -->
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/cesium@1.128.0/Build/Cesium/Widgets/widgets.css" />
-  <link rel="stylesheet" href="./styles.css?v=11" />
+  <link rel="stylesheet" href="./styles.css?v=12" />
 </head>
 <body>
   <!-- 3D Viewport -->
@@ -192,21 +192,17 @@
 
     <!-- Mobile Action Buttons -->
     <div class="mobile-actions">
-      <button id="mobBtnGyro" class="mob-btn mob-btn-sm" type="button" title="Toggle Gyroscope Look">
-        <span>🧭</span>
-        <small>Gyro</small>
+      <button id="mobBtnShrink" class="mob-btn mob-btn-md mob-btn-scale" type="button" title="Shrink smaller (hold to keep shrinking)">
+        <span>➖</span>
+        <small>Smaller</small>
       </button>
-      <button id="mobBtnGround" class="mob-btn mob-btn-sm" type="button" title="Snap feet to ground">
-        <span>⬇️</span>
-        <small>Ground</small>
+      <button id="mobBtnGrow" class="mob-btn mob-btn-md mob-btn-scale" type="button" title="Grow larger (hold to keep growing)">
+        <span>➕</span>
+        <small>Larger</small>
       </button>
       <button id="mobBtnSprint" class="mob-btn mob-btn-md" type="button">
         <span>⚡</span>
         <small>Run</small>
-      </button>
-      <button id="mobBtnCrouch" class="mob-btn mob-btn-md" type="button">
-        <span>🧎</span>
-        <small>Crouch</small>
       </button>
       <button id="mobBtnJump" class="mob-btn mob-btn-lg" type="button">
         <span>⬆️</span>
@@ -363,6 +359,6 @@
   <!-- CesiumJS Global Script -->
   <script src="https://cdn.jsdelivr.net/npm/cesium@1.128.0/Build/Cesium/Cesium.js"></script>
   <!-- App Entry Module -->
-  <script type="module" src="./js/app.js?v=11"></script>
+  <script type="module" src="./js/app.js?v=12"></script>
 </body>
 </html>
