@@ -41,16 +41,10 @@ export class InputController {
     this.lastLookX = 0;
     this.lastLookY = 0;
 
-    // Mobile toggle states
+    // Mobile button states
     this.mobileSprint = false;
-    this.mobileCrouch = false;
     this.mobileJumpHeld = false;
-
-    // Gyroscope state
-    this.gyroEnabled = false;
-    this.lastGyroAlpha = null;
-    this.lastGyroBeta = null;
-    this._onDeviceOrientation = this._handleDeviceOrientation.bind(this);
+    this._scaleHoldTimer = null;
 
     // Pause input when a modal is open
     this.paused = true;
@@ -72,10 +66,9 @@ export class InputController {
     this.elLookHint = document.getElementById('lookHint');
 
     this.btnMobJump = document.getElementById('mobBtnJump');
-    this.btnMobCrouch = document.getElementById('mobBtnCrouch');
     this.btnMobSprint = document.getElementById('mobBtnSprint');
-    this.btnMobGround = document.getElementById('mobBtnGround');
-    this.btnMobGyro = document.getElementById('mobBtnGyro');
+    this.btnMobGrow = document.getElementById('mobBtnGrow');
+    this.btnMobShrink = document.getElementById('mobBtnShrink');
   }
 
   setPaused(paused) {
@@ -87,6 +80,7 @@ export class InputController {
       this.joyPointerId = null;
       this.lookPointerId = null;
       this.mobileJumpHeld = false;
+      this._stopScaleHold();
       this._resetJoystickVisual();
       if (document.pointerLockElement === this.canvas) {
         document.exitPointerLock?.();
@@ -335,13 +329,6 @@ export class InputController {
     this.btnMobJump.addEventListener('pointerup', endJump);
     this.btnMobJump.addEventListener('pointercancel', endJump);
 
-    this.btnMobCrouch.addEventListener('pointerdown', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      this.mobileCrouch = !this.mobileCrouch;
-      this.btnMobCrouch.classList.toggle('active', this.mobileCrouch);
-    });
-
     this.btnMobSprint.addEventListener('pointerdown', (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -349,17 +336,44 @@ export class InputController {
       this.btnMobSprint.classList.toggle('active', this.mobileSprint);
     });
 
-    this.btnMobGround.addEventListener('pointerdown', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      this.callbacks.onSnapGround?.();
-    });
+    // Mobile Grow & Shrink buttons: tap for a quick step, or press-and-hold to scale smoothly!
+    const bindHoldScale = (btn, tapFactor, holdFactor) => {
+      const start = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this._stopScaleHold();
+        btn.classList.add('active');
+        this.callbacks.onScaleStep?.(tapFactor);
+        this._scaleHoldTimer = setInterval(() => {
+          if (this.paused) {
+            this._stopScaleHold();
+            return;
+          }
+          this.callbacks.onScaleStep?.(holdFactor);
+        }, 65);
+      };
+      const stop = (e) => {
+        if (e) e.stopPropagation();
+        btn.classList.remove('active');
+        this._stopScaleHold();
+      };
+      btn.addEventListener('pointerdown', start);
+      btn.addEventListener('pointerup', stop);
+      btn.addEventListener('pointercancel', stop);
+      btn.addEventListener('pointerleave', stop);
+    };
 
-    this.btnMobGyro.addEventListener('pointerdown', async (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      await this.toggleGyro();
-    });
+    bindHoldScale(this.btnMobGrow, 1.7, 1.24);
+    bindHoldScale(this.btnMobShrink, 1 / 1.7, 1 / 1.24);
+  }
+
+  _stopScaleHold() {
+    if (this._scaleHoldTimer !== null) {
+      clearInterval(this._scaleHoldTimer);
+      this._scaleHoldTimer = null;
+    }
+    this.btnMobGrow?.classList.remove('active');
+    this.btnMobShrink?.classList.remove('active');
   }
 
   _updateJoystickFromPoint(clientX, clientY) {
@@ -394,54 +408,6 @@ export class InputController {
   _resetJoystickVisual() {
     this.elJoystickBase.classList.remove('active');
     this.elJoystickKnob.style.transform = 'translate3d(0, 0, 0)';
-  }
-
-  async toggleGyro() {
-    if (this.gyroEnabled) {
-      this.gyroEnabled = false;
-      this.lastGyroAlpha = null;
-      this.lastGyroBeta = null;
-      window.removeEventListener('deviceorientation', this._onDeviceOrientation);
-      this.btnMobGyro.classList.remove('active');
-      return;
-    }
-
-    if (typeof DeviceOrientationEvent === 'undefined') return;
-
-    try {
-      // iOS 13+ requires explicit permission inside user gesture
-      if (typeof DeviceOrientationEvent.requestPermission === 'function') {
-        const perm = await DeviceOrientationEvent.requestPermission();
-        if (perm !== 'granted') return;
-      }
-      this.gyroEnabled = true;
-      this.lastGyroAlpha = null;
-      this.lastGyroBeta = null;
-      window.addEventListener('deviceorientation', this._onDeviceOrientation);
-      this.btnMobGyro.classList.add('active');
-    } catch {
-      this.gyroEnabled = false;
-    }
-  }
-
-  _handleDeviceOrientation(e) {
-    if (!this.gyroEnabled || this.paused) return;
-    if (e.alpha === null || e.beta === null) return;
-
-    if (this.lastGyroAlpha !== null && this.lastGyroBeta !== null) {
-      let dAlpha = e.alpha - this.lastGyroAlpha;
-      if (dAlpha > 180) dAlpha -= 360;
-      if (dAlpha < -180) dAlpha += 360;
-
-      const dBeta = e.beta - this.lastGyroBeta;
-
-      const yawRad = (-dAlpha * Math.PI) / 180;
-      const pitchRad = (dBeta * Math.PI) / 180;
-      this.callbacks.onLook?.(yawRad, pitchRad);
-    }
-
-    this.lastGyroAlpha = e.alpha;
-    this.lastGyroBeta = e.beta;
   }
 
   /**
@@ -479,8 +445,7 @@ export class InputController {
     const crouch =
       this.keys.has('KeyC') ||
       this.keys.has('ControlLeft') ||
-      this.keys.has('ControlRight') ||
-      this.mobileCrouch;
+      this.keys.has('ControlRight');
 
     const jumpPressed = this.jumpQueued;
     this.jumpQueued = false;

@@ -4,7 +4,7 @@
  * 1:1 Metric Demo Calibration Plaza, Sun/Lighting, Quality presets, and Geocoding.
  */
 
-import { DEMO_ORIGIN } from './config.js?v=11';
+import { DEMO_ORIGIN } from './config.js?v=12';
 
 const Cesium = window.Cesium;
 
