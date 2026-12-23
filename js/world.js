@@ -4,7 +4,7 @@
  * 1:1 Metric Demo Calibration Plaza, Sun/Lighting, Quality presets, and Geocoding.
  */
 
-import { DEMO_ORIGIN } from './config.js?v=7';
+import { DEMO_ORIGIN } from './config.js?v=8';
 
 const Cesium = window.Cesium;
 
@@ -28,6 +28,8 @@ export class WorldManager {
     this.shadowsEnabled = true;
     this.alwaysShowStars = false;
     this.timeFlowPlaying = false;
+    this.currentPlayerScale = 1.0;
+    this._inSpaceStars = false;
     this.tilesetShader = null;
     this.isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || window.innerWidth <= 768;
 
@@ -182,32 +184,32 @@ export class WorldManager {
       const ctx = canvas.getContext('2d');
 
       // Deep night space base
-      ctx.fillStyle = '#02050d';
+      ctx.fillStyle = '#030714';
       ctx.fillRect(0, 0, faceSize, faceSize);
 
-      // Subtle Milky Way galactic band on 4 faces
+      // Visible Milky Way galactic dust ribbon on 4 faces
       if (f < 4) {
-        for (let k = 0; k < 5; k++) {
+        for (let k = 0; k < 6; k++) {
           const cx = rand() * faceSize;
-          const cy = faceSize * (0.28 + rand() * 0.44);
-          const r = faceSize * (0.22 + rand() * 0.25);
+          const cy = faceSize * (0.22 + rand() * 0.56);
+          const r = faceSize * (0.24 + rand() * 0.26);
           const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
-          grad.addColorStop(0, 'rgba(38, 66, 128, 0.13)');
-          grad.addColorStop(0.55, 'rgba(24, 42, 88, 0.06)');
-          grad.addColorStop(1, 'rgba(2, 5, 13, 0)');
+          grad.addColorStop(0, 'rgba(65, 108, 195, 0.22)');
+          grad.addColorStop(0.5, 'rgba(38, 66, 138, 0.10)');
+          grad.addColorStop(1, 'rgba(3, 7, 20, 0)');
           ctx.fillStyle = grad;
           ctx.fillRect(0, 0, faceSize, faceSize);
         }
       }
 
-      // Pinpoint background stars
-      const starCount = this.isMobile ? 550 : 900;
+      // Crisp visible background stars
+      const starCount = this.isMobile ? 950 : 1600;
       for (let i = 0; i < starCount; i++) {
         const x = rand() * faceSize;
         const y = rand() * faceSize;
         const mag = rand();
-        const radius = mag > 0.96 ? 1.55 : mag > 0.82 ? 1.1 : 0.7;
-        const alpha = 0.35 + Math.pow(mag, 1.5) * 0.65;
+        const radius = mag > 0.94 ? 2.1 : mag > 0.72 ? 1.45 : 0.95;
+        const alpha = 0.55 + Math.pow(mag, 1.2) * 0.45;
         const col = starPalette[Math.floor(rand() * starPalette.length)];
         ctx.fillStyle = `rgba(${col[0]}, ${col[1]}, ${col[2]}, ${alpha.toFixed(2)})`;
         ctx.beginPath();
@@ -215,17 +217,18 @@ export class WorldManager {
         ctx.fill();
       }
 
-      // Bright 1st/2nd magnitude hero stars with soft glow halo
-      const heroCount = this.isMobile ? 22 : 36;
+      // Bright 1st/2nd magnitude hero stars with luminous glow halo
+      const heroCount = this.isMobile ? 42 : 70;
       for (let i = 0; i < heroCount; i++) {
         const x = rand() * faceSize;
         const y = rand() * faceSize;
         const col = starPalette[Math.floor(rand() * starPalette.length)];
-        const haloR = 3.5 + rand() * 4.5;
+        const haloR = 4.5 + rand() * 6.0;
 
         const grad = ctx.createRadialGradient(x, y, 0, x, y, haloR);
-        grad.addColorStop(0, `rgba(${col[0]}, ${col[1]}, ${col[2]}, 1)`);
-        grad.addColorStop(0.35, `rgba(${col[0]}, ${col[1]}, ${col[2]}, 0.55)`);
+        grad.addColorStop(0, '#ffffff');
+        grad.addColorStop(0.28, `rgba(${col[0]}, ${col[1]}, ${col[2]}, 0.9)`);
+        grad.addColorStop(0.6, `rgba(${col[0]}, ${col[1]}, ${col[2]}, 0.35)`);
         grad.addColorStop(1, `rgba(${col[0]}, ${col[1]}, ${col[2]}, 0)`);
         ctx.fillStyle = grad;
         ctx.beginPath();
@@ -255,10 +258,19 @@ export class WorldManager {
       },
       fragmentShaderText: `
         void fragmentMain(FragmentInput fsInput, inout czm_modelMaterial material) {
+          // Google Photorealistic 3D Tiles omit vertex normals; synthesize geometric
+          // eye-space normals from screen-space derivatives so PBR lighting & sun
+          // shadow maps work cleanly without NaN black artifacts.
+          vec3 posEC = fsInput.attributes.positionEC;
+          vec3 n = cross(dFdx(posEC), dFdy(posEC));
+          float nLen = length(n);
+          material.normalEC = (nLen > 1e-6) ? (n / nLen) : vec3(0.0, 0.0, 1.0);
+
           vec3 baseColor = material.diffuse;
           material.diffuse = baseColor * u_sunTint;
           material.emissive = baseColor * u_ambientFloor;
-          material.roughness = 0.92;
+          material.specular = vec3(0.02);
+          material.roughness = 0.94;
         }
       `,
     });
@@ -303,15 +315,23 @@ export class WorldManager {
    * Adjust shadow range dynamically with player scale (pauses shadows at planetary giant scale).
    */
   updateScaleVisuals(playerScale) {
+    this.currentPlayerScale = playerScale;
     const sm = this.viewer.shadowMap;
-    if (!sm) return;
-    const allowShadows = this.shadowsEnabled && playerScale <= 120;
-    if (sm.enabled !== allowShadows) {
-      sm.enabled = allowShadows;
-      this.viewer.shadows = allowShadows;
+    if (sm) {
+      const allowShadows = this.shadowsEnabled && playerScale <= 120;
+      if (sm.enabled !== allowShadows) {
+        sm.enabled = allowShadows;
+        this.viewer.shadows = allowShadows;
+      }
+      if (allowShadows) {
+        sm.maximumDistance = Math.min(25000, Math.max(2200, playerScale * 2200));
+      }
     }
-    if (allowShadows) {
-      sm.maximumDistance = Math.min(25000, Math.max(2200, playerScale * 2200));
+    // Automatically reveal stars in space when growing to planetary altitude
+    const shouldForceSpaceStars = playerScale > 500;
+    if (shouldForceSpaceStars !== this._inSpaceStars) {
+      this._inSpaceStars = shouldForceSpaceStars;
+      this._updateAtmosphereAndLighting();
     }
   }
 
@@ -346,48 +366,61 @@ export class WorldManager {
     const sunElev = Math.cos(((h - 12.5) / 12) * Math.PI);
 
     // Day (1), Twilight (0..1), Night (0)
-    const dayFactor = Cesium.Math.clamp((sunElev + 0.12) / 0.45, 0, 1);
-    const twilightFactor = Math.exp(-Math.pow((sunElev - 0.04) / 0.22, 2));
+    const dayFactor = Cesium.Math.clamp((sunElev + 0.08) / 0.42, 0, 1);
+    const twilightFactor = Math.exp(-Math.pow((sunElev - 0.05) / 0.22, 2));
 
-    // SkyBox stars are ALWAYS on; fade skyAtmosphere out at night or when "Always Show Stars" is toggled
+    // Show vivid Starfield SkyBox during Night, Twilight, Space altitude, or when "Stars in Day" is on!
+    // During full bright daytime (unless Stars in Day is checked), show crisp blue sky background + atmosphere.
+    const showStars = this.alwaysShowStars || this._inSpaceStars || sunElev < 0.12;
     if (scene.skyBox) {
-      scene.skyBox.show = true;
+      scene.skyBox.show = showStars;
     }
 
+    // Dynamic sky background color (used during clear daytime when SkyBox is hidden)
+    const bgR = 0.02 + 0.27 * dayFactor + 0.16 * twilightFactor;
+    const bgG = 0.04 + 0.50 * dayFactor + 0.05 * twilightFactor;
+    const bgB = 0.10 + 0.76 * dayFactor - 0.06 * twilightFactor;
+    scene.backgroundColor = new Cesium.Color(
+      Math.min(1, bgR),
+      Math.min(1, bgG),
+      Math.min(1, bgB),
+      1.0
+    );
+
     if (scene.skyAtmosphere) {
-      const showAtmo = !this.alwaysShowStars && sunElev > -0.14;
+      const showAtmo = !this.alwaysShowStars && sunElev > -0.10;
       scene.skyAtmosphere.show = showAtmo;
       if (showAtmo) {
-        scene.skyAtmosphere.hueShift = -0.07 * twilightFactor;
-        scene.skyAtmosphere.saturationShift = 0.08 + 0.28 * twilightFactor;
-        scene.skyAtmosphere.brightnessShift = -0.82 * (1 - dayFactor);
+        scene.skyAtmosphere.hueShift = -0.06 * twilightFactor;
+        scene.skyAtmosphere.saturationShift = 0.10 + 0.25 * twilightFactor;
+        scene.skyAtmosphere.brightnessShift = -0.55 * (1 - dayFactor);
       }
     }
 
     // Keep fog subtle during day and off at night so stars shine cleanly
     if (scene.fog) {
-      scene.fog.enabled = !this.alwaysShowStars && dayFactor > 0.25;
+      scene.fog.enabled = !showStars && dayFactor > 0.3;
     }
 
     // Update Google 3D Tiles PBR lighting tints for Day / Golden Hour / Moonlit Night
     if (this.tilesetShader) {
-      // Sun tint: bright neutral midday -> warm golden sunset -> faint cool moonlight at night
-      const sunR = 0.10 + 0.96 * dayFactor + 0.20 * twilightFactor;
-      const sunG = 0.14 + 0.89 * dayFactor + 0.02 * twilightFactor;
-      const sunB = 0.24 + 0.74 * dayFactor - 0.16 * twilightFactor;
+      // Sun tint: bright vivid midday -> warm golden sunset -> soft cool moonlight at night
+      const sunR = 0.12 + 1.05 * dayFactor + 0.28 * twilightFactor;
+      const sunG = 0.16 + 0.96 * dayFactor + 0.06 * twilightFactor;
+      const sunB = 0.28 + 0.78 * dayFactor - 0.18 * twilightFactor;
 
-      // Ambient floor keeps shadows realistic (never pitch black) and illuminates streets softly at night
-      const ambR = 0.14 + 0.20 * dayFactor + 0.05 * twilightFactor;
-      const ambG = 0.18 + 0.18 * dayFactor + 0.01 * twilightFactor;
-      const ambB = 0.28 + 0.12 * dayFactor - 0.04 * twilightFactor;
+      // Ambient floor keeps shadows crisp yet readable, and softly illuminates streets at night
+      const ambR = 0.20 + 0.20 * dayFactor + 0.06 * twilightFactor;
+      const ambG = 0.24 + 0.19 * dayFactor + 0.02 * twilightFactor;
+      const ambB = 0.36 + 0.14 * dayFactor - 0.04 * twilightFactor;
 
       this.tilesetShader.setUniform('u_sunTint', new Cesium.Cartesian3(sunR, sunG, sunB));
       this.tilesetShader.setUniform('u_ambientFloor', new Cesium.Cartesian3(ambR, ambG, ambB));
     }
 
-    // Soften shadow darkness at night when direct sunlight is gone
+    // Crisp sun shadows during day/golden hour; soften at night when sun is below horizon
     if (this.viewer.shadowMap) {
-      this.viewer.shadowMap.darkness = 0.34 + 0.45 * (1 - dayFactor);
+      this.viewer.shadowMap.darkness = 0.36 + 0.44 * (1 - dayFactor);
     }
   }
 
