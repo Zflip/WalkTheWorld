@@ -12,11 +12,11 @@ import {
   SIZE_PRESETS,
   STORAGE_KEYS,
   formatLength,
-} from './config.js?v=5';
-import { WorldManager } from './world.js?v=5';
-import { HumanAvatar } from './avatar.js?v=5';
-import { PlayerController } from './player.js?v=5';
-import { InputController } from './controls.js?v=5';
+} from './config.js?v=6';
+import { WorldManager } from './world.js?v=6';
+import { HumanAvatar } from './avatar.js?v=6';
+import { PlayerController } from './player.js?v=6';
+import { InputController } from './controls.js?v=6';
 
 class WalkTheWorldApp {
   constructor() {

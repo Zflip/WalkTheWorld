@@ -16,6 +16,7 @@ export class InputController {
 
     // Desktop mouse look
     this.isPointerLocked = false;
+    this._pointerLockTime = 0;
     this.isMouseDragging = false;
     this.lastMouseX = 0;
     this.lastMouseY = 0;
@@ -188,10 +189,23 @@ export class InputController {
 
       if (this.canvas.requestPointerLock) {
         try {
-          const p = this.canvas.requestPointerLock();
-          if (p && typeof p.catch === 'function') p.catch(() => {});
+          // Prefer unadjustedMovement to avoid Windows Chromium cursor-warp spikes
+          const p = this.canvas.requestPointerLock({ unadjustedMovement: true });
+          if (p && typeof p.catch === 'function') {
+            p.catch(() => {
+              try {
+                const p2 = this.canvas.requestPointerLock();
+                if (p2 && typeof p2.catch === 'function') p2.catch(() => {});
+              } catch {}
+            });
+          }
         } catch {
-          // Click-and-drag fallback remains active
+          try {
+            const p2 = this.canvas.requestPointerLock();
+            if (p2 && typeof p2.catch === 'function') p2.catch(() => {});
+          } catch {
+            // Click-and-drag fallback remains active
+          }
         }
       }
     });
@@ -210,7 +224,9 @@ export class InputController {
 
     document.addEventListener('pointerlockchange', () => {
       this.isPointerLocked = document.pointerLockElement === this.canvas;
-      if (!this.isPointerLocked) {
+      if (this.isPointerLocked) {
+        this._pointerLockTime = performance.now();
+      } else {
         this.isMouseDragging = false;
       }
       this.refreshControlVisibility();
@@ -221,17 +237,23 @@ export class InputController {
 
       const sensitivity = 0.0022;
       if (this.isPointerLocked) {
+        // Ignore the synthetic jump event Windows Chromium often fires right on lock
+        if (performance.now() - this._pointerLockTime < 60) return;
+
         const dx = e.movementX || 0;
         const dy = e.movementY || 0;
-        // Guard against occasional browser pointer-lock spike
-        if (Math.abs(dx) < 300 && Math.abs(dy) < 300) {
-          this.callbacks.onLook?.(dx * sensitivity, -dy * sensitivity);
-        }
+        // Filter out Chromium OS pointer-recenter spikes (> 120 px in a single event)
+        if (Math.abs(dx) > 120 || Math.abs(dy) > 120) return;
+
+        const dYaw = Math.max(-0.22, Math.min(0.22, dx * sensitivity));
+        const dPitch = Math.max(-0.22, Math.min(0.22, -dy * sensitivity));
+        this.callbacks.onLook?.(dYaw, dPitch);
       } else if (this.isMouseDragging) {
         const dx = e.clientX - this.lastMouseX;
         const dy = e.clientY - this.lastMouseY;
         this.lastMouseX = e.clientX;
         this.lastMouseY = e.clientY;
+        if (Math.abs(dx) > 160 || Math.abs(dy) > 160) return;
         this.callbacks.onLook?.(dx * sensitivity * 1.6, -dy * sensitivity * 1.6);
       }
     });

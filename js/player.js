@@ -4,7 +4,7 @@
  * realistic jump gravity, crouch, stride head-bob, step counter, and landing flow.
  */
 
-import { HUMAN, SIZE_LIMITS, formatLength, formatSpeedKmh } from './config.js?v=5';
+import { HUMAN, SIZE_LIMITS, formatLength, formatSpeedKmh } from './config.js?v=6';
 
 const Cesium = window.Cesium;
 
@@ -304,10 +304,6 @@ export class PlayerController {
     if (this.targetScale < prevTarget) {
       // Extend ground refinement window whenever shrinking down toward street level
       this.postLandingRefineUntil = performance.now() + 12000;
-    } else if (clamped >= 100000 && this.pitchRad > Cesium.Math.toRadians(-32)) {
-      // At continental/planetary height, Earth's horizon dips ~30-35 deg below horizontal;
-      // gently tilt gaze downward so the planet stays in view instead of empty space.
-      this.pitchRad = Cesium.Math.toRadians(-38);
     }
 
     // If jumping dramatically from giant scale right back down to human street scale,
@@ -581,28 +577,35 @@ export class PlayerController {
         }
       }
     } else {
-      // Continuously re-check ground while standing (more frequently right after landing/shrinking)
-      // so newly streamed high-LOD 3D tiles never leave the player underground.
+      // Continuously re-check ground while standing (primarily during post-landing refinement)
+      // without snapping onto overhead trees/awnings when just turning your head.
       const isRefining = performance.now() < this.postLandingRefineUntil;
-      const checkInterval = isRefining ? 6 : 12;
-      this._sampleFrameCounter++;
-      if (this._sampleFrameCounter >= checkInterval) {
-        this._sampleFrameCounter = 0;
-        const carto = new Cesium.Cartographic(this.lonRad, this.latRad, 0);
-        const h = this.world.sampleGroundHeight(carto, this.avatar.getExcludedObjects(), this.feetHeight);
-        if (Number.isFinite(h)) {
-          const delta = h - this.feetHeight;
-          const maxUpLift = Math.max(45, 45 * s);
-          // If higher-LOD street tile loaded ABOVE our feet (underground), always lift back onto surface!
-          if (delta > 0.05 && delta < maxUpLift) {
-            this.targetGroundHeight = h;
-            this.hasGroundLock = true;
-            if (delta > 1.5 * s && this.isGrounded) {
-              this.feetHeight = h;
+      if (isRefining || s <= 2) {
+        const checkInterval = isRefining ? 6 : 18;
+        this._sampleFrameCounter++;
+        if (this._sampleFrameCounter >= checkInterval) {
+          this._sampleFrameCounter = 0;
+          const carto = new Cesium.Cartographic(this.lonRad, this.latRad, 0);
+          const h = this.world.sampleGroundHeight(carto, this.avatar.getExcludedObjects(), this.feetHeight);
+          if (Number.isFinite(h)) {
+            const delta = h - this.feetHeight;
+            if (isRefining) {
+              // Right after landing/shrinking: lift out if high-LOD street popped in above feet
+              if (delta > 0.05 && delta < Math.max(45, 45 * s)) {
+                this.targetGroundHeight = h;
+                this.hasGroundLock = true;
+                if (delta > 3.0 * s && this.isGrounded) {
+                  this.feetHeight = h;
+                }
+              } else if (delta < -0.05 && delta > -Math.max(30, 30 * s)) {
+                this.targetGroundHeight = h;
+                this.hasGroundLock = true;
+              }
+            } else if (Math.abs(delta) < 1.2 * s) {
+              // Once settled, only allow subtle smooth pavement adjustments (no jarring snaps!)
+              this.targetGroundHeight = h;
+              this.hasGroundLock = true;
             }
-          } else if (delta < -0.05 && (isRefining || s > 2 ? delta > -Math.max(30, 30 * s) : delta > -3.5)) {
-            this.targetGroundHeight = h;
-            this.hasGroundLock = true;
           }
         }
       }
@@ -798,15 +801,21 @@ export class PlayerController {
     // Pitch camera directly in ECEF (direction + up) — zero Euler heading singularity at poles!
     const cosP = Math.cos(this.pitchRad);
     const sinP = Math.sin(this.pitchRad);
-    const camDir = new Cesium.Cartesian3(
-      forward.x * cosP + up.x * sinP,
-      forward.y * cosP + up.y * sinP,
-      forward.z * cosP + up.z * sinP
+    const camDir = Cesium.Cartesian3.normalize(
+      new Cesium.Cartesian3(
+        forward.x * cosP + up.x * sinP,
+        forward.y * cosP + up.y * sinP,
+        forward.z * cosP + up.z * sinP
+      ),
+      new Cesium.Cartesian3()
     );
-    const camUp = new Cesium.Cartesian3(
-      up.x * cosP - forward.x * sinP,
-      up.y * cosP - forward.y * sinP,
-      up.z * cosP - forward.z * sinP
+    const camUp = Cesium.Cartesian3.normalize(
+      new Cesium.Cartesian3(
+        up.x * cosP - forward.x * sinP,
+        up.y * cosP - forward.y * sinP,
+        up.z * cosP - forward.z * sinP
+      ),
+      new Cesium.Cartesian3()
     );
 
     this.viewer.camera.setView({
