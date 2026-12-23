@@ -1,6 +1,6 @@
 {
-  "name": "Stride 180 — Google 3D Maps Explorer",
-  "short_name": "Stride 180",
+  "name": "WalkTheWorld — Google 3D Maps Explorer",
+  "short_name": "WalkTheWorld",
   "description": "Walk anywhere on Earth in Google Photorealistic 3D Maps at 180 cm human scale — or grow to planetary size.",
   "start_url": "./",
   "display": "standalone",

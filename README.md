@@ -1,4 +1,4 @@
-# Stride 180 — Google 3D Maps First-Person Explorer
+# WalkTheWorld — Google 3D Maps First-Person Explorer
 
 Walk around the real world in **Google Photorealistic 3D Maps** at true **180 cm human scale** — playable on both **computer** and **phone**.
 
