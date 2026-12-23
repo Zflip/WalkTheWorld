@@ -4,7 +4,7 @@
  * realistic jump gravity, crouch, stride head-bob, step counter, and landing flow.
  */
 
-import { HUMAN, SIZE_LIMITS, formatLength, formatSpeedKmh } from './config.js';
+import { HUMAN, SIZE_LIMITS, formatLength, formatSpeedKmh } from './config.js?v=5';
 
 const Cesium = window.Cesium;
 
@@ -304,6 +304,10 @@ export class PlayerController {
     if (this.targetScale < prevTarget) {
       // Extend ground refinement window whenever shrinking down toward street level
       this.postLandingRefineUntil = performance.now() + 12000;
+    } else if (clamped >= 100000 && this.pitchRad > Cesium.Math.toRadians(-32)) {
+      // At continental/planetary height, Earth's horizon dips ~30-35 deg below horizontal;
+      // gently tilt gaze downward so the planet stays in view instead of empty space.
+      this.pitchRad = Cesium.Math.toRadians(-38);
     }
 
     // If jumping dramatically from giant scale right back down to human street scale,

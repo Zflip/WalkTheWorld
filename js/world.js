@@ -4,7 +4,7 @@
  * 1:1 Metric Demo Calibration Plaza, Sun/Lighting, Quality presets, and Geocoding.
  */
 
-import { DEMO_ORIGIN } from './config.js';
+import { DEMO_ORIGIN } from './config.js?v=5';
 
 const Cesium = window.Cesium;
 
@@ -70,6 +70,9 @@ export class WorldManager {
     // Crisp human-scale near plane so walls/doors/curbs don't clip
     camera.frustum.near = 0.1;
     camera.frustum.far = 150000.0;
+    // Remove Cesium's default UNIT_Z polar axis lock so walking straight over
+    // the North and South Poles never causes camera spinning or gimbal lock.
+    camera.constrainedAxis = undefined;
     this.updateFov();
 
     // Sky & lighting polish
