@@ -12,11 +12,11 @@ import {
   SIZE_PRESETS,
   STORAGE_KEYS,
   formatLength,
-} from './config.js?v=10';
-import { WorldManager } from './world.js?v=10';
-import { HumanAvatar } from './avatar.js?v=10';
-import { PlayerController } from './player.js?v=10';
-import { InputController } from './controls.js?v=10';
+} from './config.js?v=11';
+import { WorldManager } from './world.js?v=11';
+import { HumanAvatar } from './avatar.js?v=11';
+import { PlayerController } from './player.js?v=11';
+import { InputController } from './controls.js?v=11';
 
 class WalkTheWorldApp {
   constructor() {
@@ -25,6 +25,7 @@ class WalkTheWorldApp {
     this.player = new PlayerController(this.world, this.avatar);
     this.activeTab = 'google'; // 'google' | 'ion'
     this.hasStarted = false;
+    this.userManuallyTeleported = false;
     this.currentPlaceName = DEMO_ORIGIN.name;
 
     this.input = new InputController(this.world.viewer.canvas, {
@@ -440,12 +441,99 @@ class WalkTheWorldApp {
     this.elStatusToast.classList.remove('hidden');
   }
 
+  /**
+   * Prompt browser for user's real-world GPS location on page open.
+   * Resolves to a location object if allowed quickly, or null on deny/timeout;
+   * if the user grants permission slightly after fallback spawn, calls onLateLocation().
+   */
+  _requestInitialLocation(onLateLocation) {
+    if (!navigator.geolocation) {
+      return Promise.resolve(null);
+    }
+
+    return new Promise((resolve) => {
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          resolve(null);
+        }
+      }, 6500);
+
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          clearTimeout(timer);
+          const loc = {
+            name: 'My Location',
+            lat: pos.coords.latitude,
+            lon: pos.coords.longitude,
+            headingDeg: 0,
+            approxHeight: Number.isFinite(pos.coords.altitude) ? pos.coords.altitude : 20,
+          };
+          if (!settled) {
+            settled = true;
+            resolve(loc);
+          } else {
+            onLateLocation?.(loc);
+          }
+        },
+        () => {
+          clearTimeout(timer);
+          if (!settled) {
+            settled = true;
+            resolve(null);
+          }
+        },
+        { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 }
+      );
+    });
+  }
+
+  /**
+   * Quietly resolve a human-readable city/neighborhood label for GPS coordinates.
+   */
+  async _resolvePlaceLabel(lat, lon) {
+    try {
+      const url = `https://nominatim.openstreetmap.org/reverse?format=json&zoom=14&lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}`;
+      const res = await fetch(url, { headers: { Accept: 'application/json' } });
+      if (!res.ok) return;
+      const data = await res.json();
+      const addr = data?.address;
+      if (!addr) return;
+      const primary =
+        addr.neighbourhood ||
+        addr.suburb ||
+        addr.city ||
+        addr.town ||
+        addr.village ||
+        addr.county;
+      const secondary = addr.city && primary !== addr.city ? addr.city : addr.country;
+      const label = [primary, secondary].filter(Boolean).join(', ');
+      if (label && this.currentPlaceName === 'My Location') {
+        this.currentPlaceName = label;
+        this.elPlaceName.textContent = label;
+      }
+    } catch {
+      // Keep "My Location" cleanly if reverse geocoding is unavailable
+    }
+  }
+
   async _launchGoogleWorld() {
     this._showSetupError('');
     this.btnLaunchGoogle.disabled = true;
     const origText = this.btnLaunchGoogle.textContent;
     this.btnLaunchGoogle.textContent = 'Connecting to Google 3D Maps...';
-    this._setStatusToast('Connecting to Google 3D Maps...', false);
+    this._setStatusToast('Allow location to spawn at your spot...', false);
+
+    // Ask for the user's location immediately in parallel with loading Google 3D Tiles
+    const locationPromise = this._requestInitialLocation((lateLoc) => {
+      if (this.hasStarted && !this.userManuallyTeleported && this.world.mode !== 'demo') {
+        this.currentPlaceName = lateLoc.name;
+        this.elPlaceName.textContent = lateLoc.name;
+        this.player.teleport(lateLoc.lat, lateLoc.lon, 0, lateLoc.approxHeight);
+        this._resolvePlaceLabel(lateLoc.lat, lateLoc.lon);
+      }
+    });
 
     try {
       if (this.activeTab === 'google') {
@@ -458,8 +546,12 @@ class WalkTheWorldApp {
         localStorage.setItem(STORAGE_KEYS.CESIUM_ION_TOKEN, token);
       }
 
-      const startLoc = PRESET_LOCATIONS[0]; // Times Square default
+      const userLoc = await locationPromise;
+      const startLoc = userLoc || PRESET_LOCATIONS[0]; // Spawn at user's GPS location or fallback to Times Square
       this._enterWorld(startLoc, 'Google 3D Maps');
+      if (userLoc) {
+        this._resolvePlaceLabel(userLoc.lat, userLoc.lon);
+      }
     } catch (err) {
       console.error(err);
       this._setStatusToast(null);
@@ -534,6 +626,7 @@ class WalkTheWorldApp {
       return;
     }
 
+    this.userManuallyTeleported = true;
     this.currentPlaceName = loc.name;
     this.elPlaceName.textContent = loc.name;
     this.closeModals();
