@@ -4,7 +4,7 @@
  * realistic jump gravity, crouch, stride head-bob, step counter, and landing flow.
  */
 
-import { HUMAN, SIZE_LIMITS, formatLength, formatSpeedKmh } from './config.js?v=6';
+import { HUMAN, SIZE_LIMITS, formatLength, formatSpeedKmh } from './config.js?v=7';
 
 const Cesium = window.Cesium;
 
@@ -139,6 +139,7 @@ export class PlayerController {
 
     this.latRad = Cesium.Math.toRadians(Cesium.Math.clamp(latDeg, -89.9999, 89.9999));
     this.lonRad = Cesium.Math.toRadians(lonDeg);
+    this.world.setCurrentLongitude(lonDeg);
     this.pitchRad = Cesium.Math.toRadians(-6);
     this.verticalVelocity = 0;
     this.crouchAmount = 0;
@@ -768,13 +769,15 @@ export class PlayerController {
     const eyeHeight = this.getCurrentEyeHeightMeters();
     const { origin, up, forward, right } = this._getSurfaceFrame();
 
-    // Dynamically adjust frustum clip planes & fog so both 180 cm curbs and 1,500 km planetary views stay crisp
+    // Dynamically adjust frustum clip planes, shadows & fog across 180 cm .. 1,500 km scales
     const frustum = this.viewer.camera.frustum;
     frustum.near = Math.max(0.1, eyeHeight * 0.045);
     frustum.far = Math.max(150000, eyeHeight * 400);
     if (this.viewer.scene.fog) {
-      this.viewer.scene.fog.density = 0.00018 / Math.max(1, Math.pow(s, 0.85));
+      this.viewer.scene.fog.density = 0.00014 / Math.max(1, Math.pow(s, 0.85));
     }
+    this.world.updateScaleVisuals(s);
+    this.world.setCurrentLongitude(Cesium.Math.toDegrees(this.lonRad));
 
     let offRight = 0;
     let offForward = 0;

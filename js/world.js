@@ -4,7 +4,7 @@
  * 1:1 Metric Demo Calibration Plaza, Sun/Lighting, Quality presets, and Geocoding.
  */
 
-import { DEMO_ORIGIN } from './config.js?v=6';
+import { DEMO_ORIGIN } from './config.js?v=7';
 
 const Cesium = window.Cesium;
 
@@ -23,7 +23,12 @@ export class WorldManager {
     this.googleApiKey = '';
     this.ionToken = '';
     this.quality = 'auto';
-    this.sunHour = 14;
+    this.sunHour = 16.5; // Default 16:30 local solar time for dramatic visible sun shadows
+    this.currentLonDeg = -73.9855;
+    this.shadowsEnabled = true;
+    this.alwaysShowStars = false;
+    this.timeFlowPlaying = false;
+    this.tilesetShader = null;
     this.isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || window.innerWidth <= 768;
 
     this._initViewer();
@@ -47,6 +52,8 @@ export class WorldManager {
       navigationHelpButton: false,
       shouldAnimate: true,
       requestRenderMode: false,
+      shadows: true,
+      terrainShadows: Cesium.ShadowMode.ENABLED,
       msaaSamples: this.isMobile ? 1 : 4,
       contextOptions: {
         webgl: {
@@ -75,15 +82,27 @@ export class WorldManager {
     camera.constrainedAxis = undefined;
     this.updateFov();
 
-    // Sky & lighting polish
+    // Starfield SkyBox, Sun, Moon & Dynamic Atmosphere
+    scene.skyBox = this._createStarfieldSkyBox();
+    scene.skyBox.show = true;
     scene.skyAtmosphere.show = true;
+    scene.skyAtmosphere.atmosphereLightIntensity = 18.0;
     scene.sun.show = true;
-    scene.moon.show = false;
+    scene.moon.show = true;
     scene.fog.enabled = true;
-    scene.fog.density = 0.00018;
-    scene.globe.enableLighting = false;
+    scene.fog.density = 0.00014;
+    scene.globe.enableLighting = true;
     scene.globe.baseColor = Cesium.Color.fromCssColorString('#1e293b');
-    scene.backgroundColor = Cesium.Color.fromCssColorString('#0f172a');
+    scene.backgroundColor = Cesium.Color.fromCssColorString('#02050d');
+
+    // Configure dynamic Sun ShadowMap
+    const sm = this.viewer.shadowMap;
+    sm.enabled = true;
+    sm.softShadows = !this.isMobile;
+    sm.size = this.isMobile ? 1024 : 2048;
+    sm.maximumDistance = 2200.0;
+    sm.darkness = 0.36;
+    sm.normalOffset = true;
 
     // Performance scaling for phones
     this.viewer.resolutionScale = this.isMobile
@@ -101,7 +120,6 @@ export class WorldManager {
   updateFov() {
     if (!this.viewer) return;
     const isPortrait = window.innerHeight > window.innerWidth;
-    // Slightly wider FOV on portrait phones so horizontal view feels natural
     const fovDeg = isPortrait ? 76 : 68;
     this.viewer.camera.frustum.fov = Cesium.Math.toRadians(fovDeg);
   }
@@ -110,7 +128,6 @@ export class WorldManager {
     if (this.quality === 'high') return 6;
     if (this.quality === 'balanced') return 12;
     if (this.quality === 'mobile') return 20;
-    // Auto
     return this.isMobile ? 16 : 8;
   }
 
@@ -130,15 +147,248 @@ export class WorldManager {
     }
   }
 
-  setSunHour(hour) {
-    this.sunHour = hour;
+  /**
+   * Generate a crisp, high-contrast 6-face procedural Starfield SkyBox
+   * (thousands of pinpoint multi-color stars + subtle Milky Way band)
+   * so stars are clearly visible at night, dusk, space, or when Stars Mode is on.
+   */
+  _createStarfieldSkyBox() {
+    const faceSize = this.isMobile ? 512 : 768;
+    const faceKeys = ['positiveX', 'negativeX', 'positiveY', 'negativeY', 'positiveZ', 'negativeZ'];
+    const sources = {};
+
+    // Deterministic seeded PRNG (Mulberry32)
+    let seed = 1802026;
+    const rand = () => {
+      seed |= 0;
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+
+    const starPalette = [
+      [255, 255, 255], // Pure white
+      [205, 228, 255], // Blue-white (Rigel / Sirius)
+      [175, 210, 255], // Hot blue
+      [255, 244, 214], // Warm white-gold
+      [255, 215, 165], // Warm amber (Betelgeuse / Arcturus)
+    ];
+
+    for (let f = 0; f < faceKeys.length; f++) {
+      const canvas = document.createElement('canvas');
+      canvas.width = faceSize;
+      canvas.height = faceSize;
+      const ctx = canvas.getContext('2d');
+
+      // Deep night space base
+      ctx.fillStyle = '#02050d';
+      ctx.fillRect(0, 0, faceSize, faceSize);
+
+      // Subtle Milky Way galactic band on 4 faces
+      if (f < 4) {
+        for (let k = 0; k < 5; k++) {
+          const cx = rand() * faceSize;
+          const cy = faceSize * (0.28 + rand() * 0.44);
+          const r = faceSize * (0.22 + rand() * 0.25);
+          const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
+          grad.addColorStop(0, 'rgba(38, 66, 128, 0.13)');
+          grad.addColorStop(0.55, 'rgba(24, 42, 88, 0.06)');
+          grad.addColorStop(1, 'rgba(2, 5, 13, 0)');
+          ctx.fillStyle = grad;
+          ctx.fillRect(0, 0, faceSize, faceSize);
+        }
+      }
+
+      // Pinpoint background stars
+      const starCount = this.isMobile ? 550 : 900;
+      for (let i = 0; i < starCount; i++) {
+        const x = rand() * faceSize;
+        const y = rand() * faceSize;
+        const mag = rand();
+        const radius = mag > 0.96 ? 1.55 : mag > 0.82 ? 1.1 : 0.7;
+        const alpha = 0.35 + Math.pow(mag, 1.5) * 0.65;
+        const col = starPalette[Math.floor(rand() * starPalette.length)];
+        ctx.fillStyle = `rgba(${col[0]}, ${col[1]}, ${col[2]}, ${alpha.toFixed(2)})`;
+        ctx.beginPath();
+        ctx.arc(x, y, radius, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Bright 1st/2nd magnitude hero stars with soft glow halo
+      const heroCount = this.isMobile ? 22 : 36;
+      for (let i = 0; i < heroCount; i++) {
+        const x = rand() * faceSize;
+        const y = rand() * faceSize;
+        const col = starPalette[Math.floor(rand() * starPalette.length)];
+        const haloR = 3.5 + rand() * 4.5;
+
+        const grad = ctx.createRadialGradient(x, y, 0, x, y, haloR);
+        grad.addColorStop(0, `rgba(${col[0]}, ${col[1]}, ${col[2]}, 1)`);
+        grad.addColorStop(0.35, `rgba(${col[0]}, ${col[1]}, ${col[2]}, 0.55)`);
+        grad.addColorStop(1, `rgba(${col[0]}, ${col[1]}, ${col[2]}, 0)`);
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(x, y, haloR, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      sources[faceKeys[f]] = canvas.toDataURL('image/png');
+    }
+
+    return new Cesium.SkyBox({ sources });
+  }
+
+  _createTilesetLightingShader() {
+    return new Cesium.CustomShader({
+      lightingModel: Cesium.LightingModel.PBR,
+      mode: Cesium.CustomShaderMode.MODIFY_MATERIAL,
+      uniforms: {
+        u_sunTint: {
+          type: Cesium.UniformType.VEC3,
+          value: new Cesium.Cartesian3(1.06, 1.0, 0.92),
+        },
+        u_ambientFloor: {
+          type: Cesium.UniformType.VEC3,
+          value: new Cesium.Cartesian3(0.32, 0.34, 0.38),
+        },
+      },
+      fragmentShaderText: `
+        void fragmentMain(FragmentInput fsInput, inout czm_modelMaterial material) {
+          vec3 baseColor = material.diffuse;
+          material.diffuse = baseColor * u_sunTint;
+          material.emissive = baseColor * u_ambientFloor;
+          material.roughness = 0.92;
+        }
+      `,
+    });
+  }
+
+  _applyTilesetLightingAndShadows(tileset) {
+    if (!this.tilesetShader) {
+      this.tilesetShader = this._createTilesetLightingShader();
+    }
+    tileset.customShader = this.tilesetShader;
+    tileset.shadows = this.shadowsEnabled
+      ? Cesium.ShadowMode.ENABLED
+      : Cesium.ShadowMode.DISABLED;
+    this._updateAtmosphereAndLighting();
+  }
+
+  setCurrentLongitude(lonDeg) {
+    if (!Number.isFinite(lonDeg)) return;
+    if (Math.abs(lonDeg - this.currentLonDeg) > 1.0) {
+      this.currentLonDeg = lonDeg;
+      this.setSunHour(this.sunHour);
+    }
+  }
+
+  setShadowsEnabled(enabled) {
+    this.shadowsEnabled = Boolean(enabled);
+    this.viewer.shadows = this.shadowsEnabled;
+    this.viewer.shadowMap.enabled = this.shadowsEnabled;
+    if (this.googleTileset) {
+      this.googleTileset.shadows = this.shadowsEnabled
+        ? Cesium.ShadowMode.ENABLED
+        : Cesium.ShadowMode.DISABLED;
+    }
+  }
+
+  setAlwaysShowStars(enabled) {
+    this.alwaysShowStars = Boolean(enabled);
+    this._updateAtmosphereAndLighting();
+  }
+
+  /**
+   * Adjust shadow range dynamically with player scale (pauses shadows at planetary giant scale).
+   */
+  updateScaleVisuals(playerScale) {
+    const sm = this.viewer.shadowMap;
+    if (!sm) return;
+    const allowShadows = this.shadowsEnabled && playerScale <= 120;
+    if (sm.enabled !== allowShadows) {
+      sm.enabled = allowShadows;
+      this.viewer.shadows = allowShadows;
+    }
+    if (allowShadows) {
+      sm.maximumDistance = Math.min(25000, Math.max(2200, playerScale * 2200));
+    }
+  }
+
+  /**
+   * Set local solar time of day (0.0 .. 24.0) at the player's current longitude
+   * so 12:00 is always high noon, ~06:15 is sunrise, ~19:00 is sunset, and 22:00-04:30 is starry night.
+   */
+  setSunHour(localHour) {
+    const wrapped = ((localHour % 24) + 24) % 24;
+    this.sunHour = wrapped;
+
+    // Convert local solar hour to UTC hour using longitude (15 deg per hour)
+    const utcHourFloat = ((wrapped - this.currentLonDeg / 15) % 24 + 24) % 24;
+    const wholeHour = Math.floor(utcHourFloat);
+    const mins = Math.floor((utcHourFloat - wholeHour) * 60);
+    const secs = Math.round(((utcHourFloat - wholeHour) * 60 - mins) * 60);
+
+    // Equinox-ish date (May 10) gives clean sunrise (~06:00) & sunset (~19:15) worldwide
     const now = new Date();
-    const wholeHour = Math.floor(hour);
-    const mins = Math.round((hour - wholeHour) * 60);
-    // Use summer solstice-ish bright sun angle at UTC shifted roughly by longitude if available
-    const date = new Date(Date.UTC(now.getUTCFullYear(), 5, 21, wholeHour, mins, 0));
+    const date = new Date(Date.UTC(now.getUTCFullYear(), 4, 10, wholeHour, mins, secs));
     this.viewer.clock.currentTime = Cesium.JulianDate.fromDate(date);
     this.viewer.clock.shouldAnimate = false;
+
+    this._updateAtmosphereAndLighting();
+  }
+
+  _updateAtmosphereAndLighting() {
+    const h = this.sunHour;
+    const { scene } = this.viewer;
+
+    // Approximate sun elevation curve: peak +1 at 12:30, 0 near 06:00 & 19:00, -1 at 00:30
+    const sunElev = Math.cos(((h - 12.5) / 12) * Math.PI);
+
+    // Day (1), Twilight (0..1), Night (0)
+    const dayFactor = Cesium.Math.clamp((sunElev + 0.12) / 0.45, 0, 1);
+    const twilightFactor = Math.exp(-Math.pow((sunElev - 0.04) / 0.22, 2));
+
+    // SkyBox stars are ALWAYS on; fade skyAtmosphere out at night or when "Always Show Stars" is toggled
+    if (scene.skyBox) {
+      scene.skyBox.show = true;
+    }
+
+    if (scene.skyAtmosphere) {
+      const showAtmo = !this.alwaysShowStars && sunElev > -0.14;
+      scene.skyAtmosphere.show = showAtmo;
+      if (showAtmo) {
+        scene.skyAtmosphere.hueShift = -0.07 * twilightFactor;
+        scene.skyAtmosphere.saturationShift = 0.08 + 0.28 * twilightFactor;
+        scene.skyAtmosphere.brightnessShift = -0.82 * (1 - dayFactor);
+      }
+    }
+
+    // Keep fog subtle during day and off at night so stars shine cleanly
+    if (scene.fog) {
+      scene.fog.enabled = !this.alwaysShowStars && dayFactor > 0.25;
+    }
+
+    // Update Google 3D Tiles PBR lighting tints for Day / Golden Hour / Moonlit Night
+    if (this.tilesetShader) {
+      // Sun tint: bright neutral midday -> warm golden sunset -> faint cool moonlight at night
+      const sunR = 0.10 + 0.96 * dayFactor + 0.20 * twilightFactor;
+      const sunG = 0.14 + 0.89 * dayFactor + 0.02 * twilightFactor;
+      const sunB = 0.24 + 0.74 * dayFactor - 0.16 * twilightFactor;
+
+      // Ambient floor keeps shadows realistic (never pitch black) and illuminates streets softly at night
+      const ambR = 0.14 + 0.20 * dayFactor + 0.05 * twilightFactor;
+      const ambG = 0.18 + 0.18 * dayFactor + 0.01 * twilightFactor;
+      const ambB = 0.28 + 0.12 * dayFactor - 0.04 * twilightFactor;
+
+      this.tilesetShader.setUniform('u_sunTint', new Cesium.Cartesian3(sunR, sunG, sunB));
+      this.tilesetShader.setUniform('u_ambientFloor', new Cesium.Cartesian3(ambR, ambG, ambB));
+    }
+
+    // Soften shadow darkness at night when direct sunlight is gone
+    if (this.viewer.shadowMap) {
+      this.viewer.shadowMap.darkness = 0.34 + 0.45 * (1 - dayFactor);
+    }
   }
 
   _clearCurrentWorld() {
@@ -190,6 +440,7 @@ export class WorldManager {
     );
 
     this.viewer.scene.globe.show = false;
+    this._applyTilesetLightingAndShadows(tileset);
     this.googleTileset = this.viewer.scene.primitives.add(tileset);
     this.mode = 'google';
     return tileset;
@@ -215,6 +466,7 @@ export class WorldManager {
     });
 
     this.viewer.scene.globe.show = false;
+    this._applyTilesetLightingAndShadows(tileset);
     this.googleTileset = this.viewer.scene.primitives.add(tileset);
     this.mode = 'ion';
     return tileset;
@@ -275,6 +527,7 @@ export class WorldManager {
       box: {
         dimensions: new Cesium.Cartesian3(sx, sy, sz),
         material,
+        shadows: Cesium.ShadowMode.ENABLED,
         outline: options.outline ?? false,
         outlineColor: Cesium.Color.fromCssColorString(options.outlineColor || 'rgba(0,0,0,0.28)'),
       },

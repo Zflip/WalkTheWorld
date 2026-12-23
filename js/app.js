@@ -12,11 +12,11 @@ import {
   SIZE_PRESETS,
   STORAGE_KEYS,
   formatLength,
-} from './config.js?v=6';
-import { WorldManager } from './world.js?v=6';
-import { HumanAvatar } from './avatar.js?v=6';
-import { PlayerController } from './player.js?v=6';
-import { InputController } from './controls.js?v=6';
+} from './config.js?v=7';
+import { WorldManager } from './world.js?v=7';
+import { HumanAvatar } from './avatar.js?v=7';
+import { PlayerController } from './player.js?v=7';
+import { InputController } from './controls.js?v=7';
 
 class WalkTheWorldApp {
   constructor() {
@@ -75,6 +75,19 @@ class WalkTheWorldApp {
     this.rangePlayerSize = document.getElementById('rangePlayerSize');
     this.elSizePresetsRow = document.getElementById('sizePresetsRow');
     this.sizePresetButtons = [];
+
+    // Time of Day, Starfield & Shadows panel elements
+    this.btnTimePanel = document.getElementById('btnTimePanel');
+    this.elTimeIcon = document.getElementById('hudTimeIcon');
+    this.elTimeBadge = document.getElementById('hudTimeBadge');
+    this.elTimePanel = document.getElementById('timePanel');
+    this.elTimePanelClock = document.getElementById('timePanelClock');
+    this.elTimePanelPhase = document.getElementById('timePanelPhase');
+    this.btnTimeCycle = document.getElementById('btnTimeCycle');
+    this.rangeTimeHud = document.getElementById('rangeTimeHud');
+    this.timePresetButtons = Array.from(document.querySelectorAll('.time-preset-btn'));
+    this.checkShadows = document.getElementById('checkShadows');
+    this.checkAlwaysStars = document.getElementById('checkAlwaysStars');
 
     this.elStatusToast = document.getElementById('statusToast');
     this.elStatusToastText = document.getElementById('statusToastText');
@@ -137,11 +150,34 @@ class WalkTheWorldApp {
 
     // Events: HUD buttons
     this.btnLocation.addEventListener('click', () => this.openTeleportModal());
+    this.btnTimePanel.addEventListener('click', () => this._toggleTimePanel());
     this.btnSizePanel.addEventListener('click', () => this._toggleSizePanel());
     this.btnViewMode.addEventListener('click', () => this._handleToggleView());
     this.btnFlyMode.addEventListener('click', () => this._handleToggleFly());
     this.btnApiSettings.addEventListener('click', () => this.openSetupModal());
     this.btnDropNow.addEventListener('click', () => this.player.snapToGround());
+
+    // Events: Time of Day, Starfield & Sun Shadows
+    this.rangeTimeHud.addEventListener('input', () => {
+      this._setSunTime(parseFloat(this.rangeTimeHud.value));
+    });
+    for (const btn of this.timePresetButtons) {
+      btn.addEventListener('click', () => {
+        this._setSunTime(parseFloat(btn.dataset.hour));
+      });
+    }
+    this.btnTimeCycle.addEventListener('click', () => {
+      this.world.timeFlowPlaying = !this.world.timeFlowPlaying;
+      this.btnTimeCycle.classList.toggle('active', this.world.timeFlowPlaying);
+      this.btnTimeCycle.textContent = this.world.timeFlowPlaying ? '⏸ Pause' : '▶ Cycle';
+    });
+    this.checkShadows.addEventListener('change', () => {
+      this.world.setShadowsEnabled(this.checkShadows.checked);
+    });
+    this.checkAlwaysStars.addEventListener('change', () => {
+      this.world.setAlwaysShowStars(this.checkAlwaysStars.checked);
+    });
+    this._syncTimeUI(this.world.sunHour);
 
     // Events: Player Size Controls
     this.btnSizeShrink.addEventListener('click', () => this.player.scaleBy(0.5));
@@ -167,11 +203,7 @@ class WalkTheWorldApp {
       this.world.setQuality(this.selectQuality.value);
     });
     this.rangeSunTime.addEventListener('input', () => {
-      const hour = parseFloat(this.rangeSunTime.value);
-      const h = Math.floor(hour).toString().padStart(2, '0');
-      const m = hour % 1 >= 0.5 ? '30' : '00';
-      this.elSunTimeLabel.textContent = `${h}:${m}`;
-      this.world.setSunHour(hour);
+      this._setSunTime(parseFloat(this.rangeSunTime.value));
     });
     this.checkHeadBob.addEventListener('change', () => {
       this.player.headBobEnabled = this.checkHeadBob.checked;
@@ -294,8 +326,66 @@ class WalkTheWorldApp {
 
   _toggleSizePanel() {
     const willOpen = this.elSizePanel.classList.contains('hidden');
+    if (willOpen) {
+      this.elTimePanel.classList.add('hidden');
+      this.btnTimePanel.classList.remove('active');
+    }
     this.elSizePanel.classList.toggle('hidden', !willOpen);
     this.btnSizePanel.classList.toggle('active', willOpen);
+  }
+
+  _toggleTimePanel() {
+    const willOpen = this.elTimePanel.classList.contains('hidden');
+    if (willOpen) {
+      this.elSizePanel.classList.add('hidden');
+      this.btnSizePanel.classList.remove('active');
+    }
+    this.elTimePanel.classList.toggle('hidden', !willOpen);
+    this.btnTimePanel.classList.toggle('active', willOpen);
+  }
+
+  _setSunTime(hour) {
+    this.world.setSunHour(hour);
+    this._syncTimeUI(this.world.sunHour);
+  }
+
+  _syncTimeUI(hour) {
+    const wrapped = ((hour % 24) + 24) % 24;
+    const totalMins = Math.round(wrapped * 60) % (24 * 60);
+    const hh = Math.floor(totalMins / 60).toString().padStart(2, '0');
+    const mm = (totalMins % 60).toString().padStart(2, '0');
+    const timeStr = `${hh}:${mm}`;
+
+    let icon = '☀️';
+    let phase = 'Midday Sun';
+    let isNight = false;
+    if (wrapped < 5.2 || wrapped >= 20.5) {
+      icon = '🌌';
+      phase = 'Starry Night';
+      isNight = true;
+    } else if (wrapped < 7.5) {
+      icon = '🌅';
+      phase = 'Sunrise';
+    } else if (wrapped < 15.5) {
+      icon = '☀️';
+      phase = 'Daytime';
+    } else if (wrapped < 18.2) {
+      icon = '🌇';
+      phase = 'Golden Afternoon';
+    } else {
+      icon = '🌇';
+      phase = 'Sunset & Twilight';
+    }
+
+    this.elTimeIcon.textContent = icon;
+    this.elTimeBadge.textContent = timeStr;
+    this.elTimePanelClock.textContent = timeStr;
+    this.elTimePanelPhase.textContent = phase;
+    this.elSunTimeLabel.textContent = timeStr;
+    this.btnTimePanel.classList.toggle('night', isNight);
+
+    this.rangeTimeHud.value = String(wrapped);
+    this.rangeSunTime.value = String(wrapped);
   }
 
   _syncSizeUI(heightM, scale) {
@@ -408,6 +498,8 @@ class WalkTheWorldApp {
   openSetupModal() {
     this.elSizePanel.classList.add('hidden');
     this.btnSizePanel.classList.remove('active');
+    this.elTimePanel.classList.add('hidden');
+    this.btnTimePanel.classList.remove('active');
     this.elTeleportModal.classList.add('hidden');
     this.elSetupModal.classList.remove('hidden');
     this.input.setPaused(true);
@@ -417,6 +509,8 @@ class WalkTheWorldApp {
     if (!this.hasStarted) return;
     this.elSizePanel.classList.add('hidden');
     this.btnSizePanel.classList.remove('active');
+    this.elTimePanel.classList.add('hidden');
+    this.btnTimePanel.classList.remove('active');
     this.elSetupModal.classList.add('hidden');
     this.elTeleportModal.classList.remove('hidden');
     this.elSearchFeedback.classList.add('hidden');
@@ -538,6 +632,11 @@ class WalkTheWorldApp {
 
       const inputState = this.input.pollFrameInput();
       this.player.update(dt, inputState);
+
+      // Advance live day-night cycle smoothly when playing
+      if (this.world.timeFlowPlaying) {
+        this._setSunTime(this.world.sunHour + Math.min(dt, 0.05) * 0.5);
+      }
 
       // Update DOM telemetry at ~12 Hz to keep frame times buttery smooth on mobile
       hudTimer += dt;

@@ -50,6 +50,7 @@ export class HumanAvatar {
       box: {
         dimensions: new Cesium.Cartesian3(dimensions[0], dimensions[1], dimensions[2]),
         material: Cesium.Color.fromCssColorString(colorCss),
+        shadows: Cesium.ShadowMode.ENABLED,
         outline: true,
         outlineColor: Cesium.Color.fromCssColorString('rgba(15, 23, 42, 0.45)'),
       },
