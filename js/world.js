@@ -4,7 +4,7 @@
  * 1:1 Metric Demo Calibration Plaza, Sun/Lighting, Quality presets, and Geocoding.
  */
 
-import { DEMO_ORIGIN } from './config.js?v=25';
+import { DEMO_ORIGIN } from './config.js?v=26';
 
 const Cesium = window.Cesium;
 
@@ -30,9 +30,11 @@ export class WorldManager {
     this._lastSolarUpdateMs = 0;
     this.lastSunElev = 0.5;
     this.sunEnu = { east: 0.5, north: -0.5, up: 0.7 };
+    this.sunFixedDir = { x: 1, y: 0, z: 0 };
     this.overcastUnderDeck = 0.0;
     this.weatherHeightExclusions = [];
     this._excludedScratch = [];
+    this._lastAdaptiveSSE = -1;
     this._sunInertialScratch = new Cesium.Cartesian3();
     this._sunFixedScratch = new Cesium.Cartesian3();
     this._icrfScratch = new Cesium.Matrix3();
@@ -325,6 +327,20 @@ export class WorldManager {
       }
     }
 
+    // Scale-adaptive 3D Tiles SSE: keeps street level razor-sharp while drastically
+    // cutting continental triangle count & tile requests at giant/planetary scale (smooth FPS!)
+    if (this.googleTileset) {
+      const baseSSE = this.getRecommendedSSE();
+      const targetSSE =
+        playerScale <= 50
+          ? baseSSE
+          : Math.min(72, Math.round(baseSSE + Math.log10(playerScale / 50) * 16));
+      if (Math.abs(targetSSE - this._lastAdaptiveSSE) >= 2) {
+        this._lastAdaptiveSSE = targetSSE;
+        this.googleTileset.maximumScreenSpaceError = targetSSE;
+      }
+    }
+
     // Space starfield only activates at real stratospheric/space altitudes (> ~32 km),
     // so rising above a 1-3 km cloud deck stays in radiant blue sunlit sky!
     const shouldForceSpaceStars = playerScale > 18000;
@@ -378,6 +394,9 @@ export class WorldManager {
       this._sunFixedScratch
     );
     Cesium.Cartesian3.normalize(sunFixed, sunFixed);
+    this.sunFixedDir.x = sunFixed.x;
+    this.sunFixedDir.y = sunFixed.y;
+    this.sunFixedDir.z = sunFixed.z;
 
     const sinLat = Math.sin(this.currentLatRad);
     const cosLat = Math.cos(this.currentLatRad);
@@ -464,9 +483,9 @@ export class WorldManager {
       }
     }
 
-    // Keep fog very light and natural during day and off at night
+    // Keep fog very light and natural during day, off at night and off at giant/planetary scales
     if (scene.fog) {
-      scene.fog.enabled = !showStars && dayFactor > 0.25;
+      scene.fog.enabled = !showStars && dayFactor > 0.25 && this.currentPlayerScale <= 60;
     }
 
     // Update Google 3D Tiles directional sun & ambient tints for crisp Day / Overcast / Golden Hour / Night

@@ -9,12 +9,13 @@ import {
   DEMO_ORIGIN,
   PRESET_LOCATIONS,
   STORAGE_KEYS,
-} from './config.js?v=25';
-import { WorldManager } from './world.js?v=25';
-import { HumanAvatar } from './avatar.js?v=25';
-import { PlayerController } from './player.js?v=25';
-import { InputController } from './controls.js?v=25';
-import { WeatherManager } from './weather.js?v=25';
+} from './config.js?v=26';
+import { WorldManager } from './world.js?v=26';
+import { HumanAvatar } from './avatar.js?v=26';
+import { PlayerController } from './player.js?v=26';
+import { InputController } from './controls.js?v=26';
+import { WeatherManager } from './weather.js?v=26';
+import { MultiplayerManager, PLAYER_COLORS } from './multiplayer.js?v=26';
 
 class WalkTheWorldApp {
   constructor() {
@@ -22,6 +23,9 @@ class WalkTheWorldApp {
     this.avatar = new HumanAvatar(this.world.viewer);
     this.player = new PlayerController(this.world, this.avatar);
     this.weather = new WeatherManager(this.world.viewer, this.world);
+    this.multiplayer = new MultiplayerManager(this.world.viewer, this.world, {
+      onStateChange: () => this._syncMultiplayerUI(),
+    });
     this.activeTab = 'google'; // 'google' | 'ion'
     this.hasStarted = false;
     this.userManuallyTeleported = false;
@@ -42,6 +46,7 @@ class WalkTheWorldApp {
 
     this._bindUI();
     this._populatePresets();
+    this._initMultiplayerUI();
     this._hydrateSavedCredentials();
     this._startLoop();
   }
@@ -70,9 +75,26 @@ class WalkTheWorldApp {
 
     // Top HUD buttons
     this.btnLocation = document.getElementById('btnLocation');
+    this.btnMultiplayer = document.getElementById('btnMultiplayer');
+    this.elOnlineCount = document.getElementById('hudOnlineCount');
     this.btnViewMode = document.getElementById('btnViewMode');
     this.btnFlyMode = document.getElementById('btnFlyMode');
     this.btnApiSettings = document.getElementById('btnApiSettings');
+
+    // Multiplayer modal
+    this.elMpModal = document.getElementById('multiplayerModal');
+    this.btnCloseMp = document.getElementById('btnCloseMp');
+    this.elMpStatusBadge = document.getElementById('mpStatusBadge');
+    this.inputPlayerName = document.getElementById('inputPlayerName');
+    this.elMpSwatches = document.getElementById('mpColorSwatches');
+    this.btnJoinPublic = document.getElementById('btnJoinPublic');
+    this.btnCreateRoom = document.getElementById('btnCreateRoom');
+    this.btnCopyInvite = document.getElementById('btnCopyInvite');
+    this.mpRoomForm = document.getElementById('mpRoomForm');
+    this.inputRoomCode = document.getElementById('inputRoomCode');
+    this.elMpFeedback = document.getElementById('mpFeedback');
+    this.elMpRoomTag = document.getElementById('mpRoomTag');
+    this.elMpPlayerList = document.getElementById('mpPlayerList');
 
     // Setup modal
     this.elSetupModal = document.getElementById('setupModal');
@@ -123,11 +145,39 @@ class WalkTheWorldApp {
 
     // Events: HUD buttons
     this.btnLocation.addEventListener('click', () => this.openTeleportModal());
+    this.btnMultiplayer.addEventListener('click', () => this.openMultiplayerModal());
     this.btnTelemetryToggle.addEventListener('click', () => this._toggleInfoCard());
     this.btnViewMode.addEventListener('click', () => this._handleToggleView());
     this.btnFlyMode.addEventListener('click', () => this._handleToggleFly());
     this.btnApiSettings.addEventListener('click', () => this.openSetupModal());
     this.btnDropNow.addEventListener('click', () => this.player.snapToGround());
+
+    // Events: Multiplayer modal
+    this.btnCloseMp.addEventListener('click', () => this.closeModals());
+    this.inputPlayerName.addEventListener('change', () => {
+      this.multiplayer.setProfile(this.inputPlayerName.value, this.multiplayer.playerColor);
+    });
+    this.btnJoinPublic.addEventListener('click', () => {
+      this.inputRoomCode.value = '';
+      this.multiplayer.joinRoom('public');
+      this._showMpFeedback('Joined the Global Public World!');
+    });
+    this.btnCreateRoom.addEventListener('click', () => {
+      const code = this.multiplayer.generateFriendRoomCode();
+      this.inputRoomCode.value = code.toUpperCase();
+      this.multiplayer.joinRoom(code);
+      this._copyMpInvite(`Created private room ${code.toUpperCase()} — invite link copied!`);
+    });
+    this.btnCopyInvite.addEventListener('click', () => {
+      this._copyMpInvite('Invite link copied! Share it with friends to play together.');
+    });
+    this.mpRoomForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const raw = this.inputRoomCode.value.trim();
+      if (!raw) return;
+      this.multiplayer.joinRoom(raw);
+      this._showMpFeedback(`Joined room ${this.multiplayer.roomCode.toUpperCase()}!`);
+    });
 
     // Events: Settings
     this.selectSpeedMult.addEventListener('change', () => {
@@ -155,11 +205,24 @@ class WalkTheWorldApp {
       this._handleSnapGround();
     });
 
-    // Allow Escape to close modals
+    // Allow Escape to close modals & P to open Multiplayer
     window.addEventListener('keydown', (e) => {
       if (e.code === 'Escape' && this.hasStarted) {
-        if (!this.elTeleportModal.classList.contains('hidden') || !this.elSetupModal.classList.contains('hidden')) {
+        if (
+          !this.elTeleportModal.classList.contains('hidden') ||
+          !this.elSetupModal.classList.contains('hidden') ||
+          !this.elMpModal.classList.contains('hidden')
+        ) {
           this.closeModals();
+        }
+      } else if (e.code === 'KeyP' && this.hasStarted) {
+        const tag = e.target?.tagName;
+        if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') {
+          if (this.elMpModal.classList.contains('hidden')) {
+            this.openMultiplayerModal();
+          } else {
+            this.closeModals();
+          }
         }
       }
     });
@@ -400,6 +463,7 @@ class WalkTheWorldApp {
 
   openSetupModal() {
     this.elTeleportModal.classList.add('hidden');
+    this.elMpModal.classList.add('hidden');
     this.elSetupModal.classList.remove('hidden');
     this.input.setPaused(true);
   }
@@ -407,17 +471,159 @@ class WalkTheWorldApp {
   openTeleportModal() {
     if (!this.hasStarted) return;
     this.elSetupModal.classList.add('hidden');
+    this.elMpModal.classList.add('hidden');
     this.elTeleportModal.classList.remove('hidden');
     this.elSearchFeedback.classList.add('hidden');
+    this.input.setPaused(true);
+  }
+
+  openMultiplayerModal() {
+    if (!this.hasStarted) return;
+    this.elSetupModal.classList.add('hidden');
+    this.elTeleportModal.classList.add('hidden');
+    this.elMpModal.classList.remove('hidden');
+    this.elMpFeedback.classList.add('hidden');
+    this._syncMultiplayerUI();
     this.input.setPaused(true);
   }
 
   closeModals() {
     this.elSetupModal.classList.add('hidden');
     this.elTeleportModal.classList.add('hidden');
+    this.elMpModal.classList.add('hidden');
     if (this.hasStarted) {
       this.input.setPaused(false);
     }
+  }
+
+  _initMultiplayerUI() {
+    this.inputPlayerName.value = this.multiplayer.playerName;
+    if (this.multiplayer.roomCode !== 'public') {
+      this.inputRoomCode.value = this.multiplayer.roomCode.toUpperCase();
+    }
+
+    this.elMpSwatches.innerHTML = '';
+    for (const c of PLAYER_COLORS) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'mp-swatch';
+      btn.style.backgroundColor = c.hex;
+      btn.title = c.name;
+      btn.dataset.color = c.hex;
+      btn.addEventListener('click', () => {
+        this.multiplayer.setProfile(this.inputPlayerName.value, c.hex);
+      });
+      this.elMpSwatches.appendChild(btn);
+    }
+    this._syncMultiplayerUI();
+  }
+
+  _showMpFeedback(msg) {
+    this.elMpFeedback.textContent = msg;
+    this.elMpFeedback.classList.remove('hidden');
+  }
+
+  _copyMpInvite(successMsg) {
+    const shareUrl = this.multiplayer.getShareUrl();
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(shareUrl).then(
+        () => this._showMpFeedback(successMsg),
+        () => this._showMpFeedback(`Share this link: ${shareUrl}`)
+      );
+    } else {
+      this._showMpFeedback(`Share this link: ${shareUrl}`);
+    }
+  }
+
+  _syncMultiplayerUI() {
+    if (!this.multiplayer || !this.elOnlineCount) return;
+
+    const count = this.multiplayer.getOnlineCount();
+    const isConnected = this.multiplayer.status === 'connected';
+    const isPublic = this.multiplayer.roomCode === 'public';
+
+    this.elOnlineCount.textContent = String(count);
+    this.elOnlineCount.classList.toggle('hidden', !isConnected);
+    this.btnMultiplayer.classList.toggle('active', count > 1);
+
+    if (this.elMpModal.classList.contains('hidden')) return;
+
+    if (isConnected) {
+      this.elMpStatusBadge.textContent = isPublic
+        ? `🟢 CONNECTED • ${count} ONLINE`
+        : `🟢 ROOM ${this.multiplayer.roomCode.toUpperCase()} • ${count} ONLINE`;
+    } else if (this.multiplayer.status === 'connecting') {
+      this.elMpStatusBadge.textContent = '🟡 CONNECTING...';
+    } else {
+      this.elMpStatusBadge.textContent = '🔴 RECONNECTING...';
+    }
+
+    this.elMpRoomTag.textContent = isPublic ? 'Public World' : `Room ${this.multiplayer.roomCode.toUpperCase()}`;
+
+    for (const btn of this.elMpSwatches.querySelectorAll('.mp-swatch')) {
+      btn.classList.toggle('active', btn.dataset.color === this.multiplayer.playerColor);
+    }
+
+    // Build live roster list (You + all remote players sorted by distance)
+    this.elMpPlayerList.innerHTML = '';
+
+    const selfRow = document.createElement('div');
+    selfRow.className = 'mp-player-row';
+    selfRow.innerHTML = `
+      <div class="mp-player-info">
+        <span class="mp-dot" style="background:${this.multiplayer.playerColor};color:${this.multiplayer.playerColor}"></span>
+        <div class="mp-player-meta">
+          <strong>${this._escapeHtml(this.multiplayer.playerName)} (You)</strong>
+          <small>${this._escapeHtml(this.currentPlaceName)} · ${this.player.getTelemetry().heightText}</small>
+        </div>
+      </div>
+    `;
+    this.elMpPlayerList.appendChild(selfRow);
+
+    const remotes = this.multiplayer.getRemotePlayersList(this.player);
+    if (remotes.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'mp-empty-note';
+      empty.textContent = isPublic
+        ? 'No other explorers online right now—copy an invite link to walk with friends!'
+        : 'Waiting for friends to join this room—tap "Copy Invite Link" above!';
+      this.elMpPlayerList.appendChild(empty);
+    } else {
+      for (const p of remotes) {
+        const row = document.createElement('div');
+        row.className = 'mp-player-row';
+        row.innerHTML = `
+          <div class="mp-player-info">
+            <span class="mp-dot" style="background:${p.color};color:${p.color}"></span>
+            <div class="mp-player-meta">
+              <strong>${this._escapeHtml(p.name)}</strong>
+              <small>${p.distText} away · ${p.sizeText}</small>
+            </div>
+          </div>
+          <button class="mp-tp-btn" type="button">📍 Teleport</button>
+        `;
+        row.querySelector('.mp-tp-btn').addEventListener('click', () => {
+          // Spawn ~3 m beside your friend so you appear right next to them!
+          const offsetDeg = 3.2 / 111320;
+          this._teleportToLocation({
+            name: `Near ${p.name}`,
+            lat: p.latDeg + offsetDeg,
+            lon: p.lonDeg,
+            headingDeg: 180,
+            approxHeight: p.feetHeight,
+          });
+        });
+        this.elMpPlayerList.appendChild(row);
+      }
+    }
+  }
+
+  _escapeHtml(str) {
+    return String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
   }
 
   _teleportToLocation(loc) {
@@ -522,6 +728,7 @@ class WalkTheWorldApp {
     let fpsFrames = 0;
     let fpsTimer = 0;
     let weatherCheckTimer = 0;
+    let mpUiTimer = 0;
 
     const frame = (now) => {
       requestAnimationFrame(frame);
@@ -539,6 +746,7 @@ class WalkTheWorldApp {
         this.world.sunEnu,
         this.player.feetHeight
       );
+      this.multiplayer.update(dt, this.player);
 
       // Rolling FPS indicator updated ~2.5x per second
       fpsFrames++;
@@ -564,6 +772,17 @@ class WalkTheWorldApp {
           this.elSteps.textContent = t.steps.toLocaleString();
           this.elElevation.textContent = `${t.elevationM.toLocaleString()} m`;
           this.elWeather.textContent = this.weather.getSummary();
+        }
+
+        // Refresh multiplayer roster distances once per second while modal is open
+        if (!this.elMpModal.classList.contains('hidden')) {
+          mpUiTimer += 0.08;
+          if (mpUiTimer >= 1.2) {
+            mpUiTimer = 0;
+            this._syncMultiplayerUI();
+          }
+        } else {
+          mpUiTimer = 0;
         }
 
         // Re-sync real-time radar clouds if player walks > 12 km across the map

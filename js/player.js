@@ -4,7 +4,7 @@
  * realistic jump gravity, crouch, stride head-bob, step counter, and landing flow.
  */
 
-import { HUMAN, SIZE_LIMITS, formatLength, formatSpeedKmh } from './config.js?v=25';
+import { HUMAN, SIZE_LIMITS, formatLength, formatSpeedKmh } from './config.js?v=26';
 
 const Cesium = window.Cesium;
 
@@ -677,14 +677,16 @@ export class PlayerController {
     const exclude = this.avatar.getExcludedObjects();
     const maxStep = HUMAN.MAX_STEP_UP * this.scale;
 
-    // Throttle GPU scene.sampleHeight() depth-pick passes while cruising steadily
-    // (every 3rd frame desktop / every 4th frame mobile) to avoid halving frame rate!
+    // At giant/planetary scales (> 150x = 270m+ tall), skip expensive GPU depth-pick
+    // scene.sampleHeight() passes while walking so continental cruising stays buttery smooth!
+    const isGiantCruising = this.scale > 150 && this.world.mode !== 'demo';
     const walkStride = this.world.isMobile ? 4 : 3;
     this._walkSampleCounter++;
     const shouldSampleNow =
-      !this.hasGroundLock ||
-      this.world.mode === 'demo' ||
-      this._walkSampleCounter >= walkStride;
+      !isGiantCruising &&
+      (!this.hasGroundLock ||
+        this.world.mode === 'demo' ||
+        this._walkSampleCounter >= walkStride);
     if (shouldSampleNow) {
       this._walkSampleCounter = 0;
     }

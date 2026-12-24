@@ -19,12 +19,16 @@
 const Cesium = window.Cesium;
 
 export class HumanAvatar {
-  constructor(viewer) {
+  constructor(viewer, options = {}) {
     this.viewer = viewer;
     this.visible = false;
     this.limbs = {};
     this.primitives = [];
     this._idleTime = 0;
+
+    this.jacketColor = options.jacketColor || '#2c4257';
+    this.jacketDark = options.jacketDark || this._darkenHex(this.jacketColor, 0.24);
+    this.enableShadows = options.enableShadows ?? true;
 
     this._scratchOrigin = new Cesium.Cartesian3();
     this._scratchRight = new Cesium.Cartesian3();
@@ -35,6 +39,16 @@ export class HumanAvatar {
 
     this._buildHuman();
     this.setVisible(false);
+  }
+
+  _darkenHex(hex, amount = 0.24) {
+    const m = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hex || '');
+    if (!m) return '#213344';
+    const f = Math.max(0, 1 - amount);
+    const r = Math.round(parseInt(m[1], 16) * f);
+    const g = Math.round(parseInt(m[2], 16) * f);
+    const b = Math.round(parseInt(m[3], 16) * f);
+    return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`;
   }
 
   /**
@@ -103,7 +117,8 @@ export class HumanAvatar {
         closed: true,
       }),
       modelMatrix: initialMatrix,
-      shadows: Cesium.ShadowMode.ENABLED,
+      shadows: this.enableShadows ? Cesium.ShadowMode.ENABLED : Cesium.ShadowMode.DISABLED,
+      allowPicking: false,
       asynchronous: false,
       show: false,
     });
@@ -117,8 +132,8 @@ export class HumanAvatar {
     const skin = '#dfb294';
     const skinShadow = '#cfa081';
     const hair = '#261b14';
-    const jacket = '#2c4257';       // Modern slate-navy jacket
-    const jacketDark = '#213344';   // Collar / trim / shadow accents
+    const jacket = this.jacketColor;
+    const jacketDark = this.jacketDark;
     const shirt = '#d8dee9';        // Subtle inner collar
     const jeans = '#273952';        // Dark denim trousers
     const jeansLower = '#22334a';
@@ -219,6 +234,17 @@ export class HumanAvatar {
 
   getExcludedObjects() {
     return this.primitives;
+  }
+
+  destroy() {
+    for (const p of this.primitives) {
+      if (p && !p.isDestroyed()) {
+        this.viewer.scene.primitives.remove(p);
+      }
+    }
+    this.primitives = [];
+    this.limbs = {};
+    this.visible = false;
   }
 
   /**

@@ -1,0 +1,783 @@
+/**
+ * WalkTheWorld — Zero-Backend Real-Time Multiplayer Engine
+ *
+ * Uses a lightweight, zero-dependency RFC-compliant MQTT 3.1.1 WebSocket client
+ * with automatic multi-broker failover (EMQX + HiveMQ public TLS WSS brokers)
+ * so friends on both phones and computers can explore Earth together in real time:
+ *
+ *   - Public World room ('public') to encounter other explorers worldwide
+ *   - Private Friend Rooms with short codes & shareable ?room=CODE invite links
+ *   - Smoothly interpolated 3D articulated HumanAvatars (with live size scaling!)
+ *   - Floating 3D player nametags with live distance + one-click Teleport to Friend
+ *   - Automatic Last Will & Testament (LWT) disconnect cleanup + stale timeout
+ */
+
+import { HumanAvatar } from './avatar.js?v=26';
+import { formatLength } from './config.js?v=26';
+
+const Cesium = window.Cesium;
+
+const MQTT_BROKERS = [
+  'wss://broker.emqx.io:8084/mqtt',
+  'wss://broker.hivemq.com:8884/mqtt',
+];
+
+const TOPIC_PREFIX = 'walktheworld/v1/r';
+const STORAGE_NAME = 'wtw_mp_name';
+const STORAGE_COLOR = 'wtw_mp_color';
+
+export const PLAYER_COLORS = [
+  { name: 'Ocean', hex: '#2563eb' },
+  { name: 'Crimson', hex: '#dc2626' },
+  { name: 'Emerald', hex: '#059669' },
+  { name: 'Amber', hex: '#d97706' },
+  { name: 'Violet', hex: '#7c3aed' },
+  { name: 'Teal', hex: '#0891b2' },
+];
+
+const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder();
+
+function encodeUtf8String(str) {
+  const bytes = textEncoder.encode(str);
+  const out = new Uint8Array(2 + bytes.length);
+  out[0] = (bytes.length >> 8) & 0xff;
+  out[1] = bytes.length & 0xff;
+  out.set(bytes, 2);
+  return out;
+}
+
+function encodeRemainingLength(len) {
+  const bytes = [];
+  let x = len;
+  do {
+    let encoded = x % 128;
+    x = Math.floor(x / 128);
+    if (x > 0) encoded |= 0x80;
+    bytes.push(encoded);
+  } while (x > 0);
+  return new Uint8Array(bytes);
+}
+
+function concatBytes(...arrays) {
+  let total = 0;
+  for (const a of arrays) total += a.length;
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const a of arrays) {
+    out.set(a, offset);
+    offset += a.length;
+  }
+  return out;
+}
+
+/**
+ * Minimal, rock-solid MQTT 3.1.1 over WebSockets client (QoS 0 pub/sub + LWT + PINGREQ).
+ */
+class MiniMqttClient {
+  constructor({ onConnect, onMessage, onDisconnect }) {
+    this.onConnect = onConnect;
+    this.onMessage = onMessage;
+    this.onDisconnect = onDisconnect;
+
+    this.ws = null;
+    this.connected = false;
+    this.brokerIndex = 0;
+    this.clientId = '';
+    this.willTopic = '';
+    this.willPayload = '';
+    this._rxBuf = new Uint8Array(0);
+    this._pingTimer = null;
+    this._packetId = 1;
+  }
+
+  connect(clientId, willTopic, willPayload, brokerIndex = 0) {
+    this.disconnect(false);
+    this.clientId = clientId;
+    this.willTopic = willTopic;
+    this.willPayload = willPayload;
+    this.brokerIndex = brokerIndex % MQTT_BROKERS.length;
+
+    const url = MQTT_BROKERS[this.brokerIndex];
+    try {
+      this.ws = new WebSocket(url, 'mqtt');
+      this.ws.binaryType = 'arraybuffer';
+    } catch {
+      this.onDisconnect?.('error');
+      return;
+    }
+
+    this.ws.onopen = () => {
+      this._sendConnect();
+    };
+
+    this.ws.onmessage = (ev) => {
+      if (ev.data instanceof ArrayBuffer) {
+        this._handleIncoming(new Uint8Array(ev.data));
+      }
+    };
+
+    this.ws.onerror = () => {
+      // onclose will follow cleanly
+    };
+
+    this.ws.onclose = () => {
+      const wasConnected = this.connected;
+      this._cleanupSocket();
+      this.onDisconnect?.(wasConnected ? 'closed' : 'failed');
+    };
+  }
+
+  _sendConnect() {
+    const protoName = encodeUtf8String('MQTT');
+    const protoLevel = new Uint8Array([0x04]); // MQTT 3.1.1
+    const hasWill = Boolean(this.willTopic);
+    const connectFlags = new Uint8Array([hasWill ? 0x06 : 0x02]); // CleanSession | WillFlag (QoS 0)
+    const keepAlive = new Uint8Array([0x00, 0x1e]); // 30 seconds
+
+    const varHeader = concatBytes(protoName, protoLevel, connectFlags, keepAlive);
+    const payload = hasWill
+      ? concatBytes(
+          encodeUtf8String(this.clientId),
+          encodeUtf8String(this.willTopic),
+          encodeUtf8String(this.willPayload)
+        )
+      : encodeUtf8String(this.clientId);
+
+    const remLen = encodeRemainingLength(varHeader.length + payload.length);
+    const packet = concatBytes(new Uint8Array([0x10]), remLen, varHeader, payload);
+    this._sendRaw(packet);
+  }
+
+  subscribe(topicFilter) {
+    if (!this.connected) return;
+    const pid = this._packetId++ & 0xffff || 1;
+    const varHeader = new Uint8Array([(pid >> 8) & 0xff, pid & 0xff]);
+    const payload = concatBytes(encodeUtf8String(topicFilter), new Uint8Array([0x00]));
+    const remLen = encodeRemainingLength(varHeader.length + payload.length);
+    const packet = concatBytes(new Uint8Array([0x82]), remLen, varHeader, payload);
+    this._sendRaw(packet);
+  }
+
+  publish(topic, textPayload) {
+    if (!this.connected) return;
+    const topicBytes = encodeUtf8String(topic);
+    const msgBytes = textEncoder.encode(textPayload);
+    const remLen = encodeRemainingLength(topicBytes.length + msgBytes.length);
+    const packet = concatBytes(new Uint8Array([0x30]), remLen, topicBytes, msgBytes);
+    this._sendRaw(packet);
+  }
+
+  disconnect(graceful = true) {
+    if (graceful && this.connected) {
+      this._sendRaw(new Uint8Array([0xe0, 0x00])); // MQTT DISCONNECT
+    }
+    const ws = this.ws;
+    this._cleanupSocket();
+    if (ws) {
+      ws.onopen = null;
+      ws.onmessage = null;
+      ws.onerror = null;
+      ws.onclose = null;
+      try { ws.close(); } catch {}
+    }
+  }
+
+  _cleanupSocket() {
+    this.connected = false;
+    this.ws = null;
+    this._rxBuf = new Uint8Array(0);
+    if (this._pingTimer !== null) {
+      clearInterval(this._pingTimer);
+      this._pingTimer = null;
+    }
+  }
+
+  _sendRaw(bytes) {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      try {
+        this.ws.send(bytes);
+      } catch {}
+    }
+  }
+
+  _handleIncoming(chunk) {
+    this._rxBuf = concatBytes(this._rxBuf, chunk);
+
+    while (this._rxBuf.length >= 2) {
+      const header = this._rxBuf[0];
+      let multiplier = 1;
+      let remLen = 0;
+      let idx = 1;
+      let completeHeader = false;
+
+      while (idx < this._rxBuf.length) {
+        const b = this._rxBuf[idx++];
+        remLen += (b & 0x7f) * multiplier;
+        if ((b & 0x80) === 0) {
+          completeHeader = true;
+          break;
+        }
+        multiplier *= 128;
+        if (multiplier > 128 * 128 * 128) {
+          // Malformed packet: reset buffer
+          this._rxBuf = new Uint8Array(0);
+          return;
+        }
+      }
+
+      if (!completeHeader || this._rxBuf.length < idx + remLen) {
+        return; // Wait for rest of packet
+      }
+
+      const body = this._rxBuf.subarray(idx, idx + remLen);
+      this._rxBuf = this._rxBuf.subarray(idx + remLen);
+
+      const pktType = header >> 4;
+      if (pktType === 2) {
+        // CONNACK
+        if (body.length >= 2 && body[1] === 0) {
+          this.connected = true;
+          this._pingTimer = setInterval(() => {
+            this._sendRaw(new Uint8Array([0xc0, 0x00])); // PINGREQ
+          }, 20000);
+          this.onConnect?.();
+        } else {
+          this.disconnect(false);
+          this.onDisconnect?.('refused');
+        }
+      } else if (pktType === 3) {
+        // PUBLISH
+        if (body.length >= 2) {
+          const topicLen = (body[0] << 8) | body[1];
+          const qos = (header >> 1) & 0x03;
+          const payloadOffset = 2 + topicLen + (qos > 0 ? 2 : 0);
+          if (payloadOffset <= body.length) {
+            const topic = textDecoder.decode(body.subarray(2, 2 + topicLen));
+            const payload = textDecoder.decode(body.subarray(payloadOffset));
+            this.onMessage?.(topic, payload);
+          }
+        }
+      }
+    }
+  }
+}
+
+export class MultiplayerManager {
+  constructor(viewer, world, callbacks = {}) {
+    this.viewer = viewer;
+    this.world = world;
+    this.callbacks = callbacks;
+    this.isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || window.innerWidth <= 768;
+
+    this.playerId = this._generateId(8);
+    this.playerName = this._loadSavedName();
+    this.playerColor = this._loadSavedColor();
+    this.roomCode = this._detectInitialRoom();
+
+    this.status = 'connecting'; // 'connecting' | 'connected' | 'offline'
+    this.brokerAttempt = 0;
+    this._reconnectTimer = null;
+    this._sendTimer = 0;
+    this._cleanupTimer = 0;
+    this._lastSentSig = '';
+
+    // Map<playerId, RemotePlayerState>
+    this.remotes = new Map();
+    this.maxRenderedRemotes = this.isMobile ? 12 : 24;
+
+    // Single GPU-batched LabelCollection for crisp floating player nametags
+    this.labelCollection = this.viewer.scene.primitives.add(
+      new Cesium.LabelCollection({ scene: this.viewer.scene })
+    );
+
+    this._scratchLabelPos = new Cesium.Cartesian3();
+    this._scratchUp = new Cesium.Cartesian3();
+    this._scratchFwd = new Cesium.Cartesian3();
+
+    this.client = new MiniMqttClient({
+      onConnect: () => this._handleConnected(),
+      onMessage: (topic, payload) => this._handleMessage(topic, payload),
+      onDisconnect: (reason) => this._handleDisconnected(reason),
+    });
+
+    // Cleanly announce departure if user closes tab / refreshes
+    const announceLeave = () => this._publishOffline();
+    window.addEventListener('pagehide', announceLeave);
+    window.addEventListener('beforeunload', announceLeave);
+
+    this.connect();
+  }
+
+  _generateId(len = 8) {
+    const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
+    let s = '';
+    for (let i = 0; i < len; i++) {
+      s += chars[Math.floor(Math.random() * chars.length)];
+    }
+    return s;
+  }
+
+  _loadSavedName() {
+    try {
+      const saved = (localStorage.getItem(STORAGE_NAME) || '').trim();
+      if (saved) return saved.slice(0, 20);
+    } catch {}
+    const num = Math.floor(100 + Math.random() * 900);
+    return `Explorer ${num}`;
+  }
+
+  _loadSavedColor() {
+    try {
+      const saved = localStorage.getItem(STORAGE_COLOR);
+      if (saved && /^#[0-9a-f]{6}$/i.test(saved)) return saved;
+    } catch {}
+    return PLAYER_COLORS[Math.floor(Math.random() * PLAYER_COLORS.length)].hex;
+  }
+
+  _detectInitialRoom() {
+    const params = new URLSearchParams(window.location.search);
+    const raw = (params.get('room') || '').trim();
+    return this._sanitizeRoomCode(raw) || 'public';
+  }
+
+  _sanitizeRoomCode(raw) {
+    const clean = (raw || '').toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 20);
+    return clean || 'public';
+  }
+
+  generateFriendRoomCode() {
+    const words = ['SKY', 'MAP', 'SUN', 'GEO', 'AIR', 'ORB', 'RUN', 'WAY'];
+    const word = words[Math.floor(Math.random() * words.length)];
+    const num = Math.floor(100 + Math.random() * 900);
+    return `${word}${num}`.toLowerCase();
+  }
+
+  getShareUrl() {
+    const url = new URL(window.location.href);
+    url.searchParams.delete('v');
+    if (this.roomCode === 'public') {
+      url.searchParams.delete('room');
+    } else {
+      url.searchParams.set('room', this.roomCode.toUpperCase());
+    }
+    return url.toString();
+  }
+
+  setProfile(name, colorHex) {
+    const cleanName = (name || '').trim().slice(0, 20) || this.playerName;
+    this.playerName = cleanName;
+    if (colorHex && /^#[0-9a-f]{6}$/i.test(colorHex)) {
+      this.playerColor = colorHex;
+    }
+    try {
+      localStorage.setItem(STORAGE_NAME, this.playerName);
+      localStorage.setItem(STORAGE_COLOR, this.playerColor);
+    } catch {}
+    this._lastSentSig = '';
+    this._notifyChange();
+  }
+
+  joinRoom(code) {
+    const nextRoom = this._sanitizeRoomCode(code);
+    if (nextRoom === this.roomCode && this.status === 'connected') {
+      return;
+    }
+    this._publishOffline();
+    this._clearAllRemotes();
+    this.roomCode = nextRoom;
+    this._lastSentSig = '';
+
+    // Update browser URL cleanly without reloading
+    try {
+      const url = new URL(window.location.href);
+      if (this.roomCode === 'public') {
+        url.searchParams.delete('room');
+      } else {
+        url.searchParams.set('room', this.roomCode.toUpperCase());
+      }
+      window.history.replaceState({}, '', url.toString());
+    } catch {}
+
+    this.connect();
+    this._notifyChange();
+  }
+
+  connect() {
+    if (this._reconnectTimer !== null) {
+      clearTimeout(this._reconnectTimer);
+      this._reconnectTimer = null;
+    }
+    this.status = 'connecting';
+    this._notifyChange();
+
+    const willTopic = `${TOPIC_PREFIX}/${this.roomCode}/${this.playerId}`;
+    const willPayload = JSON.stringify({ off: 1, id: this.playerId });
+    const clientId = `wtw_${this.playerId}_${Math.floor(Math.random() * 999)}`;
+
+    this.client.connect(clientId, willTopic, willPayload, this.brokerAttempt);
+  }
+
+  _handleConnected() {
+    this.status = 'connected';
+    this.brokerAttempt = 0;
+    this._lastSentSig = '';
+    this.client.subscribe(`${TOPIC_PREFIX}/${this.roomCode}/+`);
+    this._notifyChange();
+  }
+
+  _handleDisconnected() {
+    this.status = 'offline';
+    this._notifyChange();
+
+    // Rotate to alternate public WSS broker and reconnect gracefully
+    this.brokerAttempt++;
+    const delayMs = Math.min(10000, 2200 * Math.min(4, this.brokerAttempt));
+    if (this._reconnectTimer !== null) clearTimeout(this._reconnectTimer);
+    this._reconnectTimer = setTimeout(() => {
+      this._reconnectTimer = null;
+      this.connect();
+    }, delayMs);
+  }
+
+  _publishOffline() {
+    if (this.client.connected) {
+      const topic = `${TOPIC_PREFIX}/${this.roomCode}/${this.playerId}`;
+      this.client.publish(topic, JSON.stringify({ off: 1, id: this.playerId }));
+    }
+  }
+
+  _handleMessage(topic, rawPayload) {
+    let data;
+    try {
+      data = JSON.parse(rawPayload);
+    } catch {
+      return;
+    }
+
+    if (!data || typeof data.id !== 'string' || data.id === this.playerId) return;
+
+    if (data.off) {
+      this._removeRemote(data.id);
+      return;
+    }
+
+    if (!Number.isFinite(data.la) || !Number.isFinite(data.lo)) return;
+
+    const now = performance.now();
+    const latRad = Cesium.Math.toRadians(Cesium.Math.clamp(data.la, -89.9999, 89.9999));
+    const lonRad = Cesium.Math.toRadians(data.lo);
+    const feetH = Number.isFinite(data.h) ? data.h : 0;
+    const fx = Number.isFinite(data.fx) ? data.fx : 0;
+    const fy = Number.isFinite(data.fy) ? data.fy : 0;
+    const fz = Number.isFinite(data.fz) ? data.fz : 1;
+    const speedRatio = Number.isFinite(data.sr) ? Math.max(0, Math.min(3, data.sr)) : 0;
+    const crouch = Number.isFinite(data.cr) ? Math.max(0, Math.min(1, data.cr)) : 0;
+    const scale = Number.isFinite(data.sc) ? Math.max(1, Math.min(850000, data.sc)) : 1;
+    const name = typeof data.n === 'string' && data.n.trim() ? data.n.trim().slice(0, 20) : 'Explorer';
+    const color = typeof data.c === 'string' && /^#[0-9a-f]{6}$/i.test(data.c) ? data.c : '#2563eb';
+
+    let remote = this.remotes.get(data.id);
+    if (!remote) {
+      if (this.remotes.size >= this.maxRenderedRemotes) return;
+
+      const avatar = new HumanAvatar(this.viewer, {
+        jacketColor: color,
+        enableShadows: !this.isMobile,
+      });
+      avatar.setVisible(true);
+
+      const label = this.labelCollection.add({
+        position: Cesium.Cartesian3.fromRadians(lonRad, latRad, feetH + 2.2 * scale),
+        text: name,
+        font: '600 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+        fillColor: Cesium.Color.WHITE,
+        outlineColor: Cesium.Color.BLACK,
+        outlineWidth: 2,
+        style: Cesium.LabelStyle.FILL_AND_OUTLINE,
+        showBackground: true,
+        backgroundColor: Cesium.Color.fromCssColorString('rgba(11, 16, 28, 0.72)'),
+        backgroundPadding: new Cesium.Cartesian2(7, 4),
+        horizontalOrigin: Cesium.HorizontalOrigin.CENTER,
+        verticalOrigin: Cesium.VerticalOrigin.BOTTOM,
+        pixelOffset: new Cesium.Cartesian2(0, -8),
+        disableDepthTestDistance: 30000,
+      });
+
+      remote = {
+        id: data.id,
+        name,
+        color,
+        avatar,
+        label,
+        // Current interpolated state
+        latRad,
+        lonRad,
+        feetHeight: feetH,
+        fx,
+        fy,
+        fz,
+        speedRatio,
+        crouch,
+        scale,
+        walkPhase: 0,
+        // Latest network target state
+        tLatRad: latRad,
+        tLonRad: lonRad,
+        tFeetHeight: feetH,
+        tFx: fx,
+        tFy: fy,
+        tFz: fz,
+        tSpeedRatio: speedRatio,
+        tCrouch: crouch,
+        tScale: scale,
+        lastSeenMs: now,
+      };
+      this.remotes.set(data.id, remote);
+      this._notifyChange();
+    } else {
+      remote.lastSeenMs = now;
+      const metaChanged = remote.name !== name || remote.color !== color;
+      remote.name = name;
+      if (remote.color !== color) {
+        remote.color = color;
+        remote.avatar.destroy();
+        remote.avatar = new HumanAvatar(this.viewer, {
+          jacketColor: color,
+          enableShadows: !this.isMobile,
+        });
+        remote.avatar.setVisible(true);
+      }
+
+      // Snap immediately if remote player teleported far (> 500 m) instead of sliding across Earth
+      const dLatM = (latRad - remote.latRad) * 6371000;
+      const dLonM = (lonRad - remote.lonRad) * 6371000 * Math.cos(latRad);
+      if (Math.hypot(dLatM, dLonM) > Math.max(500, scale * 250)) {
+        remote.latRad = latRad;
+        remote.lonRad = lonRad;
+        remote.feetHeight = feetH;
+        remote.scale = scale;
+      }
+
+      remote.tLatRad = latRad;
+      remote.tLonRad = lonRad;
+      remote.tFeetHeight = feetH;
+      remote.tFx = fx;
+      remote.tFy = fy;
+      remote.tFz = fz;
+      remote.tSpeedRatio = speedRatio;
+      remote.tCrouch = crouch;
+      remote.tScale = scale;
+
+      if (metaChanged) this._notifyChange();
+    }
+  }
+
+  _removeRemote(id) {
+    const remote = this.remotes.get(id);
+    if (!remote) return;
+    remote.avatar.destroy();
+    if (remote.label) {
+      this.labelCollection.remove(remote.label);
+    }
+    this.remotes.delete(id);
+    this._notifyChange();
+  }
+
+  _clearAllRemotes() {
+    for (const remote of this.remotes.values()) {
+      remote.avatar.destroy();
+      if (remote.label) {
+        this.labelCollection.remove(remote.label);
+      }
+    }
+    this.remotes.clear();
+  }
+
+  /**
+   * Called every animation frame from app.js:
+   *  - Broadcasts local player state (8 Hz moving, 1 Hz idle)
+   *  - Smoothly interpolates & animates all remote 3D avatars + nametags
+   *  - Cleans up timed-out peers
+   */
+  update(dt, player) {
+    const safeDt = Math.min(dt, 0.05);
+
+    // 1. Broadcast local player state
+    if (this.client.connected && player) {
+      this._sendTimer += safeDt;
+      const latDeg = Cesium.Math.toDegrees(player.latRad);
+      const lonDeg = Cesium.Math.toDegrees(player.lonRad);
+      const fwd = player.forwardEcef;
+      const speedRatio = player.currentSpeedMs / Math.max(0.5, 2.78 * player.scale);
+      const sig = `${latDeg.toFixed(6)},${lonDeg.toFixed(6)},${Math.round(player.feetHeight * 10)},${fwd.x.toFixed(2)},${fwd.y.toFixed(2)},${player.scale.toFixed(2)},${player.crouchAmount.toFixed(2)}`;
+      const moved = sig !== this._lastSentSig;
+      const interval = moved ? 0.125 : 1.0;
+
+      if (this._sendTimer >= interval) {
+        this._sendTimer = 0;
+        this._lastSentSig = sig;
+        const topic = `${TOPIC_PREFIX}/${this.roomCode}/${this.playerId}`;
+        const msg = JSON.stringify({
+          id: this.playerId,
+          n: this.playerName,
+          c: this.playerColor,
+          la: Number(latDeg.toFixed(6)),
+          lo: Number(lonDeg.toFixed(6)),
+          h: Number(player.feetHeight.toFixed(2)),
+          fx: Number(fwd.x.toFixed(3)),
+          fy: Number(fwd.y.toFixed(3)),
+          fz: Number(fwd.z.toFixed(3)),
+          sr: Number(speedRatio.toFixed(2)),
+          cr: Number(player.crouchAmount.toFixed(2)),
+          sc: Number(player.scale.toFixed(2)),
+        });
+        this.client.publish(topic, msg);
+      }
+    }
+
+    // 2. Interpolate & render remote 3D human avatars + floating nametags
+    if (this.remotes.size > 0 && player) {
+      const blend = Math.min(1, safeDt * 10);
+      const now = performance.now();
+      const staleIds = [];
+
+      for (const remote of this.remotes.values()) {
+        if (now - remote.lastSeenMs > 18000) {
+          staleIds.push(remote.id);
+          continue;
+        }
+
+        const prevLat = remote.latRad;
+        const prevLon = remote.lonRad;
+
+        remote.latRad = Cesium.Math.lerp(remote.latRad, remote.tLatRad, blend);
+        // Shortest-angle longitude interpolation across ±180° antimeridian
+        let dLon = remote.tLonRad - remote.lonRad;
+        if (dLon > Math.PI) dLon -= Math.PI * 2;
+        if (dLon < -Math.PI) dLon += Math.PI * 2;
+        remote.lonRad += dLon * blend;
+
+        remote.feetHeight = Cesium.Math.lerp(remote.feetHeight, remote.tFeetHeight, blend);
+        remote.fx = Cesium.Math.lerp(remote.fx, remote.tFx, blend);
+        remote.fy = Cesium.Math.lerp(remote.fy, remote.tFy, blend);
+        remote.fz = Cesium.Math.lerp(remote.fz, remote.tFz, blend);
+        remote.speedRatio = Cesium.Math.lerp(remote.speedRatio, remote.tSpeedRatio, blend);
+        remote.crouch = Cesium.Math.lerp(remote.crouch, remote.tCrouch, blend);
+        remote.scale = Cesium.Math.lerp(remote.scale, remote.tScale, blend);
+
+        const stepM = Math.hypot(
+          (remote.latRad - prevLat) * 6371000,
+          (remote.lonRad - prevLon) * 6371000 * Math.cos(remote.latRad)
+        );
+        const strideLen = 0.78 * remote.scale;
+        if (stepM > 0.0005 * remote.scale) {
+          remote.walkPhase += (stepM / Math.max(strideLen, 0.1)) * Math.PI;
+        } else if (remote.speedRatio > 0.15) {
+          remote.walkPhase += safeDt * 6.5 * Math.min(remote.speedRatio, 1.8);
+        }
+
+        // Compute ECEF position & up normal for avatar + nametag
+        Cesium.Cartesian3.fromRadians(
+          remote.lonRad,
+          remote.latRad,
+          remote.feetHeight,
+          undefined,
+          this._scratchLabelPos
+        );
+        Cesium.Ellipsoid.WGS84.geodeticSurfaceNormal(this._scratchLabelPos, this._scratchUp);
+        this._scratchFwd.x = remote.fx;
+        this._scratchFwd.y = remote.fy;
+        this._scratchFwd.z = remote.fz;
+        if (Cesium.Cartesian3.magnitudeSquared(this._scratchFwd) < 1e-6) {
+          this._scratchFwd.x = 0;
+          this._scratchFwd.y = 0;
+          this._scratchFwd.z = 1;
+        }
+
+        remote.avatar.update(
+          remote.lonRad,
+          remote.latRad,
+          remote.feetHeight,
+          this._scratchFwd,
+          this._scratchUp,
+          remote.walkPhase,
+          remote.speedRatio,
+          remote.crouch,
+          remote.scale
+        );
+
+        // Update floating nametag above remote player's head
+        const headOffset = (2.15 - remote.crouch * 0.35) * remote.scale;
+        this._scratchLabelPos.x += this._scratchUp.x * headOffset;
+        this._scratchLabelPos.y += this._scratchUp.y * headOffset;
+        this._scratchLabelPos.z += this._scratchUp.z * headOffset;
+        remote.label.position = this._scratchLabelPos;
+
+        const distM = this._haversineMeters(
+          player.latRad,
+          player.lonRad,
+          remote.latRad,
+          remote.lonRad
+        );
+        const labelText = distM >= 50 ? `${remote.name} · ${this._formatDistance(distM)}` : remote.name;
+        if (remote.label.text !== labelText) {
+          remote.label.text = labelText;
+        }
+      }
+
+      for (const id of staleIds) {
+        this._removeRemote(id);
+      }
+    }
+  }
+
+  _haversineMeters(lat1, lon1, lat2, lon2) {
+    const dLat = lat2 - lat1;
+    const dLon = lon2 - lon1;
+    const a =
+      Math.sin(dLat * 0.5) ** 2 +
+      Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLon * 0.5) ** 2;
+    return 6371000 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(Math.max(0, 1 - a)));
+  }
+
+  _formatDistance(meters) {
+    if (meters < 1000) return `${Math.round(meters)} m`;
+    if (meters < 100000) return `${(meters / 1000).toFixed(1)} km`;
+    return `${Math.round(meters / 1000).toLocaleString()} km`;
+  }
+
+  getOnlineCount() {
+    return this.status === 'connected' ? 1 + this.remotes.size : 0;
+  }
+
+  /**
+   * Return sorted list of online remote players (nearest first) for the Multiplayer modal.
+   */
+  getRemotePlayersList(player) {
+    const list = [];
+    for (const r of this.remotes.values()) {
+      const distM = player
+        ? this._haversineMeters(player.latRad, player.lonRad, r.latRad, r.lonRad)
+        : 0;
+      list.push({
+        id: r.id,
+        name: r.name,
+        color: r.color,
+        latDeg: Cesium.Math.toDegrees(r.latRad),
+        lonDeg: Cesium.Math.toDegrees(r.lonRad),
+        feetHeight: r.feetHeight,
+        scale: r.scale,
+        sizeText: formatLength(1.8 * r.scale),
+        distM,
+        distText: this._formatDistance(distM),
+      });
+    }
+    list.sort((a, b) => a.distM - b.distM);
+    return list;
+  }
+
+  _notifyChange() {
+    this.callbacks.onStateChange?.();
+  }
+}
