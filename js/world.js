@@ -4,7 +4,7 @@
  * 1:1 Metric Demo Calibration Plaza, Sun/Lighting, Quality presets, and Geocoding.
  */
 
-import { DEMO_ORIGIN } from './config.js?v=22';
+import { DEMO_ORIGIN } from './config.js?v=23';
 
 const Cesium = window.Cesium;
 
@@ -31,6 +31,7 @@ export class WorldManager {
     this.lastSunElev = 0.5;
     this.sunEnu = { east: 0.5, north: -0.5, up: 0.7 };
     this.overcastUnderDeck = 0.0;
+    this.weatherHeightExclusions = [];
     this._sunInertialScratch = new Cesium.Cartesian3();
     this._sunFixedScratch = new Cesium.Cartesian3();
     this._icrfScratch = new Cesium.Matrix3();
@@ -331,6 +332,10 @@ export class WorldManager {
       this._lastSolarUpdateMs = nowMs;
       this._updateAtmosphereAndLighting();
     }
+  }
+
+  setWeatherExclusions(primitives) {
+    this.weatherHeightExclusions = Array.isArray(primitives) ? primitives.filter(Boolean) : [];
   }
 
   /**
@@ -804,10 +809,14 @@ export class WorldManager {
     const { scene } = this.viewer;
     if (!scene.sampleHeightSupported) return undefined;
 
-    // Temporarily hide excluded entities synchronously so scene.sampleHeight
-    // never samples the player's own 3rd-person avatar geometry.
+    // Exclude both the player's own 3rd-person avatar AND all volumetric cloud layers
+    // so ground sampling ALWAYS hits real terrain/buildings and never snaps to clouds!
+    const allExcluded = this.weatherHeightExclusions.length > 0
+      ? [...excludeObjects, ...this.weatherHeightExclusions]
+      : excludeObjects;
+
     const hidden = [];
-    for (const obj of excludeObjects) {
+    for (const obj of allExcluded) {
       if (obj && obj.show) {
         obj.show = false;
         hidden.push(obj);
@@ -815,7 +824,7 @@ export class WorldManager {
     }
 
     try {
-      const h = scene.sampleHeight(cartographic);
+      const h = scene.sampleHeight(cartographic, allExcluded);
       // Reject bogus low-LOD Earth-sphere chord hits (e.g. -8,900 m underground)
       if (Number.isFinite(h) && h > -450 && h < 9000) {
         return h;
@@ -844,6 +853,10 @@ export class WorldManager {
       return this.sampleGroundHeight(cartographic, excludeObjects, 0);
     }
 
+    const allExcluded = this.weatherHeightExclusions.length > 0
+      ? [...excludeObjects, ...this.weatherHeightExclusions]
+      : excludeObjects;
+
     const hidden = [];
     for (const obj of excludeObjects) {
       if (obj && obj.show) {
@@ -853,9 +866,10 @@ export class WorldManager {
     }
 
     try {
-      const results = await scene.sampleHeightMostDetailed([
-        new Cesium.Cartographic(cartographic.longitude, cartographic.latitude, 0),
-      ]);
+      const results = await scene.sampleHeightMostDetailed(
+        [new Cesium.Cartographic(cartographic.longitude, cartographic.latitude, 0)],
+        allExcluded
+      );
       if (results && results[0] && Number.isFinite(results[0].height)) {
         const h = results[0].height;
         if (h > -450 && h < 9000) {

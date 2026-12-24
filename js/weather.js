@@ -77,15 +77,24 @@ float wtwFbm(vec2 p) {
   return v;
 }
 
+float wtwBillow(vec2 p) {
+  // Ridged/cauliflower convex domes that look like real cumulus & stratocumulus billows
+  float n1 = 1.0 - abs(wtwNoise(p) * 2.0 - 1.0);
+  float n2 = 1.0 - abs(wtwNoise(p * 2.13 + vec2(5.2, 1.3)) * 2.0 - 1.0);
+  return clamp(n1 * n1 * 0.65 + n2 * n2 * 0.35, 0.0, 1.0);
+}
+
 float wtwCloudField(vec2 uv, vec2 drift) {
-  vec2 p = uv * (u_isCirrus > 0.5 ? vec2(11.0, 26.0) : vec2(12.5, 12.5)) + drift;
+  // Multi-scale frequencies tuned to the 360 km horizon-spanning geodesic cloud dome
+  vec2 p = uv * (u_isCirrus > 0.5 ? vec2(18.0, 44.0) : vec2(26.0, 26.0)) + drift;
   vec2 warp = vec2(
-    wtwFbm(p * 0.55 + vec2(1.7, 9.2)),
-    wtwFbm(p * 0.55 + vec2(8.3, 2.8))
+    wtwFbm(p * 0.48 + vec2(1.7, 9.2)),
+    wtwFbm(p * 0.48 + vec2(8.3, 2.8))
   );
-  float base = wtwFbm(p + (warp - 0.5) * (u_isCirrus > 0.5 ? 1.85 : 1.35));
-  float detail = wtwNoise(p * 3.1 - drift * 1.4);
-  return clamp(base * 0.78 + detail * 0.22, 0.0, 1.0);
+  float macro = wtwFbm(p + (warp - 0.5) * (u_isCirrus > 0.5 ? 1.9 : 1.35));
+  float puffs = wtwBillow(p * 1.85 + (warp - 0.5) * 0.9 - drift * 0.6);
+  float wisps = wtwNoise(p * 4.4 - drift * 1.5);
+  return clamp(macro * 0.50 + puffs * 0.36 + wisps * 0.14, 0.0, 1.0);
 }
 
 czm_material czm_getMaterial(czm_materialInput materialInput) {
@@ -94,7 +103,9 @@ czm_material czm_getMaterial(czm_materialInput materialInput) {
   vec2 st = materialInput.st;
   vec2 centered = (st - 0.5) * 2.0;
   float radial = length(centered);
-  float edgeFade = 1.0 - smoothstep(0.68, 0.99, radial);
+  // Break up the distant outer weather-front boundary organically with FBM (no sharp circle!)
+  float frontNoise = wtwFbm(st * 9.5 + vec2(2.4, 6.1));
+  float edgeFade = 1.0 - smoothstep(0.66, 0.98, radial + (frontNoise - 0.5) * 0.24);
   if (edgeFade <= 0.002 || u_globalFade <= 0.002) {
     material.alpha = 0.0;
     return material;
@@ -111,44 +122,45 @@ czm_material czm_getMaterial(czm_materialInput materialInput) {
     return material;
   }
 
-  // Wind drift + subtle layer parallax offset so stacked slices form true 3D volume
-  vec2 drift = vec2(u_windX, u_windY) * u_time + vec2(u_layerNorm * 0.14, -u_layerNorm * 0.09);
+  // Wind drift + per-layer parallax offset so stacked strata form genuine 3D volume
+  vec2 drift = vec2(u_windX, u_windY) * u_time + vec2(u_layerNorm * 0.22, -u_layerNorm * 0.15);
   float field = wtwCloudField(st, drift);
-  float broad = wtwFbm(st * 5.2 + drift * 0.5 + vec2(4.1, 2.3));
+  float broad = wtwFbm(st * 11.5 + drift * 0.45 + vec2(4.1, 2.3));
 
-  float overcast = smoothstep(0.74, 0.96, cover);
+  float overcast = smoothstep(0.74, 0.95, cover);
   float alpha = 0.0;
   float billow = field;
 
   if (u_isCirrus > 0.5) {
     // Feathery high-altitude cirrus wisps
-    float thresh = mix(0.66, 0.34, clamp(cover, 0.0, 1.0));
+    float thresh = mix(0.68, 0.38, clamp(cover, 0.0, 1.0));
     float wisps = smoothstep(thresh, thresh + 0.26, field * 0.8 + broad * 0.2);
-    alpha = wisps * (0.28 + 0.42 * cover);
+    alpha = wisps * (0.22 + 0.36 * cover);
   } else {
-    // Organic scattered/broken clouds smoothly transitioning to 100% solid overcast deck
-    float layerPinch = mix(0.0, 0.14, u_layerNorm);
-    float thresh = mix(0.70, 0.16, clamp(cover, 0.0, 1.0)) + layerPinch * (1.0 - overcast * 0.7);
+    // Organic scattered/broken clouds smoothly transitioning to 100% solid overcast blanket
+    float layerPinch = mix(0.0, 0.16, u_layerNorm);
+    float thresh = mix(0.68, 0.15, clamp(cover, 0.0, 1.0)) + layerPinch * (1.0 - overcast * 0.65);
     float softEdge = mix(0.24, 0.14, overcast);
     float shape = smoothstep(thresh, thresh + softEdge, field * 0.72 + broad * 0.28);
 
-    // At 90-100% overcast, core & base layers seal into an unbroken real-life overcast blanket
-    // while upper crown layers carve dramatic billowing cumulus domes on top!
-    float isCrown = smoothstep(0.62, 0.95, u_layerNorm);
-    float solidSeal = overcast * (1.0 - 0.55 * isCrown);
-    float layerAlpha = max(shape * (0.52 + 0.44 * cover), solidSeal * (0.86 + 0.14 * broad));
+    // At 90-100% overcast, core & base layers seal 100% solidly across the sky
+    // while top crown layers sculpt puffy billowing sunlit cumulus domes!
+    float isCrown = smoothstep(0.58, 0.94, u_layerNorm);
+    float solidSeal = overcast * (1.0 - 0.60 * isCrown);
+    float layerAlpha = max(shape * (0.54 + 0.42 * cover), solidSeal * (0.88 + 0.12 * broad));
 
-    // Upper crown domes look extra crisp & billowing from above
-    float crownBillow = smoothstep(0.32, 0.78, field * 0.78 + broad * 0.22);
-    layerAlpha = mix(layerAlpha, max(shape, overcast * (0.35 + 0.65 * crownBillow)), isCrown * 0.65);
+    float crownBillow = smoothstep(0.28, 0.74, field * 0.82 + broad * 0.18);
+    layerAlpha = mix(layerAlpha, max(shape, overcast * (0.28 + 0.72 * crownBillow)), isCrown * 0.72);
 
     alpha = clamp(layerAlpha, 0.0, 0.97);
-    billow = clamp(field * 0.65 + broad * 0.35, 0.0, 1.0);
+    billow = clamp(field * 0.72 + broad * 0.28, 0.0, 1.0);
   }
 
-  // Smooth pass-through fade so climbing vertically through the 5 strata never shows hard planes
+  // Smooth pass-through fade (wider for cirrus so no thin edge-on sky seam appears)
   float altDist = abs(u_camAltM - u_layerAltM);
-  float passFade = smoothstep(14.0, 115.0, altDist);
+  float passFade = (u_isCirrus > 0.5)
+    ? smoothstep(90.0, 520.0, altDist)
+    : smoothstep(14.0, 115.0, altDist);
   alpha *= edgeFade * passFade * u_globalFade;
 
   // Solar elevation color factors (real astronomical sun)
@@ -157,39 +169,38 @@ czm_material czm_getMaterial(czm_materialInput materialInput) {
   vec3 sunDir = normalize(vec3(u_sunEast, u_sunNorth, max(0.08, u_sunUp)));
 
   // ---- 1. BELOW-CLOUD UNDERSIDE LIGHTING ----
-  // Fair clouds: bright pearl undersides; overcast: rich silver-grey; rain radar: dark storm slate
-  vec3 fairBaseCol = vec3(0.84, 0.87, 0.92);
-  vec3 overcastBaseCol = vec3(0.58, 0.62, 0.68);
-  vec3 stormBaseCol = vec3(0.30, 0.34, 0.41);
+  // Fair clouds: bright pearl undersides; overcast: dramatic multi-tonal silver-grey; rain: brooding storm slate
+  vec3 fairBaseCol = vec3(0.86, 0.89, 0.94);
+  vec3 overcastBaseCol = vec3(0.54, 0.59, 0.66);
+  vec3 stormBaseCol = vec3(0.27, 0.31, 0.39);
 
-  vec3 belowCol = mix(fairBaseCol, overcastBaseCol, overcast * 0.82);
+  vec3 belowCol = mix(fairBaseCol, overcastBaseCol, overcast * 0.86);
   belowCol = mix(belowCol, stormBaseCol, clamp(rain * 1.15, 0.0, 0.92));
 
-  // Undulating luminance contrast across the cloud ceiling (thinner spots glow brighter)
-  float undersideRelief = mix(0.76, 1.12, billow);
-  // Subtle sunlit glow leaking through upper/thinner spots
-  float transmit = pow(clamp(1.0 - cover * 0.65 + billow * 0.35, 0.0, 1.0), 2.0) * (0.16 + 0.14 * u_layerNorm);
+  // Rich undulating cloud-ceiling contrast (thinner regions glow softly brighter)
+  float undersideRelief = mix(0.68, 1.18, smoothstep(0.18, 0.86, billow));
+  float transmit = pow(clamp(1.0 - cover * 0.62 + billow * 0.38, 0.0, 1.0), 2.0) * (0.18 + 0.15 * u_layerNorm);
   belowCol = belowCol * undersideRelief + vec3(transmit);
 
   // ---- 2. ABOVE-CLOUD SUNLIT BILLOWING SEA-OF-CLOUDS LIGHTING ----
-  // Finite-difference FBM height gradient for real 3D directional sunlit ridges & shadowed valleys
-  float eps = 0.0085;
+  // Crisp multi-scale finite-difference FBM normal for sculptural sunlit cauliflower cloud tops
+  float eps = 0.0038;
   float hR = wtwCloudField(st + vec2(eps, 0.0), drift);
   float hU = wtwCloudField(st + vec2(0.0, eps), drift);
-  float gx = (hR - field) * 4.8;
-  float gy = (hU - field) * 4.8;
+  float gx = (hR - field) * 9.5;
+  float gy = (hU - field) * 9.5;
   vec3 bumpN = normalize(vec3(-gx, -gy, 1.0));
 
-  float ndl = clamp(dot(bumpN, sunDir) * 0.65 + 0.35, 0.0, 1.0);
-  // Bright sunlit cloud crests + cool atmospheric sky-blue ambient in troughs
-  vec3 sunlitCrest = vec3(1.0, 0.995, 0.985);
-  vec3 valleyShadow = vec3(0.67, 0.75, 0.87);
-  vec3 aboveCol = mix(valleyShadow, sunlitCrest, smoothstep(0.18, 0.92, ndl * 0.68 + billow * 0.32));
+  float ndl = clamp(dot(bumpN, sunDir) * 0.68 + 0.32, 0.0, 1.0);
+  // Crisp sunlit white domes + cool atmospheric sky-blue self-shadowed cloud valleys
+  vec3 sunlitCrest = vec3(1.0, 0.996, 0.988);
+  vec3 valleyShadow = vec3(0.56, 0.65, 0.80);
+  float domeLit = smoothstep(0.14, 0.88, ndl * 0.62 + billow * 0.38);
+  vec3 aboveCol = mix(valleyShadow, sunlitCrest, domeLit);
 
-  // Layer height gradient (higher layers receive purer white sunlight, lower troughs deeper blue-grey)
-  aboveCol *= mix(0.84, 1.03, u_layerNorm);
-  // Rain cores stay subtly denser pearl-grey from above so storm systems stand out
-  aboveCol = mix(aboveCol, vec3(0.76, 0.80, 0.86), clamp(rain * 0.45, 0.0, 0.45));
+  // Deepen shadows in lower cloud troughs, brighten sunlit upper crowns
+  aboveCol *= mix(0.80, 1.04, u_layerNorm);
+  aboveCol = mix(aboveCol, vec3(0.74, 0.78, 0.85), clamp(rain * 0.42, 0.0, 0.42));
 
   // Smoothly blend between below-cloud ceiling view and above-cloud sunlit ocean view
   vec3 col = mix(belowCol, aboveCol, u_cameraAbove);
@@ -385,9 +396,9 @@ export class WeatherManager {
       if (!latestRadar && !latestSat) return null;
 
       const zoom = 6;
-      const spanDegLat = 55 / 111.32;
+      const spanDegLat = 160 / 111.32;
       const cosLat = Math.max(0.15, Math.cos((centerLat * Math.PI) / 180));
-      const spanDegLon = Math.min(2.5, 55 / (111.32 * cosLat));
+      const spanDegLon = Math.min(5.0, 160 / (111.32 * cosLat));
 
       const corners = [
         [centerLat - spanDegLat, centerLon - spanDegLon],
@@ -570,6 +581,17 @@ export class WeatherManager {
       }
     }
     this.deckPrimitives = [];
+    this._syncWorldExclusions();
+  }
+
+  _syncWorldExclusions() {
+    if (this.world && typeof this.world.setWeatherExclusions === 'function') {
+      const list = [this.cloudCollection];
+      for (const item of this.deckPrimitives) {
+        if (item.primitive) list.push(item.primitive);
+      }
+      this.world.setWeatherExclusions(list);
+    }
   }
 
   /**
@@ -673,12 +695,24 @@ export class WeatherManager {
     let nIdx = 0;
     let stIdx = 0;
 
+    // Non-linear stretch keeps dense vertex resolution near the player (0-40 km)
+    // while reaching smoothly all the way out to 180 km at the horizon!
+    const stretch = (t) => {
+      const s = t * 2 - 1; // -1..1
+      const a = Math.abs(s);
+      return Math.sign(s) * (0.36 * a + 0.64 * Math.pow(a, 2.15));
+    };
+
     for (let j = 0; j <= segs; j++) {
-      const v = j / segs;
-      const yN = (v - 0.5) * 2 * halfSpanM;
+      const vj = j / segs;
+      const sn = stretch(vj);
+      const v = sn * 0.5 + 0.5;
+      const yN = sn * halfSpanM;
       for (let i = 0; i <= segs; i++) {
-        const u = i / segs;
-        const xE = (u - 0.5) * 2 * halfSpanM;
+        const ui = i / segs;
+        const se = stretch(ui);
+        const u = se * 0.5 + 0.5;
+        const xE = se * halfSpanM;
 
         pt.x = centerSurface.x + east.x * xE + north.x * yN;
         pt.y = centerSurface.y + east.y * xE + north.y * yN;
@@ -690,9 +724,9 @@ export class WeatherManager {
         // Smooth 3D billowing cloud-top domes & base undulations
         let undul = 0;
         if (reliefAmpM !== 0) {
-          const w1 = Math.sin(u * 19.0 + seedOffset) * Math.cos(v * 17.0 - seedOffset * 0.7);
-          const w2 = Math.sin((u * 0.7 + v * 0.7) * 31.0 + seedOffset * 1.3) * 0.55;
-          const w3 = Math.cos((u * 0.8 - v * 0.6) * 43.0 - seedOffset) * 0.3;
+          const w1 = Math.sin(u * 34.0 + seedOffset) * Math.cos(v * 31.0 - seedOffset * 0.7);
+          const w2 = Math.sin((u * 0.7 + v * 0.7) * 58.0 + seedOffset * 1.3) * 0.55;
+          const w3 = Math.cos((u * 0.8 - v * 0.6) * 82.0 - seedOffset) * 0.3;
           undul = (w1 + w2 + w3) * 0.55 * reliefAmpM;
         }
 
@@ -801,6 +835,7 @@ export class WeatherManager {
             cull: { enabled: false },
           },
         }),
+        allowPicking: false,
         asynchronous: false,
         releaseGeometryInstances: true,
       })
@@ -861,8 +896,8 @@ export class WeatherManager {
       this.summaryText = 'Clear';
     }
 
-    // 1. Build live 110 km x 110 km spatial weather texture
-    const halfSpanM = 55000;
+    // 1. Build live 360 km x 360 km horizon-spanning spatial weather texture
+    const halfSpanM = 180000;
     const { canvas: dataCanvas, maxAnyCloud, maxHighCloud } = this._buildSpatialWeatherTexture(
       centerLat,
       centerLon,
@@ -877,7 +912,7 @@ export class WeatherManager {
       for (const ln of layerNorms) {
         const altM = this.baseAltM + ln * thicknessM;
         // Subtle gentle base waves; dramatic billowing 3D cumulus hills on top layers!
-        const reliefAmpM = ln < 0.3 ? 45 : 85 + ln * 185;
+        const reliefAmpM = ln < 0.3 ? 55 : 110 + ln * 240;
         this._addCloudDeckLayer(
           centerLat,
           centerLon,
@@ -891,22 +926,25 @@ export class WeatherManager {
       }
     }
 
-    // Optional high-altitude wispy cirrus deck (7.6 km AGL)
+    // Optional high-altitude wispy cirrus deck (8.2 km AGL)
     if (maxHighCloud >= 0.16 && baseAgl < 5500) {
       this._addCloudDeckLayer(
         centerLat,
         centerLon,
-        baseGroundM + 7600,
-        halfSpanM * 1.15,
+        baseGroundM + 8200,
+        halfSpanM * 1.08,
         dataCanvas,
         0.5,
-        110,
+        140,
         true
       );
     }
 
     // 3. Build sculpted multi-puff 3D volumetric Cesium.CloudCollection cumulus formations
     this._buildSculptedCumulusClusters(centerLat, centerLon, baseGroundM, meteo, radarData);
+
+    // Register all cloud primitives so ground height sampling NEVER picks a cloud layer!
+    this._syncWorldExclusions();
 
     // Sync initial lighting & atmosphere immediately
     this.update(0.016, this._lastSunElev, 1.0, this.world?.sunEnu);
@@ -928,7 +966,7 @@ export class WeatherManager {
     };
 
     const gridN = this.isMobile ? 6 : 8;
-    const spanKm = 24;
+    const spanKm = 32;
     const cosLat = Math.max(0.15, Math.cos((centerLat * Math.PI) / 180));
     const stepLat = (spanKm / gridN) / 111.32;
     const stepLon = (spanKm / gridN) / (111.32 * cosLat);
@@ -957,8 +995,8 @@ export class WeatherManager {
         const isOvercastCell = density >= 0.82;
 
         // A) Sculpted lower condensation base billow (gives 3D relief & parallax looking UP)
-        const baseW = (1800 + density * 2100) * (0.82 + rand() * 0.36);
-        const baseH = (650 + density * 620) * (0.85 + rand() * 0.3);
+        const baseW = (2400 + density * 2600) * (0.82 + rand() * 0.36);
+        const baseH = (820 + density * 780) * (0.85 + rand() * 0.3);
         const baseAlt = this.baseAltM + (isOvercastCell ? -60 + rand() * 140 : rand() * 180);
         const baseBright = isRainCell ? 0.50 - radarRain * 0.12 : isOvercastCell ? 0.72 : 0.88;
 
