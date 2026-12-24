@@ -713,6 +713,11 @@ class DrivableCar {
     const dFwd = this.vFwd * safeDt;
     const dRight = this.vLat * safeDt;
     const step = this._stepGeodesic(dFwd, dRight);
+    // Copy target coordinates immediately BEFORE any secondary _stepGeodesic() call
+    // (rear axle slope sampling reuses _cartoScratch — copying prevents overwriting!)
+    const nextLon = step.carto.longitude;
+    const nextLat = step.carto.latitude;
+    const nextFwd = step.nextForward;
 
     this._sampleTick++;
     const sampleStride = this.isMobile ? 4 : 3;
@@ -749,9 +754,9 @@ class DrivableCar {
     }
 
     if (!blocked && (Math.abs(dFwd) > 1e-5 || Math.abs(dRight) > 1e-5)) {
-      this.lonRad = step.carto.longitude;
-      this.latRad = step.carto.latitude;
-      Cesium.Cartesian3.clone(step.nextForward, this.forwardEcef);
+      this.lonRad = nextLon;
+      this.latRad = nextLat;
+      Cesium.Cartesian3.clone(nextFwd, this.forwardEcef);
     }
 
     // 5. Soft, bouncy worn-out junker suspension (noticeable dive, squat, roll & rough idle vibration!)

@@ -9,15 +9,15 @@ import {
   DEMO_ORIGIN,
   PRESET_LOCATIONS,
   STORAGE_KEYS,
-} from './config.js?v=32';
-import { WorldManager } from './world.js?v=32';
-import { HumanAvatar } from './avatar.js?v=32';
-import { PlayerController } from './player.js?v=32';
-import { InputController } from './controls.js?v=32';
-import { WeatherManager } from './weather.js?v=32';
-import { MultiplayerManager, PLAYER_COLORS } from './multiplayer.js?v=32';
-import { CountryBordersManager } from './borders.js?v=32';
-import { VehicleManager } from './vehicles.js?v=32';
+} from './config.js?v=33';
+import { WorldManager } from './world.js?v=33';
+import { HumanAvatar } from './avatar.js?v=33';
+import { PlayerController } from './player.js?v=33';
+import { InputController } from './controls.js?v=33';
+import { WeatherManager } from './weather.js?v=33';
+import { MultiplayerManager, PLAYER_COLORS } from './multiplayer.js?v=33';
+import { CountryBordersManager } from './borders.js?v=33';
+import { VehicleManager } from './vehicles.js?v=33';
 
 class WalkTheWorldApp {
   constructor() {

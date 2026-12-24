@@ -207,7 +207,8 @@ czm_material czm_getMaterial(czm_materialInput materialInput) {
   }
 
   material.diffuse = clamp(col, 0.0, 1.0);
-  material.alpha = clamp(alpha, 0.0, 0.98);
+  // Target ~60% combined opacity (40% transparent) across stacked strata so world shows through clouds
+  material.alpha = clamp(alpha * u_opacityScale, 0.0, 0.60);
   return material;
 }
 `;
@@ -296,8 +297,8 @@ czm_material czm_getMaterial(czm_materialInput materialInput) {
     globalClear = smoothstep(u_globalClearRad * 0.45, u_globalClearRad * 1.15, noisyAng);
   }
 
-  // Stronger opaque cloud body so clouds stand out brightly above dark blue oceans
-  float finalAlpha = clamp(pow(cloudDensity, 0.78) * u_globalAlpha * globalClear * (0.65 + 0.35 * poleFade) * 0.98, 0.0, 0.97);
+  // 60% max opacity (40% transparent) so continents & oceans remain visible right through bright white clouds!
+  float finalAlpha = clamp(pow(cloudDensity, 0.78) * u_globalAlpha * globalClear * (0.65 + 0.35 * poleFade) * 0.60, 0.0, 0.60);
   material.diffuse = clamp(finalCol, 0.0, 1.0);
   material.alpha = finalAlpha;
   return material;
@@ -986,6 +987,7 @@ export class WeatherManager {
           u_clearRadiusM: 0.0,
           u_cameraAbove: 0.0,
           u_globalFade: 1.0,
+          u_opacityScale: isCirrus ? 0.60 : (this.isMobile ? 0.37 : 0.27),
           u_isCirrus: isCirrus ? 1.0 : 0.0,
         },
         source: CLOUD_DECK_SHADER,
