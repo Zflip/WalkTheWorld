@@ -54,14 +54,19 @@ const WMO_LABELS = {
  * radar/Open-Meteo weather map (u_dataTex).
  */
 const CLOUD_DECK_SHADER = `
+vec3 wtwTex(vec2 p) {
+  // Seamless infinite tiling with exact continuous mipmap derivatives (even under CLAMP_TO_EDGE)
+  return textureGrad(u_noiseTex, fract(p), dFdx(p), dFdy(p)).rgb;
+}
+
 float wtwSampleField(vec2 uv, vec2 drift) {
-  vec2 scale = (u_isCirrus > 0.5) ? vec2(3.6, 8.8) : vec2(4.6, 4.6);
+  vec2 scale = (u_isCirrus > 0.5) ? vec2(4.2, 10.5) : vec2(5.6, 5.6);
   vec2 p = uv * scale + drift;
-  vec3 n1 = texture(u_noiseTex, p).rgb;
-  vec2 warp = (n1.rb - 0.5) * (u_isCirrus > 0.5 ? 0.22 : 0.16);
-  vec3 n2 = texture(u_noiseTex, p * 1.95 + warp - drift * 0.55).rgb;
+  vec3 n1 = wtwTex(p);
+  vec2 warp = (n1.rb - 0.5) * (u_isCirrus > 0.5 ? 0.24 : 0.18);
+  vec3 n2 = wtwTex(p * 2.05 + warp - drift * 0.55);
   // Blend macro FBM (r) + sculpted cauliflower cumulus billows (g) + wispy edge detail (b)
-  return clamp(n1.r * 0.44 + n2.g * 0.40 + n2.b * 0.16, 0.0, 1.0);
+  return clamp(n1.r * 0.40 + n2.g * 0.44 + n2.b * 0.16, 0.0, 1.0);
 }
 
 czm_material czm_getMaterial(czm_materialInput materialInput) {
@@ -87,8 +92,8 @@ czm_material czm_getMaterial(czm_materialInput materialInput) {
   }
 
   // Wind drift + per-layer horizontal parallax so stacked strata have genuine 3D volume
-  vec2 drift = vec2(u_windX, u_windY) * u_time + vec2(u_layerNorm * 0.09, -u_layerNorm * 0.06);
-  vec3 macroSample = texture(u_noiseTex, st * 2.2 + drift * 0.45).rgb;
+  vec2 drift = vec2(u_windX, u_windY) * u_time + vec2(u_layerNorm * 0.11, -u_layerNorm * 0.07);
+  vec3 macroSample = wtwTex(st * 2.6 + drift * 0.45);
   float broad = macroSample.r;
 
   // Organic FBM breakup of outer weather-front boundary (no hard geometric circle)
@@ -101,7 +106,7 @@ czm_material czm_getMaterial(czm_materialInput materialInput) {
   float field = wtwSampleField(st, drift);
   float overcast = smoothstep(0.74, 0.95, cover);
   float alpha = 0.0;
-  float billow = clamp(field * 0.72 + broad * 0.28, 0.0, 1.0);
+  float billow = clamp(field * 0.74 + broad * 0.26, 0.0, 1.0);
 
   if (u_isCirrus > 0.5) {
     float thresh = mix(0.68, 0.38, clamp(cover, 0.0, 1.0));
@@ -119,8 +124,8 @@ czm_material czm_getMaterial(czm_materialInput materialInput) {
     float solidSeal = overcast * (1.0 - 0.58 * isCrown);
     float layerAlpha = max(shape * (0.56 + 0.42 * cover), solidSeal * (0.90 + 0.10 * broad));
 
-    float crownBillow = smoothstep(0.26, 0.74, field * 0.84 + broad * 0.16);
-    layerAlpha = mix(layerAlpha, max(shape, overcast * (0.30 + 0.70 * crownBillow)), isCrown * 0.72);
+    float crownBillow = smoothstep(0.24, 0.72, field * 0.84 + broad * 0.16);
+    layerAlpha = mix(layerAlpha, max(shape, overcast * (0.28 + 0.72 * crownBillow)), isCrown * 0.75);
 
     alpha = clamp(layerAlpha, 0.0, 0.97);
   }
@@ -148,7 +153,7 @@ czm_material czm_getMaterial(czm_materialInput materialInput) {
   vec3 belowCol = mix(fairBaseCol, overcastBaseCol, overcast * 0.85);
   belowCol = mix(belowCol, stormBaseCol, clamp(rain * 1.15, 0.0, 0.90));
 
-  float undersideRelief = mix(0.70, 1.18, smoothstep(0.16, 0.86, billow));
+  float undersideRelief = mix(0.68, 1.20, smoothstep(0.16, 0.86, billow));
   float transmit = pow(clamp(1.0 - cover * 0.62 + billow * 0.38, 0.0, 1.0), 2.0) * (0.18 + 0.14 * u_layerNorm);
   belowCol = belowCol * undersideRelief + vec3(transmit);
 
@@ -157,22 +162,22 @@ czm_material czm_getMaterial(czm_materialInput materialInput) {
   vec3 col = belowCol;
   if (u_cameraAbove > 0.02) {
     vec3 sunDir = normalize(vec3(u_sunEast, u_sunNorth, max(0.08, u_sunUp)));
-    float eps = 0.0042;
-    vec2 pTop = st * 4.6 + drift;
-    float hC = texture(u_noiseTex, pTop * 1.95 - drift * 0.55).g;
-    float hR = texture(u_noiseTex, (st + vec2(eps, 0.0)) * 4.6 * 1.95 + drift * 0.45).g;
-    float hU = texture(u_noiseTex, (st + vec2(0.0, eps)) * 4.6 * 1.95 + drift * 0.45).g;
-    float gx = (hR - hC) * 7.8;
-    float gy = (hU - hC) * 7.8;
+    float eps = 0.0045;
+    vec2 pTop = st * 11.48 + drift * 0.45;
+    float hC = wtwTex(pTop).g;
+    float hR = wtwTex(pTop + vec2(eps * 11.48, 0.0)).g;
+    float hU = wtwTex(pTop + vec2(0.0, eps * 11.48)).g;
+    float gx = (hR - hC) * 9.0;
+    float gy = (hU - hC) * 9.0;
     vec3 bumpN = normalize(vec3(-gx, -gy, 1.0));
 
-    float ndl = clamp(dot(bumpN, sunDir) * 0.68 + 0.32, 0.0, 1.0);
+    float ndl = clamp(dot(bumpN, sunDir) * 0.70 + 0.30, 0.0, 1.0);
     vec3 sunlitCrest = vec3(1.0, 0.996, 0.988);
-    vec3 valleyShadow = vec3(0.57, 0.66, 0.81);
-    float domeLit = smoothstep(0.14, 0.88, ndl * 0.62 + billow * 0.38);
+    vec3 valleyShadow = vec3(0.54, 0.64, 0.80);
+    float domeLit = smoothstep(0.14, 0.86, ndl * 0.62 + billow * 0.38);
     vec3 aboveCol = mix(valleyShadow, sunlitCrest, domeLit);
 
-    aboveCol *= mix(0.82, 1.04, u_layerNorm);
+    aboveCol *= mix(0.80, 1.04, u_layerNorm);
     aboveCol = mix(aboveCol, vec3(0.75, 0.79, 0.86), clamp(rain * 0.40, 0.0, 0.40));
     col = mix(belowCol, aboveCol, u_cameraAbove);
   }
