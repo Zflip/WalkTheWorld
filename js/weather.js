@@ -130,12 +130,23 @@ czm_material czm_getMaterial(czm_materialInput materialInput) {
     alpha = clamp(layerAlpha, 0.0, 0.97);
   }
 
-  // Smooth pass-through fade so climbing vertically through strata never shows a flat seam
+  // Smooth pass-through fade + soft 3D player clearing radius so transitioning through clouds
+  // is crystal-clear and effortless while keeping street-level skies 100% solid overcast!
   float altDist = abs(u_camAltM - u_layerAltM);
   float passFade = (u_isCirrus > 0.5)
     ? smoothstep(90.0, 520.0, altDist)
     : smoothstep(14.0, 115.0, altDist);
-  alpha *= edgeFade * passFade * u_globalFade;
+
+  float clearFade = 1.0;
+  if (u_clearRadiusM > 1.0) {
+    vec2 dHorizM = (st - vec2(u_camU, u_camV)) * 360000.0;
+    float dist3D = length(vec3(dHorizM, altDist));
+    // Feather organically with cloud noise so the parting edge looks like natural wispy clouds
+    float noisyDist = dist3D + (billow - 0.5) * u_clearRadiusM * 0.42;
+    clearFade = smoothstep(u_clearRadiusM * 0.48, u_clearRadiusM * 1.15, noisyDist);
+  }
+
+  alpha *= edgeFade * passFade * clearFade * u_globalFade;
   if (alpha <= 0.002) {
     material.alpha = 0.0;
     return material;
@@ -276,8 +287,17 @@ czm_material czm_getMaterial(czm_materialInput materialInput) {
   // Gently soften polar distortion right at exact ±90° poles
   float poleFade = smoothstep(0.0, 0.035, st.y) * smoothstep(1.0, 0.965, st.y);
 
+  // Soft 3D clearing pocket around the player while transitioning through the 14 km orbital cloud layer
+  float globalClear = 1.0;
+  if (u_globalClearRad > 0.0001) {
+    vec3 camDir = normalize(vec3(u_camDirX, u_camDirY, u_camDirZ));
+    float angDist = acos(clamp(dot(surfN, camDir), -1.0, 1.0));
+    float noisyAng = angDist + (detail - 0.5) * u_globalClearRad * 0.45;
+    globalClear = smoothstep(u_globalClearRad * 0.45, u_globalClearRad * 1.15, noisyAng);
+  }
+
   // Stronger opaque cloud body so clouds stand out brightly above dark blue oceans
-  float finalAlpha = clamp(pow(cloudDensity, 0.78) * u_globalAlpha * (0.65 + 0.35 * poleFade) * 0.98, 0.0, 0.97);
+  float finalAlpha = clamp(pow(cloudDensity, 0.78) * u_globalAlpha * globalClear * (0.65 + 0.35 * poleFade) * 0.98, 0.0, 0.97);
   material.diffuse = clamp(finalCol, 0.0, 1.0);
   material.alpha = finalAlpha;
   return material;
@@ -312,6 +332,8 @@ export class WeatherManager {
     this._lastMeteo = null;
     this._lastRadar = null;
     this.baseGroundM = 0;
+    this.deckCenterLat = 0;
+    this.deckCenterLon = 0;
 
     // Live meteorological state
     this.summaryText = 'Syncing...';
@@ -959,6 +981,9 @@ export class WeatherManager {
           u_layerNorm: layerNorm,
           u_layerAltM: altM,
           u_camAltM: 0.0,
+          u_camU: 0.5,
+          u_camV: 0.5,
+          u_clearRadiusM: 0.0,
           u_cameraAbove: 0.0,
           u_globalFade: 1.0,
           u_isCirrus: isCirrus ? 1.0 : 0.0,
@@ -995,6 +1020,8 @@ export class WeatherManager {
   _rebuildWeatherSystem(centerLat, centerLon, baseGroundM, meteo, radarData) {
     this._clearDeckPrimitives();
     this.baseGroundM = baseGroundM;
+    this.deckCenterLat = centerLat;
+    this.deckCenterLon = centerLon;
 
     this.radarSourceActive = Boolean(
       radarData && (radarData.radarMap.size > 0 || radarData.satMap.size > 0)
@@ -1127,6 +1154,10 @@ export class WeatherManager {
             u_sunX: sunFixed.x,
             u_sunY: sunFixed.y,
             u_sunZ: sunFixed.z,
+            u_camDirX: 1.0,
+            u_camDirY: 0.0,
+            u_camDirZ: 0.0,
+            u_globalClearRad: 0.0,
           },
           source: GLOBAL_CLOUD_SHADER,
         },
@@ -1461,6 +1492,28 @@ export class WeatherManager {
     const sN = sunEnu?.north ?? -0.5;
     const sU = sunEnu?.up ?? 0.7;
 
+    // Compute camera's exact UV on the 360 km local cloud deck + smooth 3D clearing radius!
+    // At street level (< 140 m above ground), clearRadius = 0 so overcast skies stay 100% solid overhead;
+    // as you grow taller / fly up to transition through the clouds, a soft ~2.4 km wispy clearing pocket
+    // parts smoothly around you so you can clearly see both ground and sky while passing through!
+    let camU = 0.5;
+    let camV = 0.5;
+    if (camCarto) {
+      const camLatDeg = Cesium.Math.toDegrees(camCarto.latitude);
+      const camLonDeg = Cesium.Math.toDegrees(camCarto.longitude);
+      const cosLat = Math.max(0.15, Math.cos((this.deckCenterLat * Math.PI) / 180));
+      let dLonDeg = camLonDeg - this.deckCenterLon;
+      if (dLonDeg > 180) dLonDeg -= 360;
+      if (dLonDeg < -180) dLonDeg += 360;
+      const eastM = dLonDeg * 111320 * cosLat;
+      const northM = (camLatDeg - this.deckCenterLat) * 111320;
+      camU = 0.5 + eastM / 360000;
+      camV = 0.5 + northM / 360000;
+    }
+
+    const liftFactor = Cesium.Math.clamp((heightAboveFeetM - 130) / 220, 0, 1);
+    const localClearRadiusM = liftFactor * 2400.0;
+
     for (const item of this.deckPrimitives) {
       item.primitive.show = showLocal;
       if (!showLocal) continue;
@@ -1471,6 +1524,9 @@ export class WeatherManager {
       u.u_sunNorth = sN;
       u.u_sunUp = sU;
       u.u_camAltM = camAltM;
+      u.u_camU = camU;
+      u.u_camV = camV;
+      u.u_clearRadiusM = localClearRadiusM;
       u.u_globalFade = localFade;
       u.u_cameraAbove = item.isCirrus
         ? Cesium.Math.clamp((camAltM - (item.altM - 400)) / 800, 0, 1)
@@ -1490,11 +1546,20 @@ export class WeatherManager {
         gu.u_sunX = sf.x;
         gu.u_sunY = sf.y;
         gu.u_sunZ = sf.z;
+
+        // Soft clearing pocket right around camera while transitioning near the 14 km global shell
+        if (camCarto) {
+          const cLat = Math.cos(camCarto.latitude);
+          gu.u_camDirX = cLat * Math.cos(camCarto.longitude);
+          gu.u_camDirY = cLat * Math.sin(camCarto.longitude);
+          gu.u_camDirZ = Math.sin(camCarto.latitude);
+          const nearGlobalBand = 1.0 - Cesium.Math.clamp((camAltM - 32000) / 55000, 0, 1);
+          gu.u_globalClearRad = nearGlobalBand * 0.0085; // ~54 km soft angular pocket tapering cleanly to 0 in orbit
+        }
       }
     }
 
-    // Inside-cloud volumetric mist ONLY when actually elevated >= 180 m above the ground
-    // and passing through the physical cloud deck (never fogs out street level!).
+    // Whisper-light atmospheric breath while passing through clouds (no blinding whiteout!)
     const pad = 110;
     let inCloud = 0;
     if (
@@ -1507,7 +1572,7 @@ export class WeatherManager {
       const exit = Cesium.Math.clamp((this.topAltM + pad - camAltM) / (pad * 2.2), 0, 1);
       const coverScale = Cesium.Math.clamp((this.centerTotalCover - 0.25) / 0.75, 0, 1);
       const elevRamp = Cesium.Math.clamp((heightAboveFeetM - 180) / 140, 0, 1);
-      inCloud = Math.min(enter, exit) * coverScale * elevRamp;
+      inCloud = Math.min(enter, exit) * coverScale * elevRamp * 0.22;
     }
 
     this._applyCloudImmersionVisual(inCloud, sunElev);
