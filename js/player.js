@@ -4,7 +4,7 @@
  * realistic jump gravity, crouch, stride head-bob, step counter, and landing flow.
  */
 
-import { HUMAN, SIZE_LIMITS, formatLength, formatSpeedKmh } from './config.js?v=34';
+import { HUMAN, SIZE_LIMITS, formatLength, formatSpeedKmh } from './config.js?v=35';
 
 const Cesium = window.Cesium;
 
@@ -371,7 +371,7 @@ export class PlayerController {
     Cesium.Cartesian3.normalize(this.forwardEcef, this.forwardEcef);
 
     const maxUpPitch = Cesium.Math.toRadians(80);
-    const maxDownPitch = this.viewMode === '1p' ? Cesium.Math.toRadians(86) : Cesium.Math.toRadians(80);
+    const maxDownPitch = this.viewMode === '1p' ? Cesium.Math.toRadians(89) : Cesium.Math.toRadians(80);
     this.pitchRad = Cesium.Math.clamp(this.pitchRad + deltaPitchRad, -maxDownPitch, maxUpPitch);
   }
 
@@ -832,7 +832,7 @@ export class PlayerController {
     const frustum = this.viewer.camera.frustum;
     frustum.near =
       this.viewMode === '1p'
-        ? Math.min(0.14, Math.max(0.05, eyeHeight * 0.04))
+        ? Math.min(0.10, Math.max(0.03, eyeHeight * 0.025))
         : Math.min(0.5, Math.max(0.1, eyeHeight * 0.05));
     frustum.far = Math.max(180000, eyeHeight * 400);
     if (this.viewer.scene.fog) {
@@ -846,9 +846,12 @@ export class PlayerController {
     let offUp = eyeHeight + bobY;
 
     if (this.viewMode === '1p') {
-      // Sit at realistic eye offset (+12 cm ahead of spine) so looking down shows full torso, arms & feet!
+      // Smoothly shift eyes subtly forward when looking down so you get a clean,
+      // unobstructed view of your entire body (jacket/chest, arms, legs & sneakers)!
+      const downLook = Cesium.Math.clamp(-this.pitchRad / Cesium.Math.toRadians(72), 0, 1);
       offRight = bobX;
-      offForward = 0.12 * s;
+      offForward = (0.14 + 0.14 * downLook + 0.14 * this.crouchAmount) * s;
+      offUp += 0.04 * downLook * s;
     } else {
       // 3rd-person over-the-shoulder / behind proportionally scaled avatar
       const dist = HUMAN.THIRD_PERSON_DIST * s;

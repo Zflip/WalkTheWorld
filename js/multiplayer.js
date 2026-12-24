@@ -12,8 +12,8 @@
  *   - Automatic Last Will & Testament (LWT) disconnect cleanup + stale timeout
  */
 
-import { HumanAvatar } from './avatar.js?v=34';
-import { formatLength } from './config.js?v=34';
+import { HumanAvatar } from './avatar.js?v=35';
+import { formatLength } from './config.js?v=35';
 
 const Cesium = window.Cesium;
 
