@@ -111,6 +111,10 @@ export class InputController {
     this.mobileGasHeld = false;
     this.mobileBrakeHeld = false;
     this.mobileDriftHeld = false;
+    this.joyX = 0;
+    this.joyY = 0;
+    this.joyPointerId = null;
+    this._resetJoystickVisual();
     this._stopScaleHold();
 
     if (this.inVehicle) {
