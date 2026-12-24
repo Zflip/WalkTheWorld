@@ -4,7 +4,7 @@
  * 1:1 Metric Demo Calibration Plaza, Sun/Lighting, Quality presets, and Geocoding.
  */
 
-import { DEMO_ORIGIN } from './config.js?v=13';
+import { DEMO_ORIGIN } from './config.js?v=14';
 
 const Cesium = window.Cesium;
 
@@ -98,13 +98,13 @@ export class WorldManager {
     scene.globe.baseColor = Cesium.Color.fromCssColorString('#1e293b');
     scene.backgroundColor = Cesium.Color.fromCssColorString('#02050d');
 
-    // Configure dynamic Sun ShadowMap
+    // Configure soft dynamic Sun ShadowMap
     const sm = this.viewer.shadowMap;
     sm.enabled = true;
-    sm.softShadows = !this.isMobile;
+    sm.softShadows = true;
     sm.size = this.isMobile ? 1024 : 2048;
     sm.maximumDistance = 2200.0;
-    sm.darkness = 0.36;
+    sm.darkness = 0.64;
     sm.normalOffset = true;
 
     // Performance scaling for phones
@@ -274,7 +274,7 @@ export class WorldManager {
           vec3 normalEC = (nLen > 1e-6) ? (n / nLen) : vec3(0.0, 0.0, 1.0);
 
           float sunDot = max(dot(normalEC, normalize(czm_sunDirectionEC)), 0.0);
-          vec3 lighting = u_ambientFloor + u_sunTint * (0.22 + 0.78 * sunDot);
+          vec3 lighting = u_ambientFloor + u_sunTint * (0.45 + 0.55 * sunDot);
           material.diffuse *= lighting;
         }
       `,
@@ -409,23 +409,23 @@ export class WorldManager {
       scene.fog.enabled = !showStars && dayFactor > 0.3;
     }
 
-    // Update Google 3D Tiles directional sun & ambient tints for real Day / Golden Hour / Moonlit Night
+    // Update Google 3D Tiles directional sun & ambient tints for soft natural Day / Golden Hour / Moonlit Night
     if (this.tilesetShader) {
-      const sunR = 0.06 + 0.72 * dayFactor + 0.36 * twilightFactor;
-      const sunG = 0.08 + 0.68 * dayFactor + 0.12 * twilightFactor;
-      const sunB = 0.14 + 0.56 * dayFactor - 0.14 * twilightFactor;
+      const sunR = 0.05 + 0.56 * dayFactor + 0.28 * twilightFactor;
+      const sunG = 0.07 + 0.53 * dayFactor + 0.10 * twilightFactor;
+      const sunB = 0.12 + 0.45 * dayFactor - 0.10 * twilightFactor;
 
-      const ambR = 0.24 + 0.18 * dayFactor + 0.06 * twilightFactor;
-      const ambG = 0.30 + 0.15 * dayFactor + 0.02 * twilightFactor;
-      const ambB = 0.44 + 0.06 * dayFactor - 0.04 * twilightFactor;
+      const ambR = 0.28 + 0.28 * dayFactor + 0.06 * twilightFactor;
+      const ambG = 0.34 + 0.25 * dayFactor + 0.02 * twilightFactor;
+      const ambB = 0.46 + 0.17 * dayFactor - 0.04 * twilightFactor;
 
       this.tilesetShader.setUniform('u_sunTint', new Cesium.Cartesian3(sunR, sunG, sunB));
       this.tilesetShader.setUniform('u_ambientFloor', new Cesium.Cartesian3(ambR, ambG, ambB));
     }
 
-    // Crisp sun shadows during real day/golden hour; soften at night when sun is below horizon
+    // Soft diffused sun shadows during day/golden hour; very gentle at night when sun is below horizon
     if (this.viewer.shadowMap) {
-      this.viewer.shadowMap.darkness = 0.36 + 0.44 * (1 - dayFactor);
+      this.viewer.shadowMap.darkness = 0.64 + 0.24 * (1 - dayFactor);
     }
   }
 
