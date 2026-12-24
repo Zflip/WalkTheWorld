@@ -1,19 +1,19 @@
 /**
  * WalkTheWorld — Realistic 180 cm Animated 3D Human Avatar
- * Uses Cesium.Model (glTF) with GPU modelMatrix updates (zero entity-worker flicker),
- * stride-synced skeletal walk animation, real sun shadows, and pole-safe ECEF orientation.
+ * Uses Three.js's rigged realistic human model (Soldier.glb) with separate
+ * Idle, Walk, and Run skeletal animations, direct GPU modelMatrix updates,
+ * soft sun shadows, and singularity-free ECEF orientation (pole-safe).
  */
 
 const Cesium = window.Cesium;
 
-// Official Khronos glTF-Sample-Assets textured & rigged walking human (native height ~1.75 m -> 1.80 m)
+// Official realistic rigged 3D human with Idle / Walk / Run animations (~1.73 m -> 1.80 m)
 const AVATAR_MODEL_URLS = [
+  'https://cdn.jsdelivr.net/gh/mrdoob/three.js@r170/examples/models/gltf/Soldier.glb',
+  'https://raw.githubusercontent.com/mrdoob/three.js/r170/examples/models/gltf/Soldier.glb',
   'https://cdn.jsdelivr.net/gh/KhronosGroup/glTF-Sample-Assets@main/Models/CesiumMan/glTF-Binary/CesiumMan.glb',
-  'https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models/CesiumMan/glTF-Binary/CesiumMan.glb',
-  'https://cdn.jsdelivr.net/gh/KhronosGroup/glTF-Sample-Models@master/2.0/CesiumMan/glTF-Binary/CesiumMan.glb',
-  'https://cdn.jsdelivr.net/gh/mrdoob/three.js@r170/examples/models/gltf/Michelle.glb',
 ];
-const MODEL_BASE_SCALE = 1.80 / 1.75; // Exact 180 cm standing height
+const MODEL_BASE_SCALE = 1.80 / 1.73; // Exact 180 cm standing height
 
 export class HumanAvatar {
   constructor(viewer) {
@@ -21,7 +21,11 @@ export class HumanAvatar {
     this.visible = false;
     this.model = null;
     this.isReady = false;
-    this._animCycleFraction = 0.0; // 0..1 normalized walk cycle phase
+    this.isSoldierModel = true;
+    this.currentAnimName = '';
+    this._activeAnim = null;
+    this._animStartMs = performance.now();
+    this._animSpeedMult = 1.0;
 
     this._scratchOrigin = new Cesium.Cartesian3();
     this._scratchRight = new Cesium.Cartesian3();
@@ -44,40 +48,69 @@ export class HumanAvatar {
           scale: MODEL_BASE_SCALE,
           shadows: Cesium.ShadowMode.ENABLED,
           show: this.visible,
-          // Keep model crisp and brightly lit alongside Google Photorealistic 3D Tiles
-          colorBlendMode: Cesium.ColorBlendMode.HIGHLIGHT,
         });
 
+        this.isSoldierModel = url.includes('Soldier.glb');
         this.model = this.viewer.scene.primitives.add(model);
 
-        const attachAnim = () => {
+        const onReady = () => {
           this.isReady = true;
           this.model.show = this.visible;
           try {
             this.model.activeAnimations.animateWhilePaused = true;
-            this.model.activeAnimations.add({
-              index: 0,
-              loop: Cesium.ModelAnimationLoop.REPEAT,
-              // Drive skeletal walk directly from the player's actual stride phase!
-              animationTime: (duration) => {
-                if (!duration || duration <= 0) return 0;
-                return (this._animCycleFraction % 1) * duration;
-              },
-            });
+            this._playAnimation('Idle', 1.0);
           } catch {
-            // Model loaded cleanly even if animation index differs
+            // Ignore if fallback model uses index-only animations
           }
         };
 
         if (model.ready) {
-          attachAnim();
+          onReady();
         } else {
-          model.readyEvent.addEventListener(attachAnim);
+          model.readyEvent.addEventListener(onReady);
         }
         return;
       } catch (err) {
         console.warn('Avatar model URL failed, trying fallback:', url, err);
       }
+    }
+  }
+
+  _playAnimation(name, speedMult = 1.0) {
+    if (!this.model || !this.isReady || this.model.isDestroyed()) return;
+    this._animSpeedMult = speedMult;
+
+    if (this.currentAnimName === name && this._activeAnim) return;
+
+    this.currentAnimName = name;
+    this._animStartMs = performance.now();
+
+    try {
+      this.model.activeAnimations.removeAll();
+      const opts = {
+        loop: Cesium.ModelAnimationLoop.REPEAT,
+        animationTime: (duration) => {
+          if (!duration || duration <= 0) return 0;
+          const elapsedSec = ((performance.now() - this._animStartMs) / 1000) * this._animSpeedMult;
+          return ((elapsedSec % duration) + duration) % duration;
+        },
+      };
+
+      if (this.isSoldierModel) {
+        opts.name = name; // 'Idle', 'Walk', or 'Run'
+      } else {
+        opts.index = 0;
+      }
+
+      this._activeAnim = this.model.activeAnimations.add(opts);
+    } catch {
+      // Fallback to index 0 if named clip is missing
+      try {
+        this._activeAnim = this.model.activeAnimations.add({
+          index: 0,
+          loop: Cesium.ModelAnimationLoop.REPEAT,
+        });
+      } catch {}
     }
   }
 
@@ -93,17 +126,8 @@ export class HumanAvatar {
   }
 
   /**
-   * Update realistic human model world transform, scale, & stride-synced walk animation.
+   * Update realistic human model transform, scale, and Idle/Walk/Run animation.
    * Uses a singularity-free ECEF orthonormal basis so walking over North/South Poles is smooth.
-   * @param {number} lonRad
-   * @param {number} latRad
-   * @param {number} feetHeight
-   * @param {Cesium.Cartesian3} forwardEcef - Unit forward vector tangent to surface
-   * @param {Cesium.Cartesian3} upEcef - Unit geodetic surface normal
-   * @param {number} walkPhase - Stride phase (PI per step, 2*PI per full left+right cycle)
-   * @param {number} speedRatio - 0 (idle) to 1+ (walking/running)
-   * @param {number} crouchAmount - 0 (standing 180 cm) to 1 (crouching)
-   * @param {number} scale - Player scale multiplier (1.0 = 180 cm)
    */
   update(lonRad, latRad, feetHeight, forwardEcef, upEcef, walkPhase, speedRatio, crouchAmount, scale = 1.0) {
     if (!this.model || this.model.isDestroyed()) return;
@@ -115,14 +139,15 @@ export class HumanAvatar {
     const s = Math.max(1.0, scale) * MODEL_BASE_SCALE;
     const heightScale = s * (1.0 - crouchAmount * 0.28);
 
-    // Sync skeletal walk animation to real stride; ease to neutral standing pose when stopped
-    if (speedRatio > 0.05) {
-      const targetFrac = ((walkPhase / (Math.PI * 2)) % 1 + 1) % 1;
-      this._animCycleFraction = targetFrac;
-    } else {
-      // Neutral upright standing stance in Cesium_Man walk cycle (~0.25 / 0.75 mid-pass)
-      const nearestStand = this._animCycleFraction < 0.5 ? 0.25 : 0.75;
-      this._animCycleFraction += (nearestStand - this._animCycleFraction) * 0.18;
+    // Switch cleanly between Idle, Walk, and Run skeletal clips
+    if (this.isReady) {
+      if (speedRatio > 1.25) {
+        this._playAnimation('Run', 1.15);
+      } else if (speedRatio > 0.08) {
+        this._playAnimation('Walk', Math.max(0.7, Math.min(1.45, speedRatio * 1.1)));
+      } else {
+        this._playAnimation('Idle', 1.0);
+      }
     }
 
     Cesium.Cartesian3.fromRadians(lonRad, latRad, feetHeight, undefined, this._scratchOrigin);
@@ -135,7 +160,7 @@ export class HumanAvatar {
     this._scratchFwd.z = forwardEcef.z - this._scratchUp.z * dotFU;
     Cesium.Cartesian3.normalize(this._scratchFwd, this._scratchFwd);
 
-    // right = forward x up -> left = -right; right-handed Cesium model basis [X=fwd, Y=left, Z=up]
+    // right = forward x up
     Cesium.Cartesian3.cross(this._scratchFwd, this._scratchUp, this._scratchRight);
     Cesium.Cartesian3.normalize(this._scratchRight, this._scratchRight);
 
@@ -145,17 +170,20 @@ export class HumanAvatar {
     const O = this._scratchOrigin;
 
     // Column-major 4x4 transform matrix:
-    // Col 0 (+X model forward) = F * s
-    // Col 1 (+Y model left)    = -R * s
-    // Col 2 (+Z model up)      = U * heightScale
-    // Col 3 (translation)      = O (feet planted on ground)
+    // Soldier.glb faces -Z in glTF Y-up -> +Y in Cesium Z-up, so mapping:
+    //   Col 0 (+X model) = +R (right)
+    //   Col 1 (+Y model) = +F (forward down the street!)
+    //   Col 2 (+Z model) = +U (up)
+    // Right-handed check: R x F = +U (det = +1)
+    // Fallback CesiumMan.glb faces +Z in glTF Y-up -> -Y in Cesium Z-up -> use (-R, -F, +U)
+    const dirSign = this.isSoldierModel ? 1 : -1;
     const m = this._scratchMatrix;
-    m[0]  = F.x * s;           m[1]  = F.y * s;           m[2]  = F.z * s;           m[3]  = 0;
-    m[4]  = -R.x * s;          m[5]  = -R.y * s;          m[6]  = -R.z * s;          m[7]  = 0;
-    m[8]  = U.x * heightScale; m[9]  = U.y * heightScale; m[10] = U.z * heightScale; m[11] = 0;
-    m[12] = O.x;               m[13] = O.y;               m[14] = O.z;               m[15] = 1;
+    m[0]  = dirSign * R.x * s;  m[1]  = dirSign * R.y * s;  m[2]  = dirSign * R.z * s;  m[3]  = 0;
+    m[4]  = dirSign * F.x * s;  m[5]  = dirSign * F.y * s;  m[6]  = dirSign * F.z * s;  m[7]  = 0;
+    m[8]  = U.x * heightScale;  m[9]  = U.y * heightScale;  m[10] = U.z * heightScale;  m[11] = 0;
+    m[12] = O.x;                m[13] = O.y;                m[14] = O.z;                m[15] = 1;
 
-    this.model.scale = 1.0; // Scale is already baked into modelMatrix columns for smooth crouch & giant scaling
+    this.model.scale = 1.0;
     Cesium.Matrix4.clone(m, this.model.modelMatrix);
   }
 }

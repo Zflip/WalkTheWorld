@@ -19,8 +19,8 @@ export const HUMAN = {
   MAX_STEP_UP: 1.25,        // Max step/curb/stair height to climb before treating as a wall
   HEAD_BOB_AMP_Y: 0.032,    // 3.2 cm vertical stride bob
   HEAD_BOB_AMP_X: 0.012,    // 1.2 cm subtle lateral sway
-  THIRD_PERSON_DIST: 3.1,   // Camera distance behind 180 cm avatar
-  THIRD_PERSON_LIFT: 0.45,  // Camera slight lift above eyes in 3rd-person
+  THIRD_PERSON_DIST: 3.9,   // Camera distance behind 180 cm human model (full head-to-boots framing)
+  THIRD_PERSON_LIFT: 0.12,  // Slight lift above eye height in 3rd-person
 };
 
 export const SIZE_LIMITS = {

@@ -4,7 +4,7 @@
  * 1:1 Metric Demo Calibration Plaza, Sun/Lighting, Quality presets, and Geocoding.
  */
 
-import { DEMO_ORIGIN } from './config.js?v=17';
+import { DEMO_ORIGIN } from './config.js?v=18';
 
 const Cesium = window.Cesium;
 
@@ -98,17 +98,15 @@ export class WorldManager {
     scene.globe.baseColor = Cesium.Color.fromCssColorString('#1e293b');
     scene.backgroundColor = Cesium.Color.fromCssColorString('#02050d');
 
-    // Configure very soft, diffused Sun ShadowMap
-    // Lower shadowMap size (512) widens Cesium's 3x3 PCF blur kernel into a soft,
-    // feathery penumbra instead of razor-sharp shadow edges!
+    // Configure very soft, diffused Sun ShadowMap without diagonal striping artifacts
     const sm = this.viewer.shadowMap;
     sm.enabled = true;
     sm.softShadows = true;
-    sm.size = 512;
+    sm.size = 1024;
     sm.maximumDistance = 1600.0;
-    sm.darkness = 0.72;
+    sm.darkness = 0.76;
     sm.fadingEnabled = true;
-    sm.normalOffset = true;
+    sm.normalOffset = false;
 
     // Performance scaling for phones
     this.viewer.resolutionScale = this.isMobile
@@ -431,7 +429,7 @@ export class WorldManager {
 
     // Very soft, diffused sun shadows during day/golden hour; gentle at night
     if (this.viewer.shadowMap) {
-      this.viewer.shadowMap.darkness = 0.72 + 0.18 * (1 - dayFactor);
+      this.viewer.shadowMap.darkness = 0.76 + 0.16 * (1 - dayFactor);
     }
   }
 
