@@ -55,16 +55,18 @@ const WMO_LABELS = {
  */
 const CLOUD_DECK_SHADER = `
 vec3 wtwTex(vec2 p) {
-  // Seamless infinite tiling with exact continuous mipmap derivatives (even under CLAMP_TO_EDGE)
-  return textureGrad(u_noiseTex, fract(p), dFdx(p), dFdy(p)).rgb;
+  // Seamless infinite tiling with clamped derivatives to avoid grazing horizon shimmer
+  vec2 dpx = clamp(dFdx(p), vec2(-0.25), vec2(0.25));
+  vec2 dpy = clamp(dFdy(p), vec2(-0.25), vec2(0.25));
+  return textureGrad(u_noiseTex, fract(p), dpx, dpy).rgb;
 }
 
 float wtwSampleField(vec2 uv, vec2 drift) {
-  vec2 scale = (u_isCirrus > 0.5) ? vec2(4.2, 10.5) : vec2(5.6, 5.6);
+  vec2 scale = (u_isCirrus > 0.5) ? vec2(4.0, 10.0) : vec2(6.0, 6.0);
   vec2 p = uv * scale + drift;
   vec3 n1 = wtwTex(p);
-  vec2 warp = (n1.rb - 0.5) * (u_isCirrus > 0.5 ? 0.24 : 0.18);
-  vec3 n2 = wtwTex(p * 2.05 + warp - drift * 0.55);
+  vec2 warp = (n1.rb - 0.5) * (u_isCirrus > 0.5 ? 0.22 : 0.18);
+  vec3 n2 = wtwTex(p * 2.0 + warp - drift * 0.5);
   // Blend macro FBM (r) + sculpted cauliflower cumulus billows (g) + wispy edge detail (b)
   return clamp(n1.r * 0.40 + n2.g * 0.44 + n2.b * 0.16, 0.0, 1.0);
 }
@@ -75,29 +77,32 @@ czm_material czm_getMaterial(czm_materialInput materialInput) {
   vec2 st = materialInput.st;
   vec2 centered = (st - 0.5) * 2.0;
   float radial = length(centered);
-  if (radial >= 1.04 || u_globalFade <= 0.002) {
+  if (radial >= 1.0 || u_globalFade <= 0.002) {
     material.alpha = 0.0;
     return material;
   }
 
+  // R = cloud cover (or cirrus cover when u_isCirrus > 0.5), G = rain intensity, B = snow intensity
   vec4 wx = texture(u_dataTex, clamp(st, 0.005, 0.995));
-  float totalC = wx.r;
-  float highD = wx.g;
-  float rain = wx.b;
+  float cover = wx.r;
+  float rain = (u_isCirrus > 0.5) ? 0.0 : wx.g;
+  float snow = (u_isCirrus > 0.5) ? 0.0 : wx.b;
 
-  float cover = (u_isCirrus > 0.5) ? highD : totalC;
-  if (cover < 0.04) {
+  if (cover < 0.04 && rain < 0.04 && snow < 0.04) {
     material.alpha = 0.0;
     return material;
   }
+  cover = max(cover, max(rain, snow));
 
   // Wind drift + per-layer horizontal parallax so stacked strata have genuine 3D volume
   vec2 drift = vec2(u_windX, u_windY) * u_time + vec2(u_layerNorm * 0.11, -u_layerNorm * 0.07);
-  vec3 macroSample = wtwTex(st * 2.6 + drift * 0.45);
+  vec3 macroSample = wtwTex(st * 3.0 + drift * 0.45);
   float broad = macroSample.r;
 
-  // Organic FBM breakup of outer weather-front boundary (no hard geometric circle)
-  float edgeFade = 1.0 - smoothstep(0.66, 0.98, radial + (broad - 0.5) * 0.24);
+  // Organic FBM breakup + strict outer circle safety mask so square mesh border never appears
+  float organicFade = 1.0 - smoothstep(0.62, 0.95, radial + (broad - 0.5) * 0.22);
+  float strictBorder = smoothstep(1.0, 0.87, radial);
+  float edgeFade = organicFade * strictBorder;
   if (edgeFade <= 0.002) {
     material.alpha = 0.0;
     return material;
@@ -118,8 +123,6 @@ czm_material czm_getMaterial(czm_materialInput materialInput) {
     float softEdge = mix(0.24, 0.14, overcast);
     float shape = smoothstep(thresh, thresh + softEdge, billow);
 
-    // At 90-100% overcast, lower & core strata seal into a solid continuous cloud blanket
-    // while upper crown layers sculpt bright billowing sunlit cumulus domes on top!
     float isCrown = smoothstep(0.55, 0.94, u_layerNorm);
     float solidSeal = overcast * (1.0 - 0.58 * isCrown);
     float layerAlpha = max(shape * (0.56 + 0.42 * cover), solidSeal * (0.90 + 0.10 * broad));
@@ -130,8 +133,7 @@ czm_material czm_getMaterial(czm_materialInput materialInput) {
     alpha = clamp(layerAlpha, 0.0, 0.97);
   }
 
-  // Smooth pass-through fade + soft 3D player clearing radius so transitioning through clouds
-  // is crystal-clear and effortless while keeping street-level skies 100% solid overcast!
+  // Smooth pass-through fade + soft 3D player clearing radius
   float altDist = abs(u_camAltM - u_layerAltM);
   float passFade = (u_isCirrus > 0.5)
     ? smoothstep(90.0, 520.0, altDist)
@@ -141,7 +143,6 @@ czm_material czm_getMaterial(czm_materialInput materialInput) {
   if (u_clearRadiusM > 1.0) {
     vec2 dHorizM = (st - vec2(u_camU, u_camV)) * 360000.0;
     float dist3D = length(vec3(dHorizM, altDist));
-    // Feather organically with cloud noise so the parting edge looks like natural wispy clouds
     float noisyDist = dist3D + (billow - 0.5) * u_clearRadiusM * 0.42;
     clearFade = smoothstep(u_clearRadiusM * 0.48, u_clearRadiusM * 1.15, noisyDist);
   }
@@ -156,50 +157,73 @@ czm_material czm_getMaterial(czm_materialInput materialInput) {
   float dayF = clamp((u_sunElev + 0.08) / 0.36, 0.0, 1.0);
   float twiF = exp(-pow((u_sunElev - 0.03) / 0.16, 2.0));
 
+  // Rain -> vivid BLUE clouds, Snow -> vivid PINK clouds
+  float rainF = smoothstep(0.04, 0.52, rain);
+  float snowF = smoothstep(0.04, 0.52, snow);
+  float precipSum = rainF + snowF;
+
   // ---- 1. BELOW-CLOUD UNDERSIDE LIGHTING ----
-  vec3 fairBaseCol = vec3(0.87, 0.90, 0.95);
-  vec3 overcastBaseCol = vec3(0.56, 0.61, 0.68);
-  vec3 stormBaseCol = vec3(0.29, 0.34, 0.42);
+  vec3 fairBaseCol = vec3(0.88, 0.91, 0.96);
+  vec3 overcastBaseCol = vec3(0.62, 0.67, 0.74);
+  vec3 belowCol = mix(fairBaseCol, overcastBaseCol, overcast * 0.80);
 
-  vec3 belowCol = mix(fairBaseCol, overcastBaseCol, overcast * 0.85);
-  belowCol = mix(belowCol, stormBaseCol, clamp(rain * 1.15, 0.0, 0.90));
+  if (precipSum > 0.005) {
+    vec3 rainBlueBelow = mix(vec3(0.28, 0.62, 1.0), vec3(0.14, 0.46, 0.96), clamp(rain * 1.1, 0.0, 1.0));
+    vec3 snowPinkBelow = mix(vec3(1.0, 0.52, 0.80), vec3(1.0, 0.34, 0.68), clamp(snow * 1.1, 0.0, 1.0));
+    vec3 precipBelow = (rainBlueBelow * rainF + snowPinkBelow * snowF) / max(precipSum, 0.001);
+    belowCol = mix(belowCol, precipBelow, clamp(max(rainF, snowF) * 0.88, 0.0, 0.88));
+  }
 
-  float undersideRelief = mix(0.68, 1.20, smoothstep(0.16, 0.86, billow));
-  float transmit = pow(clamp(1.0 - cover * 0.62 + billow * 0.38, 0.0, 1.0), 2.0) * (0.18 + 0.14 * u_layerNorm);
-  belowCol = belowCol * undersideRelief + vec3(transmit);
+  float undersideRelief = mix(0.74, 1.18, smoothstep(0.16, 0.86, billow));
+  float transmit = pow(clamp(1.0 - cover * 0.62 + billow * 0.38, 0.0, 1.0), 2.0) * (0.16 + 0.12 * u_layerNorm);
+  belowCol = belowCol * undersideRelief + vec3(transmit * (1.0 - 0.55 * clamp(max(rainF, snowF), 0.0, 1.0)));
 
   // ---- 2. ABOVE-CLOUD SUNLIT BILLOWING SEA-OF-CLOUDS LIGHTING ----
-  // Skip extra gradient texture taps completely when walking below the clouds!
   vec3 col = belowCol;
   if (u_cameraAbove > 0.02) {
     vec3 sunDir = normalize(vec3(u_sunEast, u_sunNorth, max(0.08, u_sunUp)));
     float eps = 0.0045;
-    vec2 pTop = st * 11.48 + drift * 0.45;
+    vec2 pTop = st * 12.0 + drift * 0.45;
     float hC = wtwTex(pTop).g;
-    float hR = wtwTex(pTop + vec2(eps * 11.48, 0.0)).g;
-    float hU = wtwTex(pTop + vec2(0.0, eps * 11.48)).g;
-    float gx = (hR - hC) * 9.0;
-    float gy = (hU - hC) * 9.0;
+    float hR = wtwTex(pTop + vec2(eps * 12.0, 0.0)).g;
+    float hU = wtwTex(pTop + vec2(0.0, eps * 12.0)).g;
+    float gx = (hR - hC) * 8.5;
+    float gy = (hU - hC) * 8.5;
     vec3 bumpN = normalize(vec3(-gx, -gy, 1.0));
 
     float ndl = clamp(dot(bumpN, sunDir) * 0.70 + 0.30, 0.0, 1.0);
     vec3 sunlitCrest = vec3(1.0, 0.996, 0.988);
-    vec3 valleyShadow = vec3(0.54, 0.64, 0.80);
+    vec3 valleyShadow = vec3(0.56, 0.66, 0.82);
+
+    if (precipSum > 0.005) {
+      vec3 rainCrest = vec3(0.36, 0.74, 1.0);
+      vec3 rainValley = vec3(0.12, 0.40, 0.88);
+      vec3 snowCrest = vec3(1.0, 0.62, 0.86);
+      vec3 snowValley = vec3(0.84, 0.32, 0.64);
+      vec3 pCrest = (rainCrest * rainF + snowCrest * snowF) / max(precipSum, 0.001);
+      vec3 pValley = (rainValley * rainF + snowValley * snowF) / max(precipSum, 0.001);
+      float pBlend = clamp(max(rainF, snowF) * 0.90, 0.0, 0.90);
+      sunlitCrest = mix(sunlitCrest, pCrest, pBlend);
+      valleyShadow = mix(valleyShadow, pValley, pBlend);
+    }
+
     float domeLit = smoothstep(0.14, 0.86, ndl * 0.62 + billow * 0.38);
     vec3 aboveCol = mix(valleyShadow, sunlitCrest, domeLit);
-
-    aboveCol *= mix(0.80, 1.04, u_layerNorm);
-    aboveCol = mix(aboveCol, vec3(0.75, 0.79, 0.86), clamp(rain * 0.40, 0.0, 0.40));
+    aboveCol *= mix(0.84, 1.04, u_layerNorm);
     col = mix(belowCol, aboveCol, u_cameraAbove);
   }
 
   // Real-world Day / Golden-Hour Sunset / Moonlit Night atmospheric tint
   vec3 dayLight = vec3(1.0, 0.99, 0.98);
-  vec3 nightLight = vec3(0.15, 0.19, 0.29);
-  vec3 twilightTint = mix(vec3(1.05, 0.62, 0.42), vec3(1.12, 0.78, 0.50), u_cameraAbove);
+  vec3 nightLight = vec3(0.18, 0.22, 0.32);
+  vec3 twilightTint = mix(vec3(1.04, 0.68, 0.48), vec3(1.10, 0.82, 0.56), u_cameraAbove);
 
   vec3 envLight = mix(nightLight, dayLight, dayF);
-  envLight = mix(envLight, twilightTint, twiF * 0.72);
+  envLight = mix(envLight, twilightTint, twiF * (0.65 - 0.35 * clamp(max(rainF, snowF), 0.0, 1.0)));
+  // Keep blue rain / pink snow clouds readable even at night
+  if (precipSum > 0.05) {
+    envLight = max(envLight, vec3(0.42, 0.44, 0.50));
+  }
   col *= envLight;
 
   if (u_isCirrus > 0.5) {
@@ -215,13 +239,18 @@ czm_material czm_getMaterial(czm_materialInput materialInput) {
 
 /**
  * Single-draw-call planetary cloud sphere shader (visible at giant/orbital scale
- * from ~16 km up to 1,500 km). Renders live worldwide Open-Meteo 162-point global
- * cloud cover + live RainViewer Zoom-2 worldwide precipitation radar with swirling
- * detail noise and real astronomical day/terminator/night solar illumination!
+ * from ~22 km up to 1,500 km). Renders live worldwide Open-Meteo 162-point global
+ * cloud cover + live RainViewer precipitation radar with:
+ *  - Crisp white dry clouds, vibrant BLUE rain clouds, vibrant PINK snow clouds
+ *  - Exact integer periodic UV tiling (zero +/-180° antimeridian seam!)
+ *  - Seamless planar polar-cap UV blend (zero polar pinching/spokes!)
+ *  - Real astronomical day/terminator/night illumination
  */
 const GLOBAL_CLOUD_SHADER = `
 vec3 wtwGlobalTex(vec2 p) {
-  return textureGrad(u_noiseTex, fract(p), dFdx(p), dFdy(p)).rgb;
+  vec2 dpx = clamp(dFdx(p), vec2(-0.22), vec2(0.22));
+  vec2 dpy = clamp(dFdy(p), vec2(-0.22), vec2(0.22));
+  return textureGrad(u_noiseTex, fract(p), dpx, dpy).rgb;
 }
 
 czm_material czm_getMaterial(czm_materialInput materialInput) {
@@ -233,62 +262,82 @@ czm_material czm_getMaterial(czm_materialInput materialInput) {
   }
 
   vec2 st = materialInput.st;
-  // Equirectangular sample of live worldwide weather texture: R=cloudCover, G=rainRadar
+  // Equirectangular sample of live worldwide weather texture: R=cloudCover, G=rain, B=snow
   vec4 wx = texture(u_globalTex, vec2(fract(st.x), clamp(st.y, 0.004, 0.996)));
   float cover = wx.r;
   float rain = wx.g;
+  float snow = wx.b;
 
-  if (cover < 0.05 && rain < 0.05) {
+  if (cover < 0.05 && rain < 0.04 && snow < 0.04) {
     material.alpha = 0.0;
     return material;
   }
 
-  // Trade-wind / jet-stream planetary swirl & crisp cloud filament detail
   float lat = (st.y - 0.5) * 3.14159265;
   float lon = (st.x - 0.5) * 6.28318530;
-  vec2 drift = vec2(u_time * 0.00055 * (1.0 - 0.5 * abs(sin(lat))), u_time * 0.00012);
+  float cosLat = cos(lat);
+  vec3 surfN = vec3(cosLat * cos(lon), cosLat * sin(lon), sin(lat));
 
-  vec2 detailUv = vec2(st.x * 16.0, st.y * 8.0) + drift;
-  vec3 n1 = wtwGlobalTex(detailUv);
-  vec2 swirl = (n1.rb - 0.5) * 0.22;
-  vec3 n2 = wtwGlobalTex(detailUv * 2.15 + swirl - drift * 0.6);
+  // Trade-wind planetary swirl with EXACT integer tiling (16x8 and 32x16 -> zero +/-180° seam!)
+  vec2 drift = vec2(u_time * 0.00048, u_time * 0.00010);
+  vec2 eqUv = vec2(st.x * 16.0, st.y * 8.0) + drift;
+  vec3 eq1 = wtwGlobalTex(eqUv);
+  vec2 eqSwirl = (eq1.rb - 0.5) * 0.20;
+  vec3 eq2 = wtwGlobalTex(eqUv * 2.0 + eqSwirl - drift * 0.5);
+  float eqDetail = clamp(eq1.r * 0.46 + eq2.g * 0.39 + eq2.b * 0.15, 0.0, 1.0);
 
-  float detail = clamp(n1.r * 0.45 + n2.g * 0.40 + n2.b * 0.15, 0.0, 1.0);
-  float effCover = clamp(max(cover, rain * 1.15), 0.0, 1.0);
+  // Seamless planar polar-cap UV above +/-68° (computed unconditionally so dFdx/dFdy has zero quad-edge glitch!)
+  float polarMix = smoothstep(1.18, 1.44, abs(lat));
+  vec2 polUv = surfN.xy * 4.5 + vec2(u_time * 0.00025, -u_time * 0.00018);
+  vec3 p1 = wtwGlobalTex(polUv);
+  vec3 p2 = wtwGlobalTex(polUv * 2.0 + (p1.rb - 0.5) * 0.18);
+  float polDetail = clamp(p1.r * 0.46 + p2.g * 0.39 + p2.b * 0.15, 0.0, 1.0);
+  float detail = mix(eqDetail, polDetail, polarMix);
+
+  float effCover = clamp(max(cover, max(rain, snow) * 1.25), 0.0, 1.0);
   float overcast = smoothstep(0.70, 0.95, effCover);
 
-  float thresh = mix(0.68, 0.12, effCover);
+  float thresh = mix(0.66, 0.12, effCover);
   float shape = smoothstep(thresh, thresh + 0.22, detail);
   float cloudDensity = max(shape * (0.58 + 0.42 * effCover), overcast * (0.76 + 0.24 * detail));
 
   // Real astronomical planetary day / twilight terminator / night lighting in ECEF
-  float cosLat = cos(lat);
-  vec3 surfN = vec3(cosLat * cos(lon), cosLat * sin(lon), sin(lat));
   vec3 sunDir = normalize(vec3(u_sunX, u_sunY, u_sunZ));
   float sunDot = dot(surfN, sunDir);
 
-  // High-contrast NASA-style satellite cloud brightness so clouds pop crisply over dark oceans!
   float dayF = clamp((sunDot + 0.18) / 0.28, 0.0, 1.0);
   float twiF = exp(-pow((sunDot + 0.02) / 0.15, 2.0));
 
-  // Pure bright cotton-white albedo (never muddy blue-grey blending into water)
-  vec3 cloudBase = mix(vec3(0.95, 0.97, 1.0), vec3(1.0, 1.0, 1.0), smoothstep(0.20, 0.80, detail + rain * 0.35));
+  // Bright cotton-white albedo for dry clouds
+  vec3 cloudBase = mix(vec3(0.95, 0.97, 1.0), vec3(1.0, 1.0, 1.0), smoothstep(0.20, 0.80, detail));
+
+  // Vivid BLUE for rain clouds & vivid PINK for snow clouds (pops cleanly over oceans & land!)
+  float rainF = smoothstep(0.04, 0.48, rain);
+  float snowF = smoothstep(0.04, 0.48, snow);
+  float precipSum = rainF + snowF;
+  float precipMax = max(rainF, snowF);
+
+  if (precipSum > 0.005) {
+    vec3 rainBlue = mix(vec3(0.24, 0.68, 1.0), vec3(0.08, 0.45, 1.0), clamp(rain * 1.15, 0.0, 1.0));
+    vec3 snowPink = mix(vec3(1.0, 0.50, 0.82), vec3(1.0, 0.26, 0.68), clamp(snow * 1.15, 0.0, 1.0));
+    vec3 precipCol = (rainBlue * rainF + snowPink * snowF) / max(precipSum, 0.001);
+    cloudBase = mix(cloudBase, precipCol, clamp(precipMax * 0.92, 0.0, 0.92));
+  }
+
   vec3 dayLight = vec3(1.0, 1.0, 1.0);
-  // Silvery moonlit cloud visibility on the night hemisphere so storms remain clearly distinguishable from ocean
   vec3 nightLight = vec3(0.42, 0.46, 0.54);
   vec3 twiLight = vec3(1.06, 0.88, 0.74);
 
   vec3 env = mix(nightLight, dayLight, dayF);
-  env = mix(env, twiLight, twiF * 0.55);
+  env = mix(env, twiLight, twiF * (0.52 - 0.32 * precipMax));
+  // Keep blue rain & pink snow bands vivid even across the night hemisphere
+  if (precipMax > 0.05) {
+    env = max(env, vec3(0.60, 0.62, 0.68));
+  }
 
   vec3 finalCol = cloudBase * env;
-  // Bright dense white-silver storm cores on live precipitation radar
-  finalCol = mix(finalCol, vec3(1.0, 0.99, 0.97) * max(env, vec3(0.58)), clamp(rain * 0.45, 0.0, 0.45));
 
-  // Gently soften polar distortion right at exact ±90° poles
-  float poleFade = smoothstep(0.0, 0.035, st.y) * smoothstep(1.0, 0.965, st.y);
-
-  // Soft 3D clearing pocket around the player while transitioning through the 14 km orbital cloud layer
+  // Soft 3D clearing pocket around the player while transitioning near the 18 km orbital cloud layer
   float globalClear = 1.0;
   if (u_globalClearRad > 0.0001) {
     vec3 camDir = normalize(vec3(u_camDirX, u_camDirY, u_camDirZ));
@@ -297,8 +346,8 @@ czm_material czm_getMaterial(czm_materialInput materialInput) {
     globalClear = smoothstep(u_globalClearRad * 0.45, u_globalClearRad * 1.15, noisyAng);
   }
 
-  // 60% max opacity (40% transparent) so continents & oceans remain visible right through bright white clouds!
-  float finalAlpha = clamp(pow(cloudDensity, 0.78) * u_globalAlpha * globalClear * (0.65 + 0.35 * poleFade) * 0.60, 0.0, 0.60);
+  // 60% max opacity (40% transparent) so continents & oceans remain visible right through clouds!
+  float finalAlpha = clamp(pow(cloudDensity, 0.78) * u_globalAlpha * globalClear * 0.60, 0.0, 0.60);
   material.diffuse = clamp(finalCol, 0.0, 1.0);
   material.alpha = finalAlpha;
   return material;
@@ -532,14 +581,37 @@ export class WeatherManager {
       for (let c = 0; c < 3; c++) {
         const idx = Math.min(r * 3 + c, list.length - 1);
         const cur = list[idx]?.current || {};
+        const code = cur.weather_code ?? 0;
+        const isSnowCode = code === 71 || code === 73 || code === 75 || code === 77 || code === 85 || code === 86;
+        const isRainCode = (code >= 51 && code <= 67) || (code >= 80 && code <= 82) || code >= 95;
+        const snowCm = cur.snowfall ?? 0;
+        const rainMm = cur.rain ?? 0;
+        const precipMm = cur.precipitation ?? 0;
+        const tempC = Number.isFinite(cur.temperature_2m) ? cur.temperature_2m : 12;
+
+        const snowIntensity = Math.min(
+          1,
+          Math.max(snowCm / 0.6, isSnowCode ? 0.65 : 0, (precipMm > 0.05 && tempC <= 0.5) ? precipMm / 2.2 : 0)
+        );
+        const rainIntensity = Math.min(
+          1,
+          Math.max(
+            rainMm / 2.5,
+            (isRainCode && !isSnowCode) ? 0.55 : 0,
+            (precipMm > 0.05 && tempC > 0.5 && snowIntensity < 0.2) ? precipMm / 2.8 : 0
+          )
+        );
+
         row.push({
           total: (cur.cloud_cover ?? 0) / 100,
           low: (cur.cloud_cover_low ?? cur.cloud_cover ?? 0) / 100,
           mid: (cur.cloud_cover_mid ?? 0) / 100,
           high: (cur.cloud_cover_high ?? 0) / 100,
-          precip: (cur.precipitation ?? 0) + (cur.rain ?? 0) * 0.5 + (cur.snowfall ?? 0) * 0.5,
-          code: cur.weather_code ?? 0,
-          temp: cur.temperature_2m,
+          precip: precipMm + rainMm * 0.5 + snowCm * 0.5,
+          rain: rainIntensity,
+          snow: snowIntensity,
+          code,
+          temp: tempC,
           dewPoint: cur.dew_point_2m,
           humidity: cur.relative_humidity_2m,
           windKmh: cur.wind_speed_10m ?? 12,
@@ -695,7 +767,70 @@ export class WeatherManager {
       mid: lerpField('mid'),
       high: lerpField('high'),
       precip: lerpField('precip'),
+      rain: lerpField('rain'),
+      snow: lerpField('snow'),
+      temp: lerpField('temp'),
     };
+  }
+
+  /**
+   * Pure-JS 2-pass separable box blur (runs twice for smooth Gaussian falloff).
+   * Works identically on Safari/iOS WebKit (unlike ctx.filter) and supports exact
+   * periodic horizontal wrapping (wrapX = true) so there is ZERO seam at +/-180°!
+   */
+  _blurRgbaBuffer(px, w, h, radius = 2, wrapX = false, passes = 2) {
+    const tmp = new Uint8ClampedArray(px.length);
+    const span = radius * 2 + 1;
+
+    for (let pass = 0; pass < passes; pass++) {
+      // Horizontal pass: px -> tmp
+      for (let y = 0; y < h; y++) {
+        const rowOff = y * w;
+        for (let x = 0; x < w; x++) {
+          let rSum = 0;
+          let gSum = 0;
+          let bSum = 0;
+          for (let k = -radius; k <= radius; k++) {
+            let sx = x + k;
+            if (wrapX) {
+              sx = ((sx % w) + w) % w;
+            } else {
+              sx = sx < 0 ? 0 : sx >= w ? w - 1 : sx;
+            }
+            const si = (rowOff + sx) * 4;
+            rSum += px[si];
+            gSum += px[si + 1];
+            bSum += px[si + 2];
+          }
+          const di = (rowOff + x) * 4;
+          tmp[di] = Math.round(rSum / span);
+          tmp[di + 1] = Math.round(gSum / span);
+          tmp[di + 2] = Math.round(bSum / span);
+          tmp[di + 3] = 255;
+        }
+      }
+
+      // Vertical pass: tmp -> px
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          let rSum = 0;
+          let gSum = 0;
+          let bSum = 0;
+          for (let k = -radius; k <= radius; k++) {
+            const sy = y + k < 0 ? 0 : y + k >= h ? h - 1 : y + k;
+            const si = (sy * w + x) * 4;
+            rSum += tmp[si];
+            gSum += tmp[si + 1];
+            bSum += tmp[si + 2];
+          }
+          const di = (y * w + x) * 4;
+          px[di] = Math.round(rSum / span);
+          px[di + 1] = Math.round(gSum / span);
+          px[di + 2] = Math.round(bSum / span);
+          px[di + 3] = 255;
+        }
+      }
+    }
   }
 
   /**
@@ -773,17 +908,25 @@ export class WeatherManager {
   }
 
   /**
-   * Build a 64x64 RGBA data texture spanning 360 km x 360 km around the player
-   * encoding live RainViewer radar + IR satellite + Open-Meteo spatial cloud cover.
+   * Build 64x64 RGBA data textures spanning 360 km x 360 km around the player:
+   *  - main canvas: R = totalCloud, G = rain (BLUE), B = snow (PINK), A = 255
+   *  - cirrus canvas: R = highCloud, G = 0, B = 0, A = 255
    */
   _buildSpatialWeatherTexture(centerLat, centerLon, halfSpanM, meteo, radarData) {
     const size = 64;
-    const rawCanvas = document.createElement('canvas');
-    rawCanvas.width = size;
-    rawCanvas.height = size;
-    const rawCtx = rawCanvas.getContext('2d');
-    const imgData = rawCtx.createImageData(size, size);
-    const px = imgData.data;
+    const mainCanvas = document.createElement('canvas');
+    mainCanvas.width = size;
+    mainCanvas.height = size;
+    const mainCtx = mainCanvas.getContext('2d');
+    const mainImg = mainCtx.createImageData(size, size);
+    const px = mainImg.data;
+
+    const cirrusCanvas = document.createElement('canvas');
+    cirrusCanvas.width = size;
+    cirrusCanvas.height = size;
+    const cirrusCtx = cirrusCanvas.getContext('2d');
+    const cirrusImg = cirrusCtx.createImageData(size, size);
+    const cpx = cirrusImg.data;
 
     const cosLat = Math.max(0.15, Math.cos((centerLat * Math.PI) / 180));
     const degPerM_Lat = 1 / 111320;
@@ -805,42 +948,48 @@ export class WeatherManager {
         if (lon < -180) lon += 360;
 
         const m = this._sampleMeteoBilinear(meteo, lat, lon, centerLat, centerLon);
-        const radarRain = radarData
+        const radarPrecip = radarData
           ? this._sampleTileMap(radarData.radarMap, radarData.zoom, lat, lon)
           : 0;
         const satCloud = radarData
           ? this._sampleTileMap(radarData.satMap, radarData.zoom, lat, lon)
           : 0;
 
-        const rainIntensity = Math.min(1, Math.max(radarRain, Math.min(1, m.precip / 4.5)));
-        const lowD = Math.min(1, Math.max(m.low, rainIntensity * 1.15, satCloud * 0.72));
+        // Classify radar echoes into rain (blue) vs snow (pink) using real surface temperature + snowfall
+        const tempC = Number.isFinite(m.temp) ? m.temp : 12;
+        let snowFrac = Cesium.Math.clamp((1.5 - tempC) / 2.2, 0, 1);
+        if ((m.snow || 0) > 0.15) snowFrac = Math.max(snowFrac, 0.85);
+
+        const rainIntensity = Math.min(1, Math.max(m.rain || 0, radarPrecip * (1 - snowFrac)));
+        const snowIntensity = Math.min(1, Math.max(m.snow || 0, radarPrecip * snowFrac));
+        const maxPrecip = Math.max(rainIntensity, snowIntensity);
+
+        const lowD = Math.min(1, Math.max(m.low, maxPrecip * 1.15, satCloud * 0.72));
         const highD = Math.min(1, m.high);
         const totalD = Math.min(1, Math.max(m.total, lowD, m.mid * 0.9, satCloud * 0.85));
 
         if (totalD > maxAnyCloud) maxAnyCloud = totalD;
         if (highD > maxHighCloud) maxHighCloud = highD;
 
-        // Keep alpha = 255 so canvas blur/WebGL upload never premultiplies RGB channels
         const idx = (y * size + x) * 4;
         px[idx] = Math.round(totalD * 255);
-        px[idx + 1] = Math.round(highD * 255);
-        px[idx + 2] = Math.round(rainIntensity * 255);
+        px[idx + 1] = Math.round(rainIntensity * 255);
+        px[idx + 2] = Math.round(snowIntensity * 255);
         px[idx + 3] = 255;
+
+        cpx[idx] = Math.round(highD * 255);
+        cpx[idx + 1] = 0;
+        cpx[idx + 2] = 0;
+        cpx[idx + 3] = 255;
       }
     }
 
-    rawCtx.putImageData(imgData, 0, 0);
+    this._blurRgbaBuffer(px, size, size, 1, false, 2);
+    this._blurRgbaBuffer(cpx, size, size, 1, false, 2);
+    mainCtx.putImageData(mainImg, 0, 0);
+    cirrusCtx.putImageData(cirrusImg, 0, 0);
 
-    const smoothCanvas = document.createElement('canvas');
-    smoothCanvas.width = size;
-    smoothCanvas.height = size;
-    const sCtx = smoothCanvas.getContext('2d');
-    if (typeof sCtx.filter === 'string') {
-      sCtx.filter = 'blur(1.5px)';
-    }
-    sCtx.drawImage(rawCanvas, 0, 0);
-
-    return { canvas: smoothCanvas, maxAnyCloud, maxHighCloud };
+    return { canvas: mainCanvas, cirrusCanvas, maxAnyCloud, maxHighCloud };
   }
 
   /**
@@ -1073,7 +1222,7 @@ export class WeatherManager {
     }
 
     const halfSpanM = 180000;
-    const { canvas: dataCanvas, maxAnyCloud, maxHighCloud } = this._buildSpatialWeatherTexture(
+    const { canvas: dataCanvas, cirrusCanvas, maxAnyCloud, maxHighCloud } = this._buildSpatialWeatherTexture(
       centerLat,
       centerLon,
       halfSpanM,
@@ -1081,12 +1230,17 @@ export class WeatherManager {
       radarData
     );
 
-    // Optimized volumetric strata count: 2 on mobile (base + sunlit billowing top), 3 on desktop
+    // Optimized volumetric strata count: 2 on mobile, 3 on desktop
+    // Strictly clamp vertical relief <= 32% of inter-layer gap so translucent strata NEVER intersect!
     if (maxAnyCloud >= 0.06) {
       const layerNorms = this.isMobile ? [0.0, 1.0] : [0.0, 0.48, 1.0];
+      const layerGap = layerNorms.length > 1 ? thicknessM / (layerNorms.length - 1) : thicknessM;
+      const maxSafeRelief = Math.max(30, layerGap * 0.32);
+
       for (const ln of layerNorms) {
         const altM = this.baseAltM + ln * thicknessM;
-        const reliefAmpM = ln < 0.3 ? 65 : 140 + ln * 240;
+        const desiredRelief = ln < 0.3 ? 55 : 120 + ln * 180;
+        const reliefAmpM = Math.min(desiredRelief, maxSafeRelief);
         this._addCloudDeckLayer(
           centerLat,
           centerLon,
@@ -1107,9 +1261,9 @@ export class WeatherManager {
         centerLon,
         baseGroundM + 8200,
         halfSpanM * 1.08,
-        dataCanvas,
+        cirrusCanvas,
         0.5,
-        140,
+        110,
         true
       );
     }
@@ -1143,7 +1297,7 @@ export class WeatherManager {
         return;
       }
 
-      const geometry = this._createGlobalSphereGeometry(14000);
+      const geometry = this._createGlobalSphereGeometry(18000);
 
       const sunFixed = this.world?.sunFixedDir || { x: 1, y: 0, z: 0 };
       this.globalMaterial = new Cesium.Material({
@@ -1202,9 +1356,9 @@ export class WeatherManager {
    * Eliminates Cesium EllipsoidGeometry's 180° prime-meridian clock offset so global clouds
    * AND sunlit day/night shading align to the exact degree with real continents & oceans!
    */
-  _createGlobalSphereGeometry(altM = 14000) {
-    const stacks = this.isMobile ? 32 : 48;
-    const slices = this.isMobile ? 64 : 96;
+  _createGlobalSphereGeometry(altM = 18000) {
+    const stacks = this.isMobile ? 40 : 60;
+    const slices = this.isMobile ? 80 : 120;
     const cols = slices + 1;
     const rows = stacks + 1;
     const vertCount = cols * rows;
@@ -1305,7 +1459,7 @@ export class WeatherManager {
 
     const url =
       `${OPEN_METEO_API}?latitude=${lats.join(',')}&longitude=${lons.join(',')}` +
-      `&current=cloud_cover,precipitation`;
+      `&current=cloud_cover,precipitation,rain,snowfall,temperature_2m,weather_code`;
 
     const res = await fetch(url);
     if (!res.ok) return null;
@@ -1314,13 +1468,39 @@ export class WeatherManager {
     if (list.length < rows * cols) return null;
 
     const cover = new Float32Array(rows * cols);
-    const precip = new Float32Array(rows * cols);
+    const rain = new Float32Array(rows * cols);
+    const snow = new Float32Array(rows * cols);
+    const temp = new Float32Array(rows * cols);
+
     for (let i = 0; i < rows * cols; i++) {
       const cur = list[i]?.current || {};
+      const code = cur.weather_code ?? 0;
+      const isSnowCode = code === 71 || code === 73 || code === 75 || code === 77 || code === 85 || code === 86;
+      const isRainCode = (code >= 51 && code <= 67) || (code >= 80 && code <= 82) || code >= 95;
+      const snowCm = cur.snowfall ?? 0;
+      const rainMm = cur.rain ?? 0;
+      const precipMm = cur.precipitation ?? 0;
+      const tC = Number.isFinite(cur.temperature_2m) ? cur.temperature_2m : 12;
+
+      const sVal = Math.min(
+        1,
+        Math.max(snowCm / 0.55, isSnowCode ? 0.65 : 0, (precipMm > 0.05 && tC <= 0.5) ? precipMm / 2.2 : 0)
+      );
+      const rVal = Math.min(
+        1,
+        Math.max(
+          rainMm / 2.5,
+          (isRainCode && !isSnowCode) ? 0.55 : 0,
+          (precipMm > 0.05 && tC > 0.5 && sVal < 0.2) ? precipMm / 2.8 : 0
+        )
+      );
+
       cover[i] = Math.min(1, Math.max(0, (cur.cloud_cover ?? 0) / 100));
-      precip[i] = Math.min(1, Math.max(0, (cur.precipitation ?? 0) / 5.0));
+      rain[i] = rVal;
+      snow[i] = sVal;
+      temp[i] = tC;
     }
-    return { rows, cols, cover, precip };
+    return { rows, cols, cover, rain, snow, temp };
   }
 
   /**
@@ -1435,30 +1615,30 @@ export class WeatherManager {
       for (let x = 0; x < w; x++) {
         const lonDeg = -180 + (x / (w - 1)) * 360;
         const cCloud = grid ? sampleGrid(grid.cover, latDeg, lonDeg) : 0.35;
-        const cPrecip = grid ? sampleGrid(grid.precip, latDeg, lonDeg) : 0;
+        const cRain = grid ? sampleGrid(grid.rain, latDeg, lonDeg) : 0;
+        const cSnow = grid ? sampleGrid(grid.snow, latDeg, lonDeg) : 0;
+        const cTemp = grid ? sampleGrid(grid.temp, latDeg, lonDeg) : 12;
         const rRadar = sampleRadarMerc(latDeg, lonDeg);
 
-        const rainVal = Math.min(1, Math.max(rRadar, cPrecip));
-        const cloudVal = Math.min(1, Math.max(cCloud, rainVal * 1.1));
+        // Split high-resolution live radar echoes into BLUE rain vs PINK snow using real global temp
+        let snowFrac = Cesium.Math.clamp((1.5 - cTemp) / 2.2, 0, 1);
+        if (cSnow > 0.15) snowFrac = Math.max(snowFrac, 0.85);
+
+        const rainVal = Math.min(1, Math.max(cRain, rRadar * (1 - snowFrac)));
+        const snowVal = Math.min(1, Math.max(cSnow, rRadar * snowFrac));
+        const cloudVal = Math.min(1, Math.max(cCloud, rainVal * 1.15, snowVal * 1.15));
 
         px[idx++] = Math.round(cloudVal * 255);
         px[idx++] = Math.round(rainVal * 255);
-        px[idx++] = 0;
+        px[idx++] = Math.round(snowVal * 255);
         px[idx++] = 255; // Opaque alpha -> zero canvas premultiplication
       }
     }
 
+    // Periodic horizontal Gaussian blur -> buttery smooth on ALL browsers & ZERO +/-180° seam!
+    this._blurRgbaBuffer(px, w, h, 2, true, 2);
     ctx.putImageData(img, 0, 0);
-
-    const smooth = document.createElement('canvas');
-    smooth.width = w;
-    smooth.height = h;
-    const sCtx = smooth.getContext('2d');
-    if (typeof sCtx.filter === 'string') {
-      sCtx.filter = 'blur(2px)';
-    }
-    sCtx.drawImage(raw, 0, 0);
-    return smooth;
+    return raw;
   }
 
   /**
@@ -1466,7 +1646,7 @@ export class WeatherManager {
    * at planetary scale, inside-cloud mist immersion, and sky atmosphere sync.
    */
   update(dt, sunElev, playerScale, sunEnu, feetHeightM = 0) {
-    this._timeSec += Math.min(dt, 0.05);
+    this._timeSec = (this._timeSec + Math.min(dt, 0.05)) % 100000;
     this._lastSunElev = sunElev;
 
     const camCarto = this.viewer.camera.positionCartographic;
@@ -1478,8 +1658,8 @@ export class WeatherManager {
       this._ensureGlobalWeatherSphere();
     }
 
-    // Smooth crossfade: local 360 km volumetric cloud deck (0..90 km) -> global Earth sphere (16 km..1,500 km+)
-    const localFade = 1.0 - Cesium.Math.clamp((camAltM - 35000) / 55000, 0, 1);
+    // Tight, complementary crossfade (no double-layer ghosting between local deck & 18 km global sphere!)
+    const localFade = 1.0 - Cesium.Math.clamp((camAltM - 18000) / 26000, 0, 1);
     const showLocal = localFade > 0.01;
 
     const midDeckAlt = (this.baseAltM + this.topAltM) * 0.5;
@@ -1537,7 +1717,7 @@ export class WeatherManager {
 
     // Update global worldwide planetary cloud sphere (single ultra-fast draw call!)
     if (this.globalPrimitive && this.globalMaterial) {
-      const globalAlpha = Cesium.Math.clamp((camAltM - 16000) / 48000, 0, 1);
+      const globalAlpha = Cesium.Math.clamp((camAltM - 22000) / 30000, 0, 1);
       const showGlobal = globalAlpha > 0.008;
       this.globalPrimitive.show = showGlobal;
       if (showGlobal) {
@@ -1549,14 +1729,14 @@ export class WeatherManager {
         gu.u_sunY = sf.y;
         gu.u_sunZ = sf.z;
 
-        // Soft clearing pocket right around camera while transitioning near the 14 km global shell
+        // Soft clearing pocket right around camera while transitioning near the 18 km global shell
         if (camCarto) {
           const cLat = Math.cos(camCarto.latitude);
           gu.u_camDirX = cLat * Math.cos(camCarto.longitude);
           gu.u_camDirY = cLat * Math.sin(camCarto.longitude);
           gu.u_camDirZ = Math.sin(camCarto.latitude);
-          const nearGlobalBand = 1.0 - Cesium.Math.clamp((camAltM - 32000) / 55000, 0, 1);
-          gu.u_globalClearRad = nearGlobalBand * 0.0085; // ~54 km soft angular pocket tapering cleanly to 0 in orbit
+          const nearGlobalBand = 1.0 - Cesium.Math.clamp((camAltM - 36000) / 52000, 0, 1);
+          gu.u_globalClearRad = nearGlobalBand * 0.0085;
         }
       }
     }

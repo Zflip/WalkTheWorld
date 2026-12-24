@@ -47,6 +47,8 @@ export class InputController {
     this.mobileGasHeld = false;
     this.mobileBrakeHeld = false;
     this.mobileDriftHeld = false;
+    this.mobileSteerLeftHeld = false;
+    this.mobileSteerRightHeld = false;
     this.inVehicle = false;
     this._scaleHoldTimer = null;
 
@@ -66,6 +68,9 @@ export class InputController {
     this.elJoystickZone = document.getElementById('joystickZone');
     this.elJoystickBase = document.getElementById('joystickBase');
     this.elJoystickKnob = document.getElementById('joystickKnob');
+    this.elSteerControls = document.getElementById('steerControls');
+    this.btnMobSteerLeft = document.getElementById('mobBtnSteerLeft');
+    this.btnMobSteerRight = document.getElementById('mobBtnSteerRight');
     this.elLookZone = document.getElementById('lookZone');
     this.elLookHint = document.getElementById('lookHint');
 
@@ -87,6 +92,10 @@ export class InputController {
       this.mobileGasHeld = false;
       this.mobileBrakeHeld = false;
       this.mobileDriftHeld = false;
+      this.mobileSteerLeftHeld = false;
+      this.mobileSteerRightHeld = false;
+      this.btnMobSteerLeft?.classList.remove('active');
+      this.btnMobSteerRight?.classList.remove('active');
       this._stopScaleHold();
       this._resetJoystickVisual();
       if (document.pointerLockElement === this.canvas) {
@@ -111,11 +120,19 @@ export class InputController {
     this.mobileGasHeld = false;
     this.mobileBrakeHeld = false;
     this.mobileDriftHeld = false;
+    this.mobileSteerLeftHeld = false;
+    this.mobileSteerRightHeld = false;
+    this.btnMobSteerLeft?.classList.remove('active');
+    this.btnMobSteerRight?.classList.remove('active');
     this.joyX = 0;
     this.joyY = 0;
     this.joyPointerId = null;
     this._resetJoystickVisual();
     this._stopScaleHold();
+
+    // Swap left-side touch joystick for crisp Left / Right steering arrows while driving
+    this.elJoystickZone?.classList.toggle('hidden', this.inVehicle);
+    this.elSteerControls?.classList.toggle('hidden', !this.inVehicle);
 
     if (this.inVehicle) {
       this.btnMobShrink.innerHTML = '<span>🚪</span><small>Exit</small>';
@@ -329,6 +346,33 @@ export class InputController {
     this.elJoystickZone.addEventListener('pointerup', endJoystick);
     this.elJoystickZone.addEventListener('pointercancel', endJoystick);
 
+    // --- Left/Right Car Steering Arrows (replaces joystick while driving on mobile) ---
+    const bindSteerArrow = (btn, onChange) => {
+      if (!btn) return;
+      let activePid = null;
+      btn.addEventListener('pointerdown', (e) => {
+        if (this.paused || !this.inVehicle) return;
+        e.preventDefault();
+        e.stopPropagation();
+        activePid = e.pointerId;
+        btn.setPointerCapture?.(e.pointerId);
+        onChange(true);
+        btn.classList.add('active');
+      });
+      const release = (e) => {
+        if (activePid !== null && e && e.pointerId !== undefined && e.pointerId !== activePid) return;
+        activePid = null;
+        onChange(false);
+        btn.classList.remove('active');
+      };
+      btn.addEventListener('pointerup', release);
+      btn.addEventListener('pointercancel', release);
+      btn.addEventListener('lostpointercapture', release);
+    };
+
+    bindSteerArrow(this.btnMobSteerLeft, (held) => { this.mobileSteerLeftHeld = held; });
+    bindSteerArrow(this.btnMobSteerRight, (held) => { this.mobileSteerRightHeld = held; });
+
     // --- Full-Screen Touch-Drag Look Zone (left & right sides outside joystick/buttons/HUD) ---
     this.elLookZone.addEventListener('pointerdown', (e) => {
       if (this.paused || this.lookPointerId !== null || e.pointerId === this.joyPointerId) return;
@@ -512,16 +556,19 @@ export class InputController {
       (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0) -
       (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0);
 
-    const forward = Math.max(-1, Math.min(1, kbFwd + this.joyY));
-    const right = Math.max(-1, Math.min(1, kbRight + this.joyX));
+    const mobileSteer = this.inVehicle
+      ? (this.mobileSteerRightHeld ? 1 : 0) - (this.mobileSteerLeftHeld ? 1 : 0)
+      : 0;
+    const forward = Math.max(-1, Math.min(1, kbFwd + (this.inVehicle ? 0 : this.joyY)));
+    const right = Math.max(-1, Math.min(1, kbRight + (this.inVehicle ? mobileSteer : this.joyX)));
 
     const driveThrottle = Math.max(
       0,
-      Math.min(1, (kbFwd > 0 ? 1 : 0) + (this.joyY > 0.15 ? this.joyY : 0) + (this.mobileGasHeld ? 1 : 0))
+      Math.min(1, (kbFwd > 0 ? 1 : 0) + (this.mobileGasHeld ? 1 : 0))
     );
     const driveBrake = Math.max(
       0,
-      Math.min(1, (kbFwd < 0 ? 1 : 0) + (this.joyY < -0.15 ? -this.joyY : 0) + (this.mobileBrakeHeld ? 1 : 0))
+      Math.min(1, (kbFwd < 0 ? 1 : 0) + (this.mobileBrakeHeld ? 1 : 0))
     );
 
     const sprint =
