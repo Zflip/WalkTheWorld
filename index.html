@@ -12,11 +12,14 @@
 
   <!-- CesiumJS 1.128.0 CDN (Official Google Photorealistic 3D Tiles support) -->
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/cesium@1.128.0/Build/Cesium/Widgets/widgets.css" />
-  <link rel="stylesheet" href="./styles.css?v=20" />
+  <link rel="stylesheet" href="./styles.css?v=21" />
 </head>
 <body>
   <!-- 3D Viewport -->
   <div id="cesiumContainer" class="viewport" aria-label="3D World Viewport"></div>
+
+  <!-- Volumetric Cloud Immersion Mist (active while passing through clouds) -->
+  <div id="cloudImmersion" class="cloud-immersion" aria-hidden="true"></div>
 
   <!-- Subtle Crosshair (1st Person Desktop Pointer Lock) -->
   <div id="crosshair" class="crosshair hidden" aria-hidden="true">
@@ -116,17 +119,17 @@
 
   <!-- Mobile Touch Controls Overlay -->
   <div id="mobileControls" class="mobile-controls hidden">
-    <!-- Left Virtual Joystick Zone -->
+    <!-- Full-screen Drag-to-Look Zone (behind joystick & buttons so left side works too) -->
+    <div id="lookZone" class="look-zone" aria-label="Drag anywhere to look around">
+      <div id="lookHint" class="look-hint">Drag anywhere to look</div>
+    </div>
+
+    <!-- Compact Left Virtual Joystick (only the visible ring intercepts touches) -->
     <div id="joystickZone" class="joystick-zone" aria-label="Movement joystick">
       <div id="joystickBase" class="joystick-base">
         <div class="joystick-ring-sprint"></div>
         <div id="joystickKnob" class="joystick-knob"></div>
       </div>
-    </div>
-
-    <!-- Right Look Touch Zone -->
-    <div id="lookZone" class="look-zone" aria-label="Drag to look around">
-      <div id="lookHint" class="look-hint">Drag here to look</div>
     </div>
 
     <!-- Mobile Action Buttons -->
@@ -293,6 +296,6 @@
   <!-- CesiumJS Global Script -->
   <script src="https://cdn.jsdelivr.net/npm/cesium@1.128.0/Build/Cesium/Cesium.js"></script>
   <!-- App Entry Module -->
-  <script type="module" src="./js/app.js?v=20"></script>
+  <script type="module" src="./js/app.js?v=21"></script>
 </body>
 </html>

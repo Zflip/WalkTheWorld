@@ -304,7 +304,7 @@ html, body {
   display: flex;
   align-items: center;
   gap: 6px;
-  pointer-events: auto;
+  pointer-events: none;
 }
 
 .fps-badge {
@@ -344,6 +344,7 @@ html, body {
   font-size: 11.5px;
   font-weight: 650;
   cursor: pointer;
+  pointer-events: auto;
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25);
   transition: background 0.15s, border-color 0.15s;
 }
@@ -452,6 +453,23 @@ html, body {
 }
 
 /* ==========================================================================
+   Volumetric Cloud Immersion Overlay (when ascending through a cloud deck)
+   ========================================================================== */
+.cloud-immersion {
+  position: fixed;
+  inset: 0;
+  z-index: 12;
+  pointer-events: none;
+  opacity: 0;
+  background:
+    radial-gradient(circle at 28% 36%, rgba(255, 255, 255, 0.52) 0%, transparent 58%),
+    radial-gradient(circle at 74% 62%, rgba(235, 242, 252, 0.45) 0%, transparent 60%),
+    linear-gradient(180deg, rgba(226, 234, 244, 0.94) 0%, rgba(212, 222, 234, 0.92) 100%);
+  transition: opacity 0.12s linear;
+  will-change: opacity;
+}
+
+/* ==========================================================================
    Mobile Touch Controls
    ========================================================================== */
 .mobile-controls {
@@ -461,21 +479,36 @@ html, body {
   pointer-events: none;
 }
 
-/* Left Joystick Zone */
+/* Full-screen Look Zone (touches anywhere outside joystick, buttons & HUD rotate camera) */
+.look-zone {
+  position: fixed;
+  inset: 0;
+  z-index: 21;
+  pointer-events: auto;
+  touch-action: none;
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-end;
+}
+
+/* Compact Left Joystick Zone (only the visible circular pad captures movement touches) */
 .joystick-zone {
   position: fixed;
-  left: 0;
-  bottom: 0;
-  width: 48%;
-  height: 46%;
+  left: calc(18px + var(--safe-left));
+  bottom: calc(36px + var(--safe-bottom));
+  width: 148px;
+  height: 148px;
+  border-radius: 50%;
+  z-index: 26;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   pointer-events: auto;
   touch-action: none;
 }
 
 .joystick-base {
-  position: absolute;
-  left: calc(28px + var(--safe-left));
-  bottom: calc(46px + var(--safe-bottom));
+  position: relative;
   width: 128px;
   height: 128px;
   border-radius: 50%;
@@ -512,24 +545,10 @@ html, body {
   pointer-events: none;
 }
 
-/* Right Look Zone */
-.look-zone {
-  position: fixed;
-  right: 0;
-  top: 72px;
-  bottom: 0;
-  width: 52%;
-  pointer-events: auto;
-  touch-action: none;
-  display: flex;
-  align-items: flex-end;
-  justify-content: flex-end;
-}
-
 .look-hint {
   position: absolute;
   right: calc(18px + var(--safe-right));
-  top: 12px;
+  top: calc(74px + var(--safe-top));
   font-size: 11px;
   color: rgba(255, 255, 255, 0.5);
   background: rgba(10, 14, 22, 0.35);
@@ -554,10 +573,11 @@ html, body {
   gap: 10px;
   align-items: end;
   justify-items: end;
-  pointer-events: auto;
+  pointer-events: none;
 }
 
 .mob-btn {
+  pointer-events: auto;
   border-radius: 50%;
   border: 1.5px solid rgba(255, 255, 255, 0.24);
   background: rgba(13, 19, 30, 0.62);
@@ -1065,11 +1085,16 @@ html, body {
 }
 
 @media (max-height: 500px) and (orientation: landscape) {
+  .joystick-zone {
+    width: 126px;
+    height: 126px;
+    left: calc(14px + var(--safe-left));
+    bottom: calc(18px + var(--safe-bottom));
+  }
+
   .joystick-base {
     width: 108px;
     height: 108px;
-    left: calc(18px + var(--safe-left));
-    bottom: calc(24px + var(--safe-bottom));
   }
 
   .mobile-actions {
