@@ -270,9 +270,19 @@ czm_material czm_getMaterial(czm_materialInput materialInput) {
   // Exact ECEF unit normal from the pole-free Cube-Sphere mesh
   vec3 surfN = normalize((czm_inverseView * vec4(materialInput.normalEC, 0.0)).xyz);
 
-  // Equirectangular weather data lookup via textureLod (0.0 -> zero +/-180° derivative seam!)
-  float lat = asin(clamp(surfN.z, -1.0, 1.0));
-  float lon = atan(surfN.y, surfN.x);
+  // 100% isotropic 3D triplanar cloud swirl — identical crisp detail at Equator, Antimeridian & BOTH Poles!
+  vec3 triW = pow(abs(surfN), vec3(4.0));
+  triW /= max(triW.x + triW.y + triW.z, 0.0001);
+
+  vec2 drift = vec2(u_time * 0.00045, u_time * 0.00012);
+  vec3 n1 = wtwTriplanar(surfN, triW, 3.4, drift);
+  vec3 warpN = normalize(surfN + (n1 - 0.5) * 0.085);
+  vec3 n2 = wtwTriplanar(warpN, triW, 6.8, -drift * 0.65);
+
+  // Organic 3D weather-front meander (~1.6° in true 3D sphere space) so no grid contour is ever a straight line!
+  vec3 dataN = normalize(surfN + (n1 - 0.5) * 0.028);
+  float lat = asin(clamp(dataN.z, -1.0, 1.0));
+  float lon = atan(dataN.y, dataN.x);
   vec2 dataUv = vec2(fract(lon / 6.28318530 + 0.5), clamp(lat / 3.14159265 + 0.5, 0.002, 0.998));
 
   vec4 wx = textureLod(u_globalTex, dataUv, 0.0);
@@ -284,15 +294,6 @@ czm_material czm_getMaterial(czm_materialInput materialInput) {
     material.alpha = 0.0;
     return material;
   }
-
-  // 100% isotropic 3D triplanar cloud swirl — identical crisp detail at Equator, Antimeridian & BOTH Poles!
-  vec3 triW = pow(abs(surfN), vec3(4.0));
-  triW /= max(triW.x + triW.y + triW.z, 0.0001);
-
-  vec2 drift = vec2(u_time * 0.00045, u_time * 0.00012);
-  vec3 n1 = wtwTriplanar(surfN, triW, 3.4, drift);
-  vec3 warpN = normalize(surfN + (n1 - 0.5) * 0.085);
-  vec3 n2 = wtwTriplanar(warpN, triW, 6.8, -drift * 0.65);
 
   float detail = clamp(n1.r * 0.44 + n2.g * 0.41 + n2.b * 0.15, 0.0, 1.0);
   float effCover = clamp(max(cover, max(rain, snow) * 1.25), 0.0, 1.0);
@@ -779,42 +780,74 @@ export class WeatherManager {
 
   /**
    * Pure-JS 2-pass separable box blur (runs twice for smooth Gaussian falloff).
-   * Works identically on Safari/iOS WebKit (unlike ctx.filter) and supports exact
-   * periodic horizontal wrapping (wrapX = true) so there is ZERO seam at +/-180°!
+   * Works identically on Safari/iOS WebKit (unlike ctx.filter), supports exact periodic
+   * horizontal wrapping (wrapX = true) with optional latitude-aware spherical radius
+   * scaling (sphericalLat = true -> equal km blur at Equator AND Poles, zero pie-slice wedges!).
    */
-  _blurRgbaBuffer(px, w, h, radius = 2, wrapX = false, passes = 2) {
+  _blurRgbaBuffer(px, w, h, radius = 2, wrapX = false, passes = 2, sphericalLat = false) {
     const tmp = new Uint8ClampedArray(px.length);
-    const span = radius * 2 + 1;
 
     for (let pass = 0; pass < passes; pass++) {
-      // Horizontal pass: px -> tmp
+      // Horizontal pass: px -> tmp (using sliding window O(w*h) so large polar radii stay instant!)
       for (let y = 0; y < h; y++) {
         const rowOff = y * w;
-        for (let x = 0; x < w; x++) {
+        let rx = radius;
+        if (sphericalLat && wrapX) {
+          const latRad = (0.5 - y / Math.max(1, h - 1)) * Math.PI;
+          const cosLat = Math.max(0.08, Math.cos(latRad));
+          rx = Math.min(Math.floor(w * 0.22), Math.max(radius, Math.round(radius / cosLat)));
+        }
+        const spanX = rx * 2 + 1;
+
+        if (wrapX) {
           let rSum = 0;
           let gSum = 0;
           let bSum = 0;
-          for (let k = -radius; k <= radius; k++) {
-            let sx = x + k;
-            if (wrapX) {
-              sx = ((sx % w) + w) % w;
-            } else {
-              sx = sx < 0 ? 0 : sx >= w ? w - 1 : sx;
-            }
+          for (let k = -rx; k <= rx; k++) {
+            const sx = ((k % w) + w) % w;
             const si = (rowOff + sx) * 4;
             rSum += px[si];
             gSum += px[si + 1];
             bSum += px[si + 2];
           }
-          const di = (rowOff + x) * 4;
-          tmp[di] = Math.round(rSum / span);
-          tmp[di + 1] = Math.round(gSum / span);
-          tmp[di + 2] = Math.round(bSum / span);
-          tmp[di + 3] = 255;
+          for (let x = 0; x < w; x++) {
+            const di = (rowOff + x) * 4;
+            tmp[di] = Math.round(rSum / spanX);
+            tmp[di + 1] = Math.round(gSum / spanX);
+            tmp[di + 2] = Math.round(bSum / spanX);
+            tmp[di + 3] = 255;
+
+            const oldX = (((x - rx) % w) + w) % w;
+            const newX = (((x + rx + 1) % w) + w) % w;
+            const oi = (rowOff + oldX) * 4;
+            const ni = (rowOff + newX) * 4;
+            rSum += px[ni] - px[oi];
+            gSum += px[ni + 1] - px[oi + 1];
+            bSum += px[ni + 2] - px[oi + 2];
+          }
+        } else {
+          for (let x = 0; x < w; x++) {
+            let rSum = 0;
+            let gSum = 0;
+            let bSum = 0;
+            for (let k = -rx; k <= rx; k++) {
+              const sx = x + k < 0 ? 0 : x + k >= w ? w - 1 : x + k;
+              const si = (rowOff + sx) * 4;
+              rSum += px[si];
+              gSum += px[si + 1];
+              bSum += px[si + 2];
+            }
+            const di = (rowOff + x) * 4;
+            tmp[di] = Math.round(rSum / spanX);
+            tmp[di + 1] = Math.round(gSum / spanX);
+            tmp[di + 2] = Math.round(bSum / spanX);
+            tmp[di + 3] = 255;
+          }
         }
       }
 
       // Vertical pass: tmp -> px
+      const spanY = radius * 2 + 1;
       for (let y = 0; y < h; y++) {
         for (let x = 0; x < w; x++) {
           let rSum = 0;
@@ -828,9 +861,9 @@ export class WeatherManager {
             bSum += tmp[si + 2];
           }
           const di = (y * w + x) * 4;
-          px[di] = Math.round(rSum / span);
-          px[di + 1] = Math.round(gSum / span);
-          px[di + 2] = Math.round(bSum / span);
+          px[di] = Math.round(rSum / spanY);
+          px[di + 1] = Math.round(gSum / spanY);
+          px[di + 2] = Math.round(bSum / spanY);
           px[di + 3] = 255;
         }
       }
@@ -1650,21 +1683,25 @@ export class WeatherManager {
       const fyTotal = ((latClamped - grid.latMin) / (grid.latMax - grid.latMin)) * (grid.rows - 1);
       const r0 = Math.min(grid.rows - 2, Math.floor(fyTotal));
       const r1 = r0 + 1;
-      const fy = fyTotal - r0;
+      const fyLin = fyTotal - r0;
+
+      // Smooth Hermite interpolation kills straight-line meridian/parallel grid ridges!
+      const sx = fx * fx * (3 - 2 * fx);
+      const sy = fyLin * fyLin * (3 - 2 * fyLin);
 
       const a = arr[r0 * grid.cols + c0];
       const b = arr[r0 * grid.cols + c1];
       const c = arr[r1 * grid.cols + c0];
       const d = arr[r1 * grid.cols + c1];
-      let val = (a * (1 - fx) + b * fx) * (1 - fy) + (c * (1 - fx) + d * fx) * fy;
+      let val = (a * (1 - sx) + b * sx) * (1 - sy) + (c * (1 - sx) + d * sx) * sy;
 
-      // Smoothly converge all longitudes to exact North / South Pole station above +/-78°
-      if (latDeg > 78) {
-        const t = Math.min(1, (latDeg - 78) / 12);
+      // Smoothly converge all longitudes to exact North / South Pole station above +/-72°
+      if (latDeg > 72) {
+        const t = Math.min(1, (latDeg - 72) / 18);
         const s = t * t * (3 - 2 * t);
         val = val * (1 - s) + poleValN * s;
-      } else if (latDeg < -78) {
-        const t = Math.min(1, (-78 - latDeg) / 12);
+      } else if (latDeg < -72) {
+        const t = Math.min(1, (-72 - latDeg) / 18);
         const s = t * t * (3 - 2 * t);
         val = val * (1 - s) + poleValS * s;
       }
@@ -1694,6 +1731,8 @@ export class WeatherManager {
       return { intensity, isDopplerSnow };
     };
 
+    // Pass 1: Render dense Open-Meteo model grid into px, then apply latitude-aware SPHERICAL
+    // isotropic Gaussian blur so high-latitude weather fronts are 100% round (ZERO pie-slice wedges!)
     let idx = 0;
     for (let y = 0; y < h; y++) {
       const latDeg = 90 - (y / (h - 1)) * 180;
@@ -1702,32 +1741,46 @@ export class WeatherManager {
         const cCloud = grid ? sampleGrid(grid.cover, grid.northPole.cover, grid.southPole.cover, latDeg, lonDeg) : 0.35;
         const cRain = grid ? sampleGrid(grid.rain, grid.northPole.rain, grid.southPole.rain, latDeg, lonDeg) : 0;
         const cSnow = grid ? sampleGrid(grid.snow, grid.northPole.snow, grid.southPole.snow, latDeg, lonDeg) : 0;
-        const cTemp = grid ? sampleGrid(grid.temp, grid.northPole.temp, grid.southPole.temp, latDeg, lonDeg) : 12;
-        const radarHit = sampleRadarMerc(latDeg, lonDeg);
 
-        let radarRain = 0;
-        let radarSnow = 0;
-        if (radarHit) {
-          let snowFrac = Cesium.Math.clamp((1.2 - cTemp) / 2.2, 0, 1);
-          if (radarHit.isDopplerSnow) snowFrac = Math.max(snowFrac, 0.90);
-          else if (cSnow > 0.15) snowFrac = Math.max(snowFrac, 0.80);
-          radarSnow = radarHit.intensity * snowFrac;
-          radarRain = radarHit.intensity * (1 - snowFrac);
-        }
-
-        const rainVal = Math.min(1, Math.max(cRain, radarRain));
-        const snowVal = Math.min(1, Math.max(cSnow, radarSnow));
-        const cloudVal = Math.min(1, Math.max(cCloud, rainVal * 1.15, snowVal * 1.15));
-
-        px[idx++] = Math.round(cloudVal * 255);
-        px[idx++] = Math.round(rainVal * 255);
-        px[idx++] = Math.round(snowVal * 255);
-        px[idx++] = 255; // Opaque alpha -> zero canvas premultiplication
+        px[idx++] = Math.round(Math.min(1, Math.max(cCloud, cRain * 1.15, cSnow * 1.15)) * 255);
+        px[idx++] = Math.round(Math.min(1, cRain) * 255);
+        px[idx++] = Math.round(Math.min(1, cSnow) * 255);
+        px[idx++] = 255;
       }
     }
 
-    // Crisp 1-pass periodic horizontal blur preserves sharp HD radar fronts with ZERO +/-180° seam!
-    this._blurRgbaBuffer(px, w, h, 1, true, 1);
+    const baseSphereRadius = this.isMobile ? 2 : 4;
+    this._blurRgbaBuffer(px, w, h, baseSphereRadius, true, 2, true);
+
+    // Pass 2: Composite razor-sharp HD 2048x2048 RainViewer live Doppler radar directly on top!
+    if (radar) {
+      let rIdx = 0;
+      for (let y = 0; y < h; y++) {
+        const latDeg = 90 - (y / (h - 1)) * 180;
+        for (let x = 0; x < w; x++) {
+          const lonDeg = -180 + (x / (w - 1)) * 360;
+          const radarHit = sampleRadarMerc(latDeg, lonDeg);
+          if (radarHit) {
+            const cTemp = grid ? sampleGrid(grid.temp, grid.northPole.temp, grid.southPole.temp, latDeg, lonDeg) : 12;
+            let snowFrac = Cesium.Math.clamp((1.2 - cTemp) / 2.2, 0, 1);
+            if (radarHit.isDopplerSnow) snowFrac = Math.max(snowFrac, 0.90);
+            else if (px[rIdx + 2] > 40) snowFrac = Math.max(snowFrac, 0.80);
+
+            const rRainByte = Math.round(Math.min(1, radarHit.intensity * (1 - snowFrac)) * 255);
+            const rSnowByte = Math.round(Math.min(1, radarHit.intensity * snowFrac) * 255);
+            const rCloudByte = Math.min(255, Math.round(Math.max(rRainByte, rSnowByte) * 1.15));
+
+            if (rRainByte > px[rIdx + 1]) px[rIdx + 1] = rRainByte;
+            if (rSnowByte > px[rIdx + 2]) px[rIdx + 2] = rSnowByte;
+            if (rCloudByte > px[rIdx]) px[rIdx] = rCloudByte;
+          }
+          rIdx += 4;
+        }
+      }
+      // Subtle 1px anti-alias pass on radar edges while keeping radar storm bands crisp!
+      this._blurRgbaBuffer(px, w, h, 1, true, 1, false);
+    }
+
     ctx.putImageData(img, 0, 0);
     return raw;
   }
