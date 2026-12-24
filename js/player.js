@@ -4,7 +4,7 @@
  * realistic jump gravity, crouch, stride head-bob, step counter, and landing flow.
  */
 
-import { HUMAN, SIZE_LIMITS, formatLength, formatSpeedKmh } from './config.js?v=33';
+import { HUMAN, SIZE_LIMITS, formatLength, formatSpeedKmh } from './config.js?v=34';
 
 const Cesium = window.Cesium;
 
@@ -34,11 +34,14 @@ export class PlayerController {
     this.distanceWalked = 0;
     this.steps = 0;
 
-    // Modes & Settings
-    this.viewMode = '1p';      // '1p' | '3p'
+    // Modes & Settings (default to 3rd-person view on join)
+    this.viewMode = '3p';      // '1p' | '3p'
     this.flyMode = false;
     this.speedMultiplier = 1.0;
     this.headBobEnabled = true;
+
+    this.avatar.setFirstPersonMode(false);
+    this.avatar.setVisible(true);
 
     // Dynamic Player Size Scaling (1.0 = 180 cm, up to 833,333× = 1,500 km planetary giant)
     this.scale = 1.0;
@@ -280,7 +283,8 @@ export class PlayerController {
 
   setViewMode(mode) {
     this.viewMode = mode;
-    this.avatar.setVisible(mode === '3p');
+    this.avatar.setFirstPersonMode(mode === '1p');
+    this.avatar.setVisible(true);
   }
 
   toggleViewMode() {
@@ -366,8 +370,9 @@ export class PlayerController {
     this.forwardEcef.z = nz;
     Cesium.Cartesian3.normalize(this.forwardEcef, this.forwardEcef);
 
-    const maxPitch = Cesium.Math.toRadians(80);
-    this.pitchRad = Cesium.Math.clamp(this.pitchRad + deltaPitchRad, -maxPitch, maxPitch);
+    const maxUpPitch = Cesium.Math.toRadians(80);
+    const maxDownPitch = this.viewMode === '1p' ? Cesium.Math.toRadians(86) : Cesium.Math.toRadians(80);
+    this.pitchRad = Cesium.Math.clamp(this.pitchRad + deltaPitchRad, -maxDownPitch, maxUpPitch);
   }
 
   _emitStatus(text, showDropBtn = false) {
@@ -445,6 +450,22 @@ export class PlayerController {
       }
     }
 
+    // Keep 3D human avatar aligned cleanly even during initial landing sequence
+    const { up: landUp, forward: landFwd } = this._getSurfaceFrame();
+    this.avatar.setFirstPersonMode(this.viewMode === '1p');
+    this.avatar.setVisible(true);
+    this.avatar.update(
+      this.lonRad,
+      this.latRad,
+      this.feetHeight,
+      landFwd,
+      landUp,
+      this.walkPhase,
+      0,
+      0,
+      this.scale
+    );
+
     this._applyCamera(0, 0);
   }
 
@@ -510,7 +531,9 @@ export class PlayerController {
       this._updateWalkMovement(safeDt, dForward, dRight, input, mag);
     }
 
-    // Update proportionally scaled 3D Avatar (for 3rd-person view)
+    // Update proportionally scaled 3D Avatar (visible in BOTH 3P and full-body 1P!)
+    this.avatar.setFirstPersonMode(this.viewMode === '1p');
+    this.avatar.setVisible(true);
     const { up, forward } = this._getSurfaceFrame();
     const scaledWalk = HUMAN.WALK_SPEED * s;
     const speedRatio = this.flyMode ? 0 : Math.min(this.currentSpeedMs / Math.max(scaledWalk, 0.01), 1.5);
@@ -805,10 +828,12 @@ export class PlayerController {
     const eyeHeight = this.getCurrentEyeHeightMeters();
     const { origin, up, forward, right } = this._getSurfaceFrame();
 
-    // Keep frustum.near <= 0.5m (Cesium's logarithmic depth buffer handles huge far planes
-    // cleanly, whereas large near values clip Cesium's SkyBox cube faces at km scales!)
+    // Keep frustum.near tight in 1P so looking straight down at chest/arms/legs never clips!
     const frustum = this.viewer.camera.frustum;
-    frustum.near = Math.min(0.5, Math.max(0.1, eyeHeight * 0.05));
+    frustum.near =
+      this.viewMode === '1p'
+        ? Math.min(0.14, Math.max(0.05, eyeHeight * 0.04))
+        : Math.min(0.5, Math.max(0.1, eyeHeight * 0.05));
     frustum.far = Math.max(180000, eyeHeight * 400);
     if (this.viewer.scene.fog) {
       // Very light, crisp natural aerial perspective (no milky ground-level fog!)
@@ -821,7 +846,9 @@ export class PlayerController {
     let offUp = eyeHeight + bobY;
 
     if (this.viewMode === '1p') {
+      // Sit at realistic eye offset (+12 cm ahead of spine) so looking down shows full torso, arms & feet!
       offRight = bobX;
+      offForward = 0.12 * s;
     } else {
       // 3rd-person over-the-shoulder / behind proportionally scaled avatar
       const dist = HUMAN.THIRD_PERSON_DIST * s;

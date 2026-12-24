@@ -12,8 +12,8 @@
  *   - Automatic Last Will & Testament (LWT) disconnect cleanup + stale timeout
  */
 
-import { HumanAvatar } from './avatar.js?v=33';
-import { formatLength } from './config.js?v=33';
+import { HumanAvatar } from './avatar.js?v=34';
+import { formatLength } from './config.js?v=34';
 
 const Cesium = window.Cesium;
 
@@ -273,7 +273,8 @@ export class MultiplayerManager {
     this.playerId = this._generateId(8);
     this.playerName = this._loadSavedName();
     this.playerColor = this._loadSavedColor();
-    this.roomCode = this._detectInitialRoom();
+    // Single shared global Public World (private rooms disabled)
+    this.roomCode = 'public';
 
     this.status = 'connecting'; // 'connecting' | 'connected' | 'offline'
     this.brokerAttempt = 0;
@@ -335,32 +336,10 @@ export class MultiplayerManager {
     return PLAYER_COLORS[Math.floor(Math.random() * PLAYER_COLORS.length)].hex;
   }
 
-  _detectInitialRoom() {
-    const params = new URLSearchParams(window.location.search);
-    const raw = (params.get('room') || '').trim();
-    return this._sanitizeRoomCode(raw) || 'public';
-  }
-
-  _sanitizeRoomCode(raw) {
-    const clean = (raw || '').toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 20);
-    return clean || 'public';
-  }
-
-  generateFriendRoomCode() {
-    const words = ['SKY', 'MAP', 'SUN', 'GEO', 'AIR', 'ORB', 'RUN', 'WAY'];
-    const word = words[Math.floor(Math.random() * words.length)];
-    const num = Math.floor(100 + Math.random() * 900);
-    return `${word}${num}`.toLowerCase();
-  }
-
   getShareUrl() {
     const url = new URL(window.location.href);
     url.searchParams.delete('v');
-    if (this.roomCode === 'public') {
-      url.searchParams.delete('room');
-    } else {
-      url.searchParams.set('room', this.roomCode.toUpperCase());
-    }
+    url.searchParams.delete('room');
     return url.toString();
   }
 
@@ -375,31 +354,6 @@ export class MultiplayerManager {
       localStorage.setItem(STORAGE_COLOR, this.playerColor);
     } catch {}
     this._lastSentSig = '';
-    this._notifyChange();
-  }
-
-  joinRoom(code) {
-    const nextRoom = this._sanitizeRoomCode(code);
-    if (nextRoom === this.roomCode && this.status === 'connected') {
-      return;
-    }
-    this._publishOffline();
-    this._clearAllRemotes();
-    this.roomCode = nextRoom;
-    this._lastSentSig = '';
-
-    // Update browser URL cleanly without reloading
-    try {
-      const url = new URL(window.location.href);
-      if (this.roomCode === 'public') {
-        url.searchParams.delete('room');
-      } else {
-        url.searchParams.set('room', this.roomCode.toUpperCase());
-      }
-      window.history.replaceState({}, '', url.toString());
-    } catch {}
-
-    this.connect();
     this._notifyChange();
   }
 

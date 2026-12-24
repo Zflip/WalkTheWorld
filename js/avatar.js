@@ -22,6 +22,7 @@ export class HumanAvatar {
   constructor(viewer, options = {}) {
     this.viewer = viewer;
     this.visible = false;
+    this.firstPersonMode = false;
     this.limbs = {};
     this.primitives = [];
     this._idleTime = 0;
@@ -227,8 +228,22 @@ export class HumanAvatar {
 
   setVisible(visible) {
     this.visible = Boolean(visible);
-    for (const p of this.primitives) {
-      p.show = this.visible;
+    this._syncLimbVisibility();
+  }
+
+  /**
+   * In 1st-person view, keep torso, arms, legs & sneakers visible so you can see
+   * your entire body when looking down, while hiding only the head to avoid clipping!
+   */
+  setFirstPersonMode(isFirstPerson) {
+    this.firstPersonMode = Boolean(isFirstPerson);
+    this._syncLimbVisibility();
+  }
+
+  _syncLimbVisibility() {
+    for (const [name, p] of Object.entries(this.limbs)) {
+      if (!p) continue;
+      p.show = this.visible && !(this.firstPersonMode && name === 'head');
     }
   }
 

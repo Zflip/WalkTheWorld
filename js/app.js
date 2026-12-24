@@ -9,15 +9,15 @@ import {
   DEMO_ORIGIN,
   PRESET_LOCATIONS,
   STORAGE_KEYS,
-} from './config.js?v=33';
-import { WorldManager } from './world.js?v=33';
-import { HumanAvatar } from './avatar.js?v=33';
-import { PlayerController } from './player.js?v=33';
-import { InputController } from './controls.js?v=33';
-import { WeatherManager } from './weather.js?v=33';
-import { MultiplayerManager, PLAYER_COLORS } from './multiplayer.js?v=33';
-import { CountryBordersManager } from './borders.js?v=33';
-import { VehicleManager } from './vehicles.js?v=33';
+} from './config.js?v=34';
+import { WorldManager } from './world.js?v=34';
+import { HumanAvatar } from './avatar.js?v=34';
+import { PlayerController } from './player.js?v=34';
+import { InputController } from './controls.js?v=34';
+import { WeatherManager } from './weather.js?v=34';
+import { MultiplayerManager, PLAYER_COLORS } from './multiplayer.js?v=34';
+import { CountryBordersManager } from './borders.js?v=34';
+import { VehicleManager } from './vehicles.js?v=34';
 
 class WalkTheWorldApp {
   constructor() {
@@ -26,7 +26,9 @@ class WalkTheWorldApp {
     this.player = new PlayerController(this.world, this.avatar);
     this.weather = new WeatherManager(this.world.viewer, this.world);
     this.borders = new CountryBordersManager(this.world.viewer, this.world);
-    this.vehicles = new VehicleManager(this.world.viewer, this.world);
+    this.vehicles = new VehicleManager(this.world.viewer, this.world, {
+      onStateChange: (state, car) => this._handleVehicleStateChange(state, car),
+    });
     this.multiplayer = new MultiplayerManager(this.world.viewer, this.world, {
       onStateChange: () => this._syncMultiplayerUI(),
     });
@@ -104,19 +106,14 @@ class WalkTheWorldApp {
     this.btnFlyMode = document.getElementById('btnFlyMode');
     this.btnApiSettings = document.getElementById('btnApiSettings');
 
-    // Multiplayer modal
+    // Multiplayer modal (Single Public World)
     this.elMpModal = document.getElementById('multiplayerModal');
     this.btnCloseMp = document.getElementById('btnCloseMp');
     this.elMpStatusBadge = document.getElementById('mpStatusBadge');
     this.inputPlayerName = document.getElementById('inputPlayerName');
     this.elMpSwatches = document.getElementById('mpColorSwatches');
-    this.btnJoinPublic = document.getElementById('btnJoinPublic');
-    this.btnCreateRoom = document.getElementById('btnCreateRoom');
     this.btnCopyInvite = document.getElementById('btnCopyInvite');
-    this.mpRoomForm = document.getElementById('mpRoomForm');
-    this.inputRoomCode = document.getElementById('inputRoomCode');
     this.elMpFeedback = document.getElementById('mpFeedback');
-    this.elMpRoomTag = document.getElementById('mpRoomTag');
     this.elMpPlayerList = document.getElementById('mpPlayerList');
 
     // Setup modal
@@ -182,31 +179,13 @@ class WalkTheWorldApp {
     this.btnDriveCam.addEventListener('click', () => this._handleToggleView());
     this.btnDriveExit.addEventListener('click', () => this._handleInteractVehicle());
 
-    // Events: Multiplayer modal
+    // Events: Multiplayer modal (Single Public World)
     this.btnCloseMp.addEventListener('click', () => this.closeModals());
     this.inputPlayerName.addEventListener('change', () => {
       this.multiplayer.setProfile(this.inputPlayerName.value, this.multiplayer.playerColor);
     });
-    this.btnJoinPublic.addEventListener('click', () => {
-      this.inputRoomCode.value = '';
-      this.multiplayer.joinRoom('public');
-      this._showMpFeedback('Joined the Global Public World!');
-    });
-    this.btnCreateRoom.addEventListener('click', () => {
-      const code = this.multiplayer.generateFriendRoomCode();
-      this.inputRoomCode.value = code.toUpperCase();
-      this.multiplayer.joinRoom(code);
-      this._copyMpInvite(`Created private room ${code.toUpperCase()} — invite link copied!`);
-    });
     this.btnCopyInvite.addEventListener('click', () => {
-      this._copyMpInvite('Invite link copied! Share it with friends to play together.');
-    });
-    this.mpRoomForm.addEventListener('submit', (e) => {
-      e.preventDefault();
-      const raw = this.inputRoomCode.value.trim();
-      if (!raw) return;
-      this.multiplayer.joinRoom(raw);
-      this._showMpFeedback(`Joined room ${this.multiplayer.roomCode.toUpperCase()}!`);
+      this._copyMpInvite('World link copied! Share it with friends to play together.');
     });
 
     // Events: Settings
@@ -566,9 +545,6 @@ class WalkTheWorldApp {
 
   _initMultiplayerUI() {
     this.inputPlayerName.value = this.multiplayer.playerName;
-    if (this.multiplayer.roomCode !== 'public') {
-      this.inputRoomCode.value = this.multiplayer.roomCode.toUpperCase();
-    }
 
     this.elMpSwatches.innerHTML = '';
     for (const c of PLAYER_COLORS) {
@@ -608,7 +584,6 @@ class WalkTheWorldApp {
 
     const count = this.multiplayer.getOnlineCount();
     const isConnected = this.multiplayer.status === 'connected';
-    const isPublic = this.multiplayer.roomCode === 'public';
 
     this.elOnlineCount.textContent = String(count);
     this.elOnlineCount.classList.toggle('hidden', !isConnected);
@@ -617,22 +592,18 @@ class WalkTheWorldApp {
     if (this.elMpModal.classList.contains('hidden')) return;
 
     if (isConnected) {
-      this.elMpStatusBadge.textContent = isPublic
-        ? `🟢 CONNECTED • ${count} ONLINE`
-        : `🟢 ROOM ${this.multiplayer.roomCode.toUpperCase()} • ${count} ONLINE`;
+      this.elMpStatusBadge.textContent = `🟢 PUBLIC WORLD • ${count} ONLINE`;
     } else if (this.multiplayer.status === 'connecting') {
       this.elMpStatusBadge.textContent = '🟡 CONNECTING...';
     } else {
       this.elMpStatusBadge.textContent = '🔴 RECONNECTING...';
     }
 
-    this.elMpRoomTag.textContent = isPublic ? 'Public World' : `Room ${this.multiplayer.roomCode.toUpperCase()}`;
-
     for (const btn of this.elMpSwatches.querySelectorAll('.mp-swatch')) {
       btn.classList.toggle('active', btn.dataset.color === this.multiplayer.playerColor);
     }
 
-    // Build live roster list (You + all remote players sorted by distance)
+    // Build live roster list (You + all online players sorted by distance)
     this.elMpPlayerList.innerHTML = '';
 
     const selfRow = document.createElement('div');
@@ -652,9 +623,7 @@ class WalkTheWorldApp {
     if (remotes.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'mp-empty-note';
-      empty.textContent = isPublic
-        ? 'No other explorers online right now—copy an invite link to walk with friends!'
-        : 'Waiting for friends to join this room—tap "Copy Invite Link" above!';
+      empty.textContent = 'No other explorers online right now—share the link above to explore Earth with friends!';
       this.elMpPlayerList.appendChild(empty);
     } else {
       for (const p of remotes) {
@@ -707,10 +676,12 @@ class WalkTheWorldApp {
     this.currentPlaceName = loc.name;
     this.elPlaceName.textContent = loc.name;
     this.closeModals();
-    if (this.vehicles.isDriving()) {
-      this.vehicles.forceExit();
+    if (this.vehicles.isControllingPlayer()) {
+      this.vehicles.forceExit(this.player);
       this.input.setDrivingMode(false);
       this.elDriveHud.classList.add('hidden');
+      this.elViewModeLabel.textContent = this.player.viewMode === '1p' ? '1P' : '3P';
+      this.btnViewMode.classList.toggle('active', this.player.viewMode === '3p');
     }
     this.player.teleport(loc.lat, loc.lon, loc.headingDeg || 0, loc.approxHeight ?? 20);
     this.weather.maybeUpdateForLocation(loc.lat, loc.lon, loc.approxHeight ?? 20, true);
@@ -776,17 +747,27 @@ class WalkTheWorldApp {
 
   _handleInteractVehicle() {
     if (!this.hasStarted) return;
-    const res = this.vehicles.toggleEnterExit(this.player);
-    if (!res) return;
-    const driving = res.action === 'entered';
-    this.input.setDrivingMode(driving);
-    this.elDriveHud.classList.toggle('hidden', !driving);
-    if (driving) {
+    this.vehicles.toggleEnterExit(this.player);
+  }
+
+  _handleVehicleStateChange(state, car) {
+    if (state === 'entering') {
       this.btnVehiclePrompt.classList.add('hidden');
-      this.elDriveCarName.textContent = res.car.preset.label;
+      this.elDriveCarName.textContent = car.preset.label;
+    } else if (state === 'entered') {
+      this.input.setDrivingMode(true);
+      this.elDriveHud.classList.remove('hidden');
+      this.elDriveCarName.textContent = car.preset.label;
       this.elViewModeLabel.textContent = this.vehicles.cameraMode === 'chase' ? '3P' : '1P';
-    } else {
+      this.btnViewMode.classList.toggle('active', this.vehicles.cameraMode === 'chase');
+    } else if (state === 'exiting') {
+      this.input.setDrivingMode(false);
+      this.elDriveHud.classList.add('hidden');
+    } else if (state === 'exited') {
+      this.input.setDrivingMode(false);
+      this.elDriveHud.classList.add('hidden');
       this.elViewModeLabel.textContent = this.player.viewMode === '1p' ? '1P' : '3P';
+      this.btnViewMode.classList.toggle('active', this.player.viewMode === '3p');
     }
   }
 
@@ -835,7 +816,7 @@ class WalkTheWorldApp {
       if (!this.hasStarted) return;
 
       const inputState = this.input.pollFrameInput();
-      if (!this.vehicles.isDriving()) {
+      if (!this.vehicles.isControllingPlayer()) {
         this.player.update(dt, inputState);
       }
       this.vehicles.update(dt, inputState, this.player);

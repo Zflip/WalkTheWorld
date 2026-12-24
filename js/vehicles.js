@@ -885,13 +885,15 @@ class DrivableCar {
  * offset by true road width so they sit beside the curb instead of in traffic lanes!).
  */
 export class VehicleManager {
-  constructor(viewer, world) {
+  constructor(viewer, world, callbacks = {}) {
     this.viewer = viewer;
     this.world = world;
+    this.callbacks = callbacks;
 
     this.cars = [];
     this.activeCar = null;
     this.nearbyCar = null;
+    this.transition = null; // { mode: 'entering' | 'exiting', car, t, duration, startPos, doorPos, seatPos, ... }
     this.cameraMode = 'chase';
 
     this.camYawOffset = 0;
@@ -917,6 +919,14 @@ export class VehicleManager {
 
   isDriving() {
     return this.activeCar !== null;
+  }
+
+  isTransitioning() {
+    return this.transition !== null;
+  }
+
+  isControllingPlayer() {
+    return this.activeCar !== null || this.transition !== null;
   }
 
   toggleCameraMode() {
@@ -1232,37 +1242,53 @@ export class VehicleManager {
   }
 
   toggleEnterExit(player) {
+    // Ignore double-taps while an enter/exit animation is already playing
+    if (this.transition) return null;
+
     if (this.activeCar) {
+      // Begin smooth animated exit from driver's seat out the left door!
       const car = this.activeCar;
-      const { origin, right, forward } = car._getSurfaceFrame();
-      const exitPos = new Cesium.Cartesian3(
-        origin.x - right.x * 2.1,
-        origin.y - right.y * 2.1,
-        origin.z - right.z * 2.1
-      );
-      const exitCarto = Cesium.Cartographic.fromCartesian(exitPos);
-      if (exitCarto) {
-        player.lonRad = exitCarto.longitude;
-        player.latRad = exitCarto.latitude;
-        player.feetHeight = car.groundH;
-        player.targetGroundHeight = car.groundH;
-        player.hasGroundLock = true;
-        player.isGrounded = true;
-        player.verticalVelocity = 0;
-        Cesium.Cartesian3.clone(forward, player.forwardEcef);
-        player.pitchRad = 0;
-      }
+      car.vFwd = 0;
+      car.vLat = 0;
+      car.isBraking = false;
       this.activeCar = null;
-      return { action: 'exited', car };
+
+      const { origin, up, forward, right } = car._getSurfaceFrame();
+      const seatPos = new Cesium.Cartesian3(
+        origin.x - right.x * 0.36 + forward.x * 0.02,
+        origin.y - right.y * 0.36 + forward.y * 0.02,
+        origin.z - right.z * 0.36 + forward.z * 0.02
+      );
+      const doorPos = new Cesium.Cartesian3(
+        origin.x - right.x * 1.95 - forward.x * 0.05,
+        origin.y - right.y * 1.95 - forward.y * 0.05,
+        origin.z - right.z * 1.95 - forward.z * 0.05
+      );
+
+      player.avatar.setFirstPersonMode(false);
+      player.avatar.setVisible(true);
+
+      this.transition = {
+        mode: 'exiting',
+        car,
+        t: 0,
+        duration: 0.58,
+        seatPos,
+        doorPos,
+        carForward: Cesium.Cartesian3.clone(forward),
+        carRight: Cesium.Cartesian3.clone(right),
+        carUp: Cesium.Cartesian3.clone(up),
+        walkPhase: 0,
+      };
+      this.callbacks.onStateChange?.('exiting', car);
+      return { action: 'exiting', car };
     }
 
     if (this.nearbyCar && player.scale <= 3.0) {
       player.resetToHumanSize();
       player.flyMode = false;
       player.landingState = null;
-      player.avatar.setVisible(false);
 
-      // Strictly zero velocity & suspension on entry so the car NEVER starts rolling backward!
       const car = this.nearbyCar;
       car.vFwd = 0;
       car.vLat = 0;
@@ -1275,18 +1301,181 @@ export class VehicleManager {
       car.gear = 'N';
       car.rpm = 820;
 
-      this.activeCar = car;
+      const { origin, up, forward, right } = car._getSurfaceFrame();
+      const startPos = Cesium.Cartesian3.fromRadians(player.lonRad, player.latRad, player.feetHeight);
+      const doorPos = new Cesium.Cartesian3(
+        origin.x - right.x * 1.55 - forward.x * 0.05,
+        origin.y - right.y * 1.55 - forward.y * 0.05,
+        origin.z - right.z * 1.55 - forward.z * 0.05
+      );
+      const seatPos = new Cesium.Cartesian3(
+        origin.x - right.x * 0.36 + forward.x * 0.02,
+        origin.y - right.y * 0.36 + forward.y * 0.02,
+        origin.z - right.z * 0.36 + forward.z * 0.02
+      );
+
+      // Show full 3D human body during the enter animation (even if player was in 1P!)
+      player.avatar.setFirstPersonMode(false);
+      player.avatar.setVisible(true);
+
+      this.transition = {
+        mode: 'entering',
+        car,
+        t: 0,
+        duration: 0.85,
+        startPos,
+        doorPos,
+        seatPos,
+        carForward: Cesium.Cartesian3.clone(forward),
+        carRight: Cesium.Cartesian3.clone(right),
+        carUp: Cesium.Cartesian3.clone(up),
+        walkPhase: player.walkPhase || 0,
+      };
+      this.nearbyCar = null;
       this.camYawOffset = 0;
       this.camPitchOffset = this.cameraMode === 'chase' ? -0.16 : -0.03;
       this._lastLookTime = 0;
-      return { action: 'entered', car: this.activeCar };
+      this.callbacks.onStateChange?.('entering', car);
+      return { action: 'entering', car };
     }
 
     return null;
   }
 
-  forceExit() {
+  forceExit(player = null) {
     this.activeCar = null;
+    this.transition = null;
+    if (player) {
+      player.avatar.setFirstPersonMode(player.viewMode === '1p');
+      player.avatar.setVisible(true);
+    }
+  }
+
+  _stepTransition(dt, player) {
+    const tr = this.transition;
+    if (!tr) return;
+
+    const safeDt = Math.min(dt, 0.05);
+    tr.t = Math.min(1, tr.t + safeDt / tr.duration);
+    const p = tr.t;
+    const smooth = (x) => x * x * (3 - 2 * x);
+
+    const pos = new Cesium.Cartesian3();
+    const faceDir = new Cesium.Cartesian3();
+    let crouch = 0;
+    let speedRatio = 0;
+    let seatSink = 0;
+
+    if (tr.mode === 'entering') {
+      if (p < 0.48) {
+        // Phase 1: Walk briskly from standing spot to the driver's door
+        const k = smooth(p / 0.48);
+        Cesium.Cartesian3.lerp(tr.startPos, tr.doorPos, k, pos);
+        Cesium.Cartesian3.subtract(tr.doorPos, tr.startPos, faceDir);
+        if (Cesium.Cartesian3.magnitudeSquared(faceDir) < 0.04) {
+          Cesium.Cartesian3.clone(tr.carRight, faceDir);
+        }
+        Cesium.Cartesian3.normalize(faceDir, faceDir);
+        tr.walkPhase += safeDt * 9.5;
+        speedRatio = 0.85;
+        crouch = 0;
+      } else {
+        // Phase 2: Duck down & slide cleanly through the driver's door into the seat!
+        const k = smooth((p - 0.48) / 0.52);
+        Cesium.Cartesian3.lerp(tr.doorPos, tr.seatPos, k, pos);
+        // Pivot smoothly from facing into the door (+carRight) to facing forward (+carForward)
+        faceDir.x = Cesium.Math.lerp(tr.carRight.x, tr.carForward.x, k);
+        faceDir.y = Cesium.Math.lerp(tr.carRight.y, tr.carForward.y, k);
+        faceDir.z = Cesium.Math.lerp(tr.carRight.z, tr.carForward.z, k);
+        Cesium.Cartesian3.normalize(faceDir, faceDir);
+        crouch = Math.sin(k * Math.PI * 0.5) * 0.92;
+        seatSink = k * 0.24;
+        speedRatio = 0.25 * (1 - k);
+      }
+
+      const carto = Cesium.Cartographic.fromCartesian(pos);
+      if (carto) {
+        player.avatar.setFirstPersonMode(false);
+        player.avatar.setVisible(true);
+        player.avatar.update(
+          carto.longitude,
+          carto.latitude,
+          tr.car.groundH - seatSink,
+          faceDir,
+          tr.carUp,
+          tr.walkPhase,
+          speedRatio,
+          crouch,
+          1.0
+        );
+      }
+
+      // Smoothly swing chase camera into position behind the car during entry
+      this._applyCarCamera(tr.car);
+
+      if (tr.t >= 1) {
+        // Seated inside the cabin — hide standing avatar so it is NEVER left outside!
+        player.avatar.setVisible(false);
+        this.activeCar = tr.car;
+        this.transition = null;
+        this.callbacks.onStateChange?.('entered', tr.car);
+      }
+    } else {
+      // Exiting: slide out of driver's seat & stand cleanly beside the left door
+      const k = smooth(p);
+      Cesium.Cartesian3.lerp(tr.seatPos, tr.doorPos, k, pos);
+      faceDir.x = Cesium.Math.lerp(-tr.carRight.x, tr.carForward.x, k);
+      faceDir.y = Cesium.Math.lerp(-tr.carRight.y, tr.carForward.y, k);
+      faceDir.z = Cesium.Math.lerp(-tr.carRight.z, tr.carForward.z, k);
+      Cesium.Cartesian3.normalize(faceDir, faceDir);
+      crouch = (1 - k) * 0.90;
+      seatSink = (1 - k) * 0.24;
+      tr.walkPhase += safeDt * 6.0;
+
+      const carto = Cesium.Cartographic.fromCartesian(pos);
+      if (carto) {
+        player.lonRad = carto.longitude;
+        player.latRad = carto.latitude;
+        player.feetHeight = tr.car.groundH;
+        player.targetGroundHeight = tr.car.groundH;
+        player.avatar.setFirstPersonMode(false);
+        player.avatar.setVisible(true);
+        player.avatar.update(
+          carto.longitude,
+          carto.latitude,
+          tr.car.groundH - seatSink,
+          faceDir,
+          tr.carUp,
+          tr.walkPhase,
+          0.45 * (1 - k),
+          crouch,
+          1.0
+        );
+      }
+
+      this._applyCarCamera(tr.car);
+
+      if (tr.t >= 1) {
+        const finalCarto = Cesium.Cartographic.fromCartesian(tr.doorPos);
+        if (finalCarto) {
+          player.lonRad = finalCarto.longitude;
+          player.latRad = finalCarto.latitude;
+        }
+        player.feetHeight = tr.car.groundH;
+        player.targetGroundHeight = tr.car.groundH;
+        player.hasGroundLock = true;
+        player.isGrounded = true;
+        player.verticalVelocity = 0;
+        Cesium.Cartesian3.clone(tr.carForward, player.forwardEcef);
+        player.pitchRad = 0;
+        player.avatar.setFirstPersonMode(player.viewMode === '1p');
+        player.avatar.setVisible(true);
+
+        const exitedCar = tr.car;
+        this.transition = null;
+        this.callbacks.onStateChange?.('exited', exitedCar);
+      }
+    }
   }
 
   update(dt, input, player) {
@@ -1296,8 +1485,18 @@ export class VehicleManager {
       }
     }
 
+    // 1. Handle animated enter/exit transition cleanly
+    if (this.transition) {
+      this._stepTransition(dt, player);
+      return;
+    }
+
     if (this.activeCar) {
       this.nearbyCar = null;
+      // Guarantee standing avatar stays hidden while seated inside the driving car!
+      if (player.avatar.visible) {
+        player.avatar.setVisible(false);
+      }
       const car = this.activeCar;
       car.stepPhysics(dt, {
         throttle: input.driveThrottle,
