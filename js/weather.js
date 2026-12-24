@@ -100,7 +100,7 @@ czm_material czm_getMaterial(czm_materialInput materialInput) {
     return material;
   }
 
-  vec4 wx = texture2D(u_dataTex, clamp(st, 0.005, 0.995));
+  vec4 wx = texture(u_dataTex, clamp(st, 0.005, 0.995));
   float totalC = wx.r;
   float highD = wx.g;
   float rain = wx.b;

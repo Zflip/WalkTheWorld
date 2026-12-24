@@ -9,12 +9,12 @@ import {
   DEMO_ORIGIN,
   PRESET_LOCATIONS,
   STORAGE_KEYS,
-} from './config.js?v=21';
-import { WorldManager } from './world.js?v=21';
-import { HumanAvatar } from './avatar.js?v=21';
-import { PlayerController } from './player.js?v=21';
-import { InputController } from './controls.js?v=21';
-import { WeatherManager } from './weather.js?v=21';
+} from './config.js?v=22';
+import { WorldManager } from './world.js?v=22';
+import { HumanAvatar } from './avatar.js?v=22';
+import { PlayerController } from './player.js?v=22';
+import { InputController } from './controls.js?v=22';
+import { WeatherManager } from './weather.js?v=22';
 
 class WalkTheWorldApp {
   constructor() {
