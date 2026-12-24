@@ -6,10 +6,12 @@
 
 const Cesium = window.Cesium;
 
-// Official Cesium textured & rigged walking human (native height ~1.75 m -> calibrated to 1.80 m)
+// Official Khronos glTF-Sample-Assets textured & rigged walking human (native height ~1.75 m -> 1.80 m)
 const AVATAR_MODEL_URLS = [
-  'https://cdn.jsdelivr.net/gh/CesiumGS/cesium@1.128.0/Apps/SampleData/models/CesiumMan/Cesium_Man.glb',
-  'https://raw.githubusercontent.com/CesiumGS/cesium/1.128.0/Apps/SampleData/models/CesiumMan/Cesium_Man.glb',
+  'https://cdn.jsdelivr.net/gh/KhronosGroup/glTF-Sample-Assets@main/Models/CesiumMan/glTF-Binary/CesiumMan.glb',
+  'https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models/CesiumMan/glTF-Binary/CesiumMan.glb',
+  'https://cdn.jsdelivr.net/gh/KhronosGroup/glTF-Sample-Models@master/2.0/CesiumMan/glTF-Binary/CesiumMan.glb',
+  'https://cdn.jsdelivr.net/gh/mrdoob/three.js@r170/examples/models/gltf/Michelle.glb',
 ];
 const MODEL_BASE_SCALE = 1.80 / 1.75; // Exact 180 cm standing height
 
