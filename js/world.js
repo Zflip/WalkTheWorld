@@ -4,7 +4,7 @@
  * 1:1 Metric Demo Calibration Plaza, Sun/Lighting, Quality presets, and Geocoding.
  */
 
-import { DEMO_ORIGIN } from './config.js?v=12';
+import { DEMO_ORIGIN } from './config.js?v=13';
 
 const Cesium = window.Cesium;
 
@@ -23,13 +23,14 @@ export class WorldManager {
     this.googleApiKey = '';
     this.ionToken = '';
     this.quality = 'auto';
-    this.sunHour = 16.5; // Default 16:30 local solar time for dramatic visible sun shadows
-    this.currentLonDeg = -73.9855;
-    this.shadowsEnabled = true;
-    this.alwaysShowStars = false;
-    this.timeFlowPlaying = false;
+    this.currentLatRad = Cesium.Math.toRadians(40.758);
+    this.currentLonRad = Cesium.Math.toRadians(-73.9855);
     this.currentPlayerScale = 1.0;
     this._inSpaceStars = false;
+    this._lastSolarUpdateMs = 0;
+    this._sunInertialScratch = new Cesium.Cartesian3();
+    this._sunFixedScratch = new Cesium.Cartesian3();
+    this._icrfScratch = new Cesium.Matrix3();
     this.tilesetShader = null;
     this.isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || window.innerWidth <= 768;
 
@@ -114,7 +115,11 @@ export class WorldManager {
     // Increase concurrent tile requests to Google's 3D Tiles server
     Cesium.RequestScheduler.requestsByServer['tile.googleapis.com:443'] = 18;
 
-    this.setSunHour(this.sunHour);
+    // Lock Cesium clock to real-world UTC time (1:1 live astronomical sun & moon position)
+    this.viewer.clock.currentTime = Cesium.JulianDate.now();
+    this.viewer.clock.shouldAnimate = true;
+    this.viewer.clock.multiplier = 1.0;
+    this._updateAtmosphereAndLighting();
 
     window.addEventListener('resize', () => this.updateFov());
   }
@@ -281,44 +286,24 @@ export class WorldManager {
       this.tilesetShader = this._createTilesetLightingShader();
     }
     tileset.customShader = this.tilesetShader;
-    tileset.shadows = this.shadowsEnabled
-      ? Cesium.ShadowMode.ENABLED
-      : Cesium.ShadowMode.DISABLED;
-    this._updateAtmosphereAndLighting();
-  }
-
-  setCurrentLongitude(lonDeg) {
-    if (!Number.isFinite(lonDeg)) return;
-    if (Math.abs(lonDeg - this.currentLonDeg) > 1.0) {
-      this.currentLonDeg = lonDeg;
-      this.setSunHour(this.sunHour);
-    }
-  }
-
-  setShadowsEnabled(enabled) {
-    this.shadowsEnabled = Boolean(enabled);
-    this.viewer.shadows = this.shadowsEnabled;
-    this.viewer.shadowMap.enabled = this.shadowsEnabled;
-    if (this.googleTileset) {
-      this.googleTileset.shadows = this.shadowsEnabled
-        ? Cesium.ShadowMode.ENABLED
-        : Cesium.ShadowMode.DISABLED;
-    }
-  }
-
-  setAlwaysShowStars(enabled) {
-    this.alwaysShowStars = Boolean(enabled);
+    tileset.shadows = Cesium.ShadowMode.ENABLED;
     this._updateAtmosphereAndLighting();
   }
 
   /**
-   * Adjust shadow range dynamically with player scale (pauses shadows at planetary giant scale).
+   * Sync real-world astronomical sun elevation, skybox stars, shadows, and lighting
+   * for the player's current geographic coordinates and scale.
    */
-  updateScaleVisuals(playerScale) {
+  updateRealWorldSun(latRad, lonRad, playerScale, force = false) {
+    if (Number.isFinite(latRad) && Number.isFinite(lonRad)) {
+      this.currentLatRad = latRad;
+      this.currentLonRad = lonRad;
+    }
     this.currentPlayerScale = playerScale;
+
     const sm = this.viewer.shadowMap;
     if (sm) {
-      const allowShadows = this.shadowsEnabled && playerScale <= 120;
+      const allowShadows = playerScale <= 120;
       if (sm.enabled !== allowShadows) {
         sm.enabled = allowShadows;
         this.viewer.shadows = allowShadows;
@@ -327,61 +312,78 @@ export class WorldManager {
         sm.maximumDistance = Math.min(25000, Math.max(2200, playerScale * 2200));
       }
     }
-    // Automatically reveal stars in space when growing to planetary altitude
+
     const shouldForceSpaceStars = playerScale > 500;
-    if (shouldForceSpaceStars !== this._inSpaceStars) {
-      this._inSpaceStars = shouldForceSpaceStars;
+    const spaceChanged = shouldForceSpaceStars !== this._inSpaceStars;
+    this._inSpaceStars = shouldForceSpaceStars;
+
+    const nowMs = performance.now();
+    if (force || spaceChanged || nowMs - this._lastSolarUpdateMs > 250) {
+      this._lastSolarUpdateMs = nowMs;
       this._updateAtmosphereAndLighting();
     }
   }
 
   /**
-   * Set local solar time of day (0.0 .. 24.0) at the player's current longitude
-   * so 12:00 is always high noon, ~06:15 is sunrise, ~19:00 is sunset, and 22:00-04:30 is starry night.
+   * Compute exact real-world solar elevation sin(altitude) at (currentLatRad, currentLonRad)
+   * using Cesium's astronomical ephemeris for the live UTC clock.
    */
-  setSunHour(localHour) {
-    const wrapped = ((localHour % 24) + 24) % 24;
-    this.sunHour = wrapped;
+  _computeRealSunElevation() {
+    const now = this.viewer.clock.currentTime || Cesium.JulianDate.now();
+    const sunInertial = Cesium.Simon1994PlanetaryPositions.computeSunPositionInEarthInertialFrame(
+      now,
+      this._sunInertialScratch
+    );
 
-    // Convert local solar hour to UTC hour using longitude (15 deg per hour)
-    const utcHourFloat = ((wrapped - this.currentLonDeg / 15) % 24 + 24) % 24;
-    const wholeHour = Math.floor(utcHourFloat);
-    const mins = Math.floor((utcHourFloat - wholeHour) * 60);
-    const secs = Math.round(((utcHourFloat - wholeHour) * 60 - mins) * 60);
+    const icrfToFixed =
+      Cesium.Transforms.computeIcrfToFixedMatrix(now, this._icrfScratch) ||
+      Cesium.Transforms.computeTemeToPseudoFixedMatrix(now, this._icrfScratch);
 
-    // Equinox-ish date (May 10) gives clean sunrise (~06:00) & sunset (~19:15) worldwide
-    const now = new Date();
-    const date = new Date(Date.UTC(now.getUTCFullYear(), 4, 10, wholeHour, mins, secs));
-    this.viewer.clock.currentTime = Cesium.JulianDate.fromDate(date);
-    this.viewer.clock.shouldAnimate = false;
+    if (!icrfToFixed) return 0.5;
 
-    this._updateAtmosphereAndLighting();
+    const sunFixed = Cesium.Matrix3.multiplyByVector(
+      icrfToFixed,
+      sunInertial,
+      this._sunFixedScratch
+    );
+    Cesium.Cartesian3.normalize(sunFixed, sunFixed);
+
+    const cosLat = Math.cos(this.currentLatRad);
+    const upX = cosLat * Math.cos(this.currentLonRad);
+    const upY = cosLat * Math.sin(this.currentLonRad);
+    const upZ = Math.sin(this.currentLatRad);
+
+    return upX * sunFixed.x + upY * sunFixed.y + upZ * sunFixed.z;
   }
 
   _updateAtmosphereAndLighting() {
-    const h = this.sunHour;
     const { scene } = this.viewer;
 
-    // Approximate sun elevation curve: peak +1 at 12:30, 0 near 06:00 & 19:00, -1 at 00:30
-    const sunElev = Math.cos(((h - 12.5) / 12) * Math.PI);
+    // Keep clock synced tightly to real-world UTC time
+    const nowJulian = Cesium.JulianDate.now();
+    if (Math.abs(Cesium.JulianDate.secondsDifference(nowJulian, this.viewer.clock.currentTime)) > 5) {
+      this.viewer.clock.currentTime = nowJulian;
+    }
 
-    // Day (1), Twilight (0..1), Night (0)
-    const dayFactor = Cesium.Math.clamp((sunElev + 0.08) / 0.42, 0, 1);
-    const twilightFactor = Math.exp(-Math.pow((sunElev - 0.05) / 0.22, 2));
+    // Exact real-world sin(solar altitude) at the player's current position on Earth
+    const sunElev = this._computeRealSunElevation();
 
-    // Show vivid Starfield SkyBox during Night, Twilight, Space altitude, or when "Stars in Day" is on!
-    // During full bright daytime (unless Stars in Day is checked), show crisp blue sky background + atmosphere.
-    const showStars = this.alwaysShowStars || this._inSpaceStars || sunElev < 0.12;
+    // Day (1), Twilight / Golden Hour (0..1), Night (0)
+    const dayFactor = Cesium.Math.clamp((sunElev + 0.08) / 0.36, 0, 1);
+    const twilightFactor = Math.exp(-Math.pow((sunElev - 0.03) / 0.16, 2));
+
+    // Show vivid Starfield SkyBox during real Night, Twilight, or Space altitude
+    const showStars = this._inSpaceStars || sunElev < 0.06;
     if (scene.skyBox) {
       scene.skyBox.show = showStars;
     }
 
-    // Dynamic sky background color (deep cosmos whenever stars are shown so no blue patches can bleed through)
+    // Dynamic sky background color (deep cosmos whenever stars are shown so no blue patches bleed through)
     if (showStars) {
       scene.backgroundColor = Cesium.Color.fromCssColorString('#030714');
     } else {
-      const bgR = 0.02 + 0.27 * dayFactor + 0.16 * twilightFactor;
-      const bgG = 0.04 + 0.50 * dayFactor + 0.05 * twilightFactor;
+      const bgR = 0.02 + 0.27 * dayFactor + 0.18 * twilightFactor;
+      const bgG = 0.04 + 0.50 * dayFactor + 0.06 * twilightFactor;
       const bgB = 0.10 + 0.76 * dayFactor - 0.06 * twilightFactor;
       scene.backgroundColor = new Cesium.Color(
         Math.min(1, bgR),
@@ -393,7 +395,7 @@ export class WorldManager {
 
     if (scene.skyAtmosphere) {
       // Hide skyAtmosphere when showing stars so no hard curved blue band cuts across the starfield
-      const showAtmo = !showStars && sunElev > 0.05;
+      const showAtmo = !showStars && sunElev > 0.04;
       scene.skyAtmosphere.show = showAtmo;
       if (showAtmo) {
         scene.skyAtmosphere.hueShift = -0.06 * twilightFactor;
@@ -407,14 +409,12 @@ export class WorldManager {
       scene.fog.enabled = !showStars && dayFactor > 0.3;
     }
 
-    // Update Google 3D Tiles directional sun & ambient tints for Day / Golden Hour / Moonlit Night
+    // Update Google 3D Tiles directional sun & ambient tints for real Day / Golden Hour / Moonlit Night
     if (this.tilesetShader) {
-      // Sun tint: bright vivid midday -> warm golden sunset -> soft moonlight at night
       const sunR = 0.06 + 0.72 * dayFactor + 0.36 * twilightFactor;
       const sunG = 0.08 + 0.68 * dayFactor + 0.12 * twilightFactor;
       const sunB = 0.14 + 0.56 * dayFactor - 0.14 * twilightFactor;
 
-      // Ambient floor keeps shadowed facades crisp yet readable, and illuminates streets softly at night
       const ambR = 0.24 + 0.18 * dayFactor + 0.06 * twilightFactor;
       const ambG = 0.30 + 0.15 * dayFactor + 0.02 * twilightFactor;
       const ambB = 0.44 + 0.06 * dayFactor - 0.04 * twilightFactor;
@@ -423,7 +423,7 @@ export class WorldManager {
       this.tilesetShader.setUniform('u_ambientFloor', new Cesium.Cartesian3(ambR, ambG, ambB));
     }
 
-    // Crisp sun shadows during day/golden hour; soften at night when sun is below horizon
+    // Crisp sun shadows during real day/golden hour; soften at night when sun is below horizon
     if (this.viewer.shadowMap) {
       this.viewer.shadowMap.darkness = 0.36 + 0.44 * (1 - dayFactor);
     }

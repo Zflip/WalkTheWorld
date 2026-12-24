@@ -4,7 +4,7 @@
  * realistic jump gravity, crouch, stride head-bob, step counter, and landing flow.
  */
 
-import { HUMAN, SIZE_LIMITS, formatLength, formatSpeedKmh } from './config.js?v=12';
+import { HUMAN, SIZE_LIMITS, formatLength, formatSpeedKmh } from './config.js?v=13';
 
 const Cesium = window.Cesium;
 
@@ -139,7 +139,7 @@ export class PlayerController {
 
     this.latRad = Cesium.Math.toRadians(Cesium.Math.clamp(latDeg, -89.9999, 89.9999));
     this.lonRad = Cesium.Math.toRadians(lonDeg);
-    this.world.setCurrentLongitude(lonDeg);
+    this.world.updateRealWorldSun(this.latRad, this.lonRad, this.scale, true);
     this.pitchRad = Cesium.Math.toRadians(-6);
     this.verticalVelocity = 0;
     this.crouchAmount = 0;
@@ -777,8 +777,7 @@ export class PlayerController {
     if (this.viewer.scene.fog) {
       this.viewer.scene.fog.density = 0.00014 / Math.max(1, Math.pow(s, 0.85));
     }
-    this.world.updateScaleVisuals(s);
-    this.world.setCurrentLongitude(Cesium.Math.toDegrees(this.lonRad));
+    this.world.updateRealWorldSun(this.latRad, this.lonRad, s);
 
     let offRight = 0;
     let offForward = 0;
