@@ -157,9 +157,11 @@ czm_material czm_getMaterial(czm_materialInput materialInput) {
   float dayF = clamp((u_sunElev + 0.08) / 0.36, 0.0, 1.0);
   float twiF = exp(-pow((u_sunElev - 0.03) / 0.16, 2.0));
 
-  // Rain -> vivid BLUE clouds, Snow -> vivid PINK clouds (or normal white when toggled off in Settings)
-  float rainF = smoothstep(0.04, 0.52, rain) * u_showPrecipColors;
-  float snowF = smoothstep(0.04, 0.52, snow) * u_showPrecipColors;
+  // Only color the TOP cloud stratum (u_layerNorm >= 0.85) blue/pink;
+  // all under-cloud layers always keep normal natural white/grey cloud colors!
+  float isTopLayer = smoothstep(0.82, 0.98, u_layerNorm);
+  float rainF = smoothstep(0.04, 0.50, rain) * u_showPrecipColors * isTopLayer;
+  float snowF = smoothstep(0.04, 0.50, snow) * u_showPrecipColors * isTopLayer;
   float precipSum = rainF + snowF;
 
   // ---- 1. BELOW-CLOUD UNDERSIDE LIGHTING ----
@@ -636,11 +638,29 @@ export class WeatherManager {
     if (list.length === 0) return null;
 
     const grid = [];
+    let anyNearbySnow = false;
+    const rawCells = [];
+
+    for (let r = 0; r < 3; r++) {
+      for (let c = 0; c < 3; c++) {
+        const idx = Math.min(r * 3 + c, list.length - 1);
+        const entry = list[idx] || {};
+        const cur = entry.current || {};
+        const code = cur.weather_code ?? 0;
+        const isSnowCode = code === 71 || code === 73 || code === 75 || code === 77 || code === 85 || code === 86;
+        const snowCm = cur.snowfall ?? 0;
+        if (isSnowCode || snowCm > 0.04) {
+          anyNearbySnow = true;
+        }
+        rawCells.push({ r, c, cur, elev: entry.elevation ?? 0 });
+      }
+    }
+
     for (let r = 0; r < 3; r++) {
       const row = [];
       for (let c = 0; c < 3; c++) {
-        const idx = Math.min(r * 3 + c, list.length - 1);
-        const cur = list[idx]?.current || {};
+        const cell = rawCells[r * 3 + c];
+        const cur = cell.cur;
         const code = cur.weather_code ?? 0;
         const isSnowCode = code === 71 || code === 73 || code === 75 || code === 77 || code === 85 || code === 86;
         const isRainCode = (code >= 51 && code <= 67) || (code >= 80 && code <= 82) || code >= 95;
@@ -648,19 +668,32 @@ export class WeatherManager {
         const rainMm = cur.rain ?? 0;
         const precipMm = cur.precipitation ?? 0;
         const tempC = Number.isFinite(cur.temperature_2m) ? cur.temperature_2m : 12;
+        const dewC = Number.isFinite(cur.dew_point_2m) ? cur.dew_point_2m : tempC - 2.0;
+        // Wet-bulb approximation: snow falls in alpine valleys even up to +2.5°C when wet-bulb is cold
+        const wetBulbC = tempC - Math.max(0, tempC - dewC) * 0.33;
 
-        const snowIntensity = Math.min(
-          1,
-          Math.max(snowCm / 0.6, isSnowCode ? 0.65 : 0, (precipMm > 0.05 && tempC <= 0.5) ? precipMm / 2.2 : 0)
-        );
-        const rainIntensity = Math.min(
+        let snowFrac = Cesium.Math.clamp((2.4 - wetBulbC) / 2.0, 0, 1);
+        if (isSnowCode || snowCm > 0.05) snowFrac = Math.max(snowFrac, 0.92);
+        else if (anyNearbySnow && tempC <= 2.8) snowFrac = Math.max(snowFrac, 0.88);
+
+        const totalPrecipAmt = Math.min(
           1,
           Math.max(
-            rainMm / 2.5,
-            (isRainCode && !isSnowCode) ? 0.55 : 0,
-            (precipMm > 0.05 && tempC > 0.5 && snowIntensity < 0.2) ? precipMm / 2.8 : 0
+            precipMm / 2.2,
+            rainMm / 2.2,
+            snowCm / 0.55,
+            (isSnowCode || isRainCode) ? 0.60 : 0
           )
         );
+
+        // Cleanly separate snow vs rain using snowFrac so cold alpine snow never leaks into blue rain!
+        const snowIntensity = Math.min(
+          1,
+          Math.max(snowCm / 0.55, isSnowCode ? 0.70 : 0, totalPrecipAmt * snowFrac)
+        );
+        const rainIntensity = snowFrac >= 0.72
+          ? 0
+          : Math.min(1, totalPrecipAmt * (1 - snowFrac));
 
         row.push({
           total: (cur.cloud_cover ?? 0) / 100,
@@ -670,9 +703,12 @@ export class WeatherManager {
           precip: precipMm + rainMm * 0.5 + snowCm * 0.5,
           rain: rainIntensity,
           snow: snowIntensity,
+          snowFrac,
           code,
           temp: tempC,
-          dewPoint: cur.dew_point_2m,
+          dewPoint: dewC,
+          wetBulb: wetBulbC,
+          stationElev: cell.elev,
           humidity: cur.relative_humidity_2m,
           windKmh: cur.wind_speed_10m ?? 12,
           windDir: cur.wind_direction_10m ?? 0,
@@ -681,7 +717,7 @@ export class WeatherManager {
       grid.push(row);
     }
 
-    return { grid, dLat, dLon, center: grid[1][1] };
+    return { grid, dLat, dLon, center: grid[1][1], anyNearbySnow };
   }
 
   /**
@@ -829,7 +865,9 @@ export class WeatherManager {
       precip: lerpField('precip'),
       rain: lerpField('rain'),
       snow: lerpField('snow'),
+      snowFrac: lerpField('snowFrac'),
       temp: lerpField('temp'),
+      wetBulb: lerpField('wetBulb'),
     };
   }
 
@@ -1047,13 +1085,22 @@ export class WeatherManager {
           ? this._sampleTileMap(radarData.satMap, radarData.zoom, lat, lon)
           : 0;
 
-        // Classify radar echoes into rain (blue) vs snow (pink) using real surface temperature + snowfall
-        const tempC = Number.isFinite(m.temp) ? m.temp : 12;
-        let snowFrac = Cesium.Math.clamp((1.5 - tempC) / 2.2, 0, 1);
-        if ((m.snow || 0) > 0.15) snowFrac = Math.max(snowFrac, 0.85);
+        // Classify radar echoes into rain (blue) vs snow (pink) using wet-bulb temp,
+        // alpine nearby snowfall context, and elevation-aware snowline!
+        const wetBulbC = Number.isFinite(m.wetBulb) ? m.wetBulb : (Number.isFinite(m.temp) ? m.temp : 12);
+        let snowFrac = Math.max(
+          m.snowFrac || 0,
+          Cesium.Math.clamp((2.4 - wetBulbC) / 2.0, 0, 1)
+        );
+        if ((m.snow || 0) > 0.12) snowFrac = Math.max(snowFrac, 0.90);
+        if (meteo?.anyNearbySnow && (m.temp ?? 12) <= 2.8) {
+          snowFrac = Math.max(snowFrac, 0.88);
+        }
 
-        const rainIntensity = Math.min(1, Math.max(m.rain || 0, radarPrecip * (1 - snowFrac)));
         const snowIntensity = Math.min(1, Math.max(m.snow || 0, radarPrecip * snowFrac));
+        const rainIntensity = snowFrac >= 0.72
+          ? 0
+          : Math.min(1, Math.max((m.rain || 0) * (1 - snowFrac), radarPrecip * (1 - snowFrac)));
         const maxPrecip = Math.max(rainIntensity, snowIntensity);
 
         const lowD = Math.min(1, Math.max(m.low, maxPrecip * 1.15, satCloud * 0.72));
@@ -1363,12 +1410,17 @@ export class WeatherManager {
 
     // Exclude all cloud layers from ground height sampling
     this._syncWorldExclusions();
+    // If the global planetary sphere is already built, refresh it so local alpine snow/rain stays in sync
+    if (this.globalMaterial && this._lastGlobalGrid) {
+      const updatedTex = this._buildGlobalEquirectTexture(this._lastGlobalGrid, this._lastGlobalRadar);
+      this.globalMaterial.uniforms.u_globalTex = updatedTex;
+    }
     this.update(0.016, this._lastSunElev, 1.0, this.world?.sunEnu, baseGroundM);
   }
 
   /**
-   * Lazily fetch live WORLDWIDE cloud cover (162-point Open-Meteo global grid +
-   * live RainViewer zoom-2 global radar composite) and build a single-draw-call
+   * Lazily fetch live WORLDWIDE cloud cover (614-point Open-Meteo global grid +
+   * live RainViewer HD global radar composite) and build a single-draw-call
    * planetary cloud sphere visible across the entire Earth at giant scale!
    */
   async _ensureGlobalWeatherSphere() {
@@ -1383,6 +1435,8 @@ export class WeatherManager {
         this._fetchGlobalRainViewerZoom2(),
       ]);
 
+      this._lastGlobalGrid = globalGrid;
+      this._lastGlobalRadar = globalRadar;
       const texCanvas = this._buildGlobalEquirectTexture(globalGrid, globalRadar);
 
       if (this.globalMaterial) {
@@ -1622,16 +1676,19 @@ export class WeatherManager {
 
       const sVal = Math.min(
         1,
-        Math.max(snowCm / 0.50, isSnowCode ? 0.65 : 0, (precipMm > 0.05 && tC <= 0.5) ? precipMm / 2.0 : 0)
+        Math.max(snowCm / 0.50, isSnowCode ? 0.65 : 0, (precipMm > 0.05 && tC <= 1.8) ? precipMm / 2.0 : 0)
       );
-      const rVal = Math.min(
-        1,
-        Math.max(
-          rainMm / 2.2,
-          (isRainCode && !isSnowCode) ? 0.55 : 0,
-          (precipMm > 0.05 && tC > 0.5 && sVal < 0.2) ? precipMm / 2.5 : 0
-        )
-      );
+      const snowDom = isSnowCode || snowCm > 0.05 || tC <= 1.5;
+      const rVal = snowDom
+        ? 0
+        : Math.min(
+            1,
+            Math.max(
+              rainMm / 2.2,
+              (isRainCode && !isSnowCode) ? 0.55 : 0,
+              (precipMm > 0.05 && tC > 1.5) ? precipMm / 2.5 : 0
+            )
+          );
       return {
         cover: Math.min(1, Math.max(0, (cur.cloud_cover ?? 0) / 100)),
         rain: rVal,
@@ -1811,6 +1868,14 @@ export class WeatherManager {
     this._blurRgbaBuffer(px, w, h, baseSphereRadius, true, 2, true);
 
     // Pass 2: Composite razor-sharp HD 2048x2048 RainViewer live Doppler radar directly on top!
+    // Also fuse the player's high-resolution local alpine/regional Open-Meteo snow/rain reading
+    // so mountain valleys like the Alps match local snow conditions instead of coarse 10° lowland temps!
+    const hasLocalCtx = Boolean(this._lastMeteo && Number.isFinite(this.deckCenterLat));
+    const localCenter = this._lastMeteo?.center || null;
+    const localSnowBias = localCenter
+      ? Math.max(localCenter.snowFrac || 0, this._lastMeteo.anyNearbySnow && (localCenter.temp ?? 12) <= 2.8 ? 0.90 : 0)
+      : 0;
+
     if (radar) {
       let rIdx = 0;
       for (let y = 0; y < h; y++) {
@@ -1820,15 +1885,35 @@ export class WeatherManager {
           const radarHit = sampleRadarMerc(latDeg, lonDeg);
           if (radarHit) {
             const cTemp = grid ? sampleGrid(grid.temp, grid.northPole.temp, grid.southPole.temp, latDeg, lonDeg) : 12;
-            let snowFrac = Cesium.Math.clamp((1.2 - cTemp) / 2.2, 0, 1);
-            if (radarHit.isDopplerSnow) snowFrac = Math.max(snowFrac, 0.90);
-            else if (px[rIdx + 2] > 40) snowFrac = Math.max(snowFrac, 0.80);
+            let snowFrac = Cesium.Math.clamp((2.2 - cTemp) / 2.4, 0, 1);
+            if (radarHit.isDopplerSnow) snowFrac = Math.max(snowFrac, 0.92);
+            else if (px[rIdx + 2] > 40) snowFrac = Math.max(snowFrac, 0.85);
 
-            const rRainByte = Math.round(Math.min(1, radarHit.intensity * (1 - snowFrac)) * 255);
+            // Blend accurate local station snow/rain classification within ~2.2° of player's region
+            if (hasLocalCtx) {
+              const dLatL = Math.abs(latDeg - this.deckCenterLat);
+              let dLonL = Math.abs(lonDeg - this.deckCenterLon);
+              if (dLonL > 180) dLonL = 360 - dLonL;
+              const dDeg = Math.hypot(dLatL, dLonL * Math.max(0.2, Math.cos((latDeg * Math.PI) / 180)));
+              if (dDeg < 2.2) {
+                const wLoc = 1 - dDeg / 2.2;
+                const sLoc = wLoc * wLoc * (3 - 2 * wLoc);
+                snowFrac = snowFrac * (1 - sLoc) + localSnowBias * sLoc;
+              }
+            }
+
+            const rRainByte = snowFrac >= 0.72
+              ? 0
+              : Math.round(Math.min(1, radarHit.intensity * (1 - snowFrac)) * 255);
             const rSnowByte = Math.round(Math.min(1, radarHit.intensity * snowFrac) * 255);
             const rCloudByte = Math.min(255, Math.round(Math.max(rRainByte, rSnowByte) * 1.15));
 
-            if (rRainByte > px[rIdx + 1]) px[rIdx + 1] = rRainByte;
+            if (snowFrac >= 0.72) {
+              // Suppress conflicting coarse lowland blue rain when local/alpine snow dominates!
+              px[rIdx + 1] = Math.round(px[rIdx + 1] * (1 - snowFrac));
+            } else if (rRainByte > px[rIdx + 1]) {
+              px[rIdx + 1] = rRainByte;
+            }
             if (rSnowByte > px[rIdx + 2]) px[rIdx + 2] = rSnowByte;
             if (rCloudByte > px[rIdx]) px[rIdx] = rCloudByte;
           }
