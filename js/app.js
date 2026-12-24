@@ -8,24 +8,24 @@ import {
   DEFAULT_CESIUM_ION_TOKEN,
   DEMO_ORIGIN,
   PRESET_LOCATIONS,
-  SIZE_LIMITS,
-  SIZE_PRESETS,
   STORAGE_KEYS,
-  formatLength,
-} from './config.js?v=19';
-import { WorldManager } from './world.js?v=19';
-import { HumanAvatar } from './avatar.js?v=19';
-import { PlayerController } from './player.js?v=19';
-import { InputController } from './controls.js?v=19';
+} from './config.js?v=20';
+import { WorldManager } from './world.js?v=20';
+import { HumanAvatar } from './avatar.js?v=20';
+import { PlayerController } from './player.js?v=20';
+import { InputController } from './controls.js?v=20';
+import { WeatherManager } from './weather.js?v=20';
 
 class WalkTheWorldApp {
   constructor() {
     this.world = new WorldManager('cesiumContainer');
     this.avatar = new HumanAvatar(this.world.viewer);
     this.player = new PlayerController(this.world, this.avatar);
+    this.weather = new WeatherManager(this.world.viewer);
     this.activeTab = 'google'; // 'google' | 'ion'
     this.hasStarted = false;
     this.userManuallyTeleported = false;
+    this.infoExpanded = false;
     this.currentPlaceName = DEMO_ORIGIN.name;
 
     this.input = new InputController(this.world.viewer.canvas, {
@@ -39,11 +39,9 @@ class WalkTheWorldApp {
     });
 
     this.player.onStatusChange = (text, showDrop) => this._setStatusToast(text, showDrop);
-    this.player.onScaleChange = (heightM, scale) => this._syncSizeUI(heightM, scale);
 
     this._bindUI();
     this._populatePresets();
-    this._populateSizePresets();
     this._hydrateSavedCredentials();
     this._startLoop();
   }
@@ -51,31 +49,20 @@ class WalkTheWorldApp {
   _bindUI() {
     // HUD elements
     this.elTopHud = document.getElementById('topHud');
+    this.elHudSubbar = document.getElementById('hudSubbar');
+    this.elFps = document.getElementById('hudFps');
+    this.btnTelemetryToggle = document.getElementById('btnTelemetryToggle');
     this.elTelemetry = document.getElementById('telemetryCard');
     this.elPlaceName = document.getElementById('hudPlaceName');
     this.elModeBadge = document.getElementById('hudModeBadge');
     this.elHeadingDir = document.getElementById('hudHeadingDir');
     this.elHeadingDeg = document.getElementById('hudHeadingDeg');
-    this.elPlayerHeight = document.getElementById('hudPlayerHeight');
-    this.elEyeHeight = document.getElementById('hudEyeHeight');
     this.elSpeed = document.getElementById('hudSpeed');
     this.elSteps = document.getElementById('hudSteps');
     this.elElevation = document.getElementById('hudElevation');
+    this.elWeather = document.getElementById('hudWeather');
     this.elViewModeLabel = document.getElementById('viewModeLabel');
     this.elFlyModeLabel = document.getElementById('flyModeLabel');
-
-    // Size control panel elements
-    this.btnSizePanel = document.getElementById('btnSizePanel');
-    this.elSizeBadge = document.getElementById('hudSizeBadge');
-    this.elSizePanel = document.getElementById('sizePanel');
-    this.elSizePanelHeight = document.getElementById('sizePanelHeight');
-    this.elSizePanelScale = document.getElementById('sizePanelScale');
-    this.btnSizeShrink = document.getElementById('btnSizeShrink');
-    this.btnSizeGrow = document.getElementById('btnSizeGrow');
-    this.btnSizeReset = document.getElementById('btnSizeReset');
-    this.rangePlayerSize = document.getElementById('rangePlayerSize');
-    this.elSizePresetsRow = document.getElementById('sizePresetsRow');
-    this.sizePresetButtons = [];
 
     this.elStatusToast = document.getElementById('statusToast');
     this.elStatusToastText = document.getElementById('statusToastText');
@@ -136,27 +123,11 @@ class WalkTheWorldApp {
 
     // Events: HUD buttons
     this.btnLocation.addEventListener('click', () => this.openTeleportModal());
-    this.btnSizePanel.addEventListener('click', () => this._toggleSizePanel());
+    this.btnTelemetryToggle.addEventListener('click', () => this._toggleInfoCard());
     this.btnViewMode.addEventListener('click', () => this._handleToggleView());
     this.btnFlyMode.addEventListener('click', () => this._handleToggleFly());
     this.btnApiSettings.addEventListener('click', () => this.openSetupModal());
     this.btnDropNow.addEventListener('click', () => this.player.snapToGround());
-
-    // Events: Player Size Controls
-    this.btnSizeShrink.addEventListener('click', () => this.player.scaleBy(0.5));
-    this.btnSizeGrow.addEventListener('click', () => this.player.scaleBy(2.0));
-    this.btnSizeReset.addEventListener('click', () => this.player.resetToHumanSize());
-    this.rangePlayerSize.addEventListener('input', () => {
-      const t = parseFloat(this.rangePlayerSize.value) / 1000;
-      const heightM = this._sliderToHeight(t);
-      this.player.setTargetHeightMeters(heightM, { landIfShrinking: false });
-    });
-    this.rangePlayerSize.addEventListener('change', () => {
-      const t = parseFloat(this.rangePlayerSize.value) / 1000;
-      if (t <= 0.01) {
-        this.player.resetToHumanSize();
-      }
-    });
 
     // Events: Settings
     this.selectSpeedMult.addEventListener('change', () => {
@@ -251,75 +222,11 @@ class WalkTheWorldApp {
     }
   }
 
-  _populateSizePresets() {
-    this.elSizePresetsRow.innerHTML = '';
-    this.sizePresetButtons = [];
-    for (const preset of SIZE_PRESETS) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'size-preset-chip';
-      btn.textContent = preset.label;
-      btn.title = `${preset.desc} (${preset.label})`;
-      btn.dataset.height = String(preset.heightM);
-      btn.addEventListener('click', () => {
-        const isHumanReset = preset.heightM <= SIZE_LIMITS.MIN_HEIGHT_M * 1.05;
-        this.player.setTargetHeightMeters(preset.heightM, { landIfShrinking: isHumanReset });
-      });
-      this.elSizePresetsRow.appendChild(btn);
-      this.sizePresetButtons.push(btn);
-    }
-    this._syncSizeUI(SIZE_LIMITS.MIN_HEIGHT_M, 1.0);
-  }
-
-  _sliderToHeight(t) {
-    const minLog = Math.log(SIZE_LIMITS.MIN_HEIGHT_M);
-    const maxLog = Math.log(SIZE_LIMITS.MAX_HEIGHT_M);
-    return Math.exp(minLog + t * (maxLog - minLog));
-  }
-
-  _heightToSlider(heightM) {
-    const minLog = Math.log(SIZE_LIMITS.MIN_HEIGHT_M);
-    const maxLog = Math.log(SIZE_LIMITS.MAX_HEIGHT_M);
-    const clamped = Math.max(SIZE_LIMITS.MIN_HEIGHT_M, Math.min(SIZE_LIMITS.MAX_HEIGHT_M, heightM));
-    return Math.round(((Math.log(clamped) - minLog) / (maxLog - minLog)) * 1000);
-  }
-
-  _toggleSizePanel() {
-    const willOpen = this.elSizePanel.classList.contains('hidden');
-    this.elSizePanel.classList.toggle('hidden', !willOpen);
-    this.btnSizePanel.classList.toggle('active', willOpen);
-  }
-
-  _syncSizeUI(heightM, scale) {
-    const formatted = formatLength(heightM);
-    this.elSizeBadge.textContent = formatted;
-    this.elSizePanelHeight.textContent = formatted;
-    this.btnSizePanel.classList.toggle('giant', scale > 1.2);
-
-    const scaleStr = scale < 10
-      ? `${scale.toFixed(1).replace(/\.0$/, '')}×`
-      : scale < 1000
-        ? `${Math.round(scale)}×`
-        : `${Math.round(scale).toLocaleString()}×`;
-    this.elSizePanelScale.textContent = `${scaleStr} human scale`;
-
-    this.rangePlayerSize.value = String(this._heightToSlider(heightM));
-
-    // Highlight nearest preset chip
-    let bestBtn = null;
-    let bestRatio = Infinity;
-    for (const btn of this.sizePresetButtons) {
-      const ph = parseFloat(btn.dataset.height);
-      const ratio = Math.abs(Math.log(heightM / ph));
-      if (ratio < bestRatio) {
-        bestRatio = ratio;
-        bestBtn = btn;
-      }
-      btn.classList.remove('active');
-    }
-    if (bestBtn && bestRatio < 0.45) {
-      bestBtn.classList.add('active');
-    }
+  _toggleInfoCard() {
+    this.infoExpanded = !this.infoExpanded;
+    this.elTelemetry.classList.toggle('hidden', !this.infoExpanded);
+    this.btnTelemetryToggle.classList.toggle('active', this.infoExpanded);
+    this.btnTelemetryToggle.setAttribute('aria-expanded', String(this.infoExpanded));
   }
 
   _showSetupError(msg) {
@@ -432,6 +339,7 @@ class WalkTheWorldApp {
         this.currentPlaceName = lateLoc.name;
         this.elPlaceName.textContent = lateLoc.name;
         this.player.teleport(lateLoc.lat, lateLoc.lon, 0, lateLoc.approxHeight);
+        this.weather.maybeUpdateForLocation(lateLoc.lat, lateLoc.lon, lateLoc.approxHeight, true);
         this._resolvePlaceLabel(lateLoc.lat, lateLoc.lon);
       }
     });
@@ -480,17 +388,17 @@ class WalkTheWorldApp {
     this.elModeBadge.textContent = badgeText;
 
     this.elTopHud.classList.remove('hidden');
-    this.elTelemetry.classList.remove('hidden');
+    this.elHudSubbar.classList.remove('hidden');
+    this.elTelemetry.classList.toggle('hidden', !this.infoExpanded);
     this.btnCloseSetup.classList.remove('hidden');
     this.elInAppSettings.classList.remove('hidden');
 
     this.closeModals();
     this.player.teleport(loc.lat, loc.lon, loc.headingDeg || 0, loc.approxHeight ?? 15);
+    this.weather.maybeUpdateForLocation(loc.lat, loc.lon, loc.approxHeight ?? 15, true);
   }
 
   openSetupModal() {
-    this.elSizePanel.classList.add('hidden');
-    this.btnSizePanel.classList.remove('active');
     this.elTeleportModal.classList.add('hidden');
     this.elSetupModal.classList.remove('hidden');
     this.input.setPaused(true);
@@ -498,8 +406,6 @@ class WalkTheWorldApp {
 
   openTeleportModal() {
     if (!this.hasStarted) return;
-    this.elSizePanel.classList.add('hidden');
-    this.btnSizePanel.classList.remove('active');
     this.elSetupModal.classList.add('hidden');
     this.elTeleportModal.classList.remove('hidden');
     this.elSearchFeedback.classList.add('hidden');
@@ -528,6 +434,7 @@ class WalkTheWorldApp {
     this.elPlaceName.textContent = loc.name;
     this.closeModals();
     this.player.teleport(loc.lat, loc.lon, loc.headingDeg || 0, loc.approxHeight ?? 20);
+    this.weather.maybeUpdateForLocation(loc.lat, loc.lon, loc.approxHeight ?? 20, true);
   }
 
   async _handleSearchPlace() {
@@ -612,6 +519,9 @@ class WalkTheWorldApp {
   _startLoop() {
     let lastTime = performance.now();
     let hudTimer = 0;
+    let fpsFrames = 0;
+    let fpsTimer = 0;
+    let weatherCheckTimer = 0;
 
     const frame = (now) => {
       requestAnimationFrame(frame);
@@ -622,6 +532,19 @@ class WalkTheWorldApp {
 
       const inputState = this.input.pollFrameInput();
       this.player.update(dt, inputState);
+      this.weather.update(dt, this.world.lastSunElev, this.player.scale);
+
+      // Rolling FPS indicator updated ~2.5x per second
+      fpsFrames++;
+      fpsTimer += dt;
+      if (fpsTimer >= 0.4) {
+        const fps = Math.round(fpsFrames / fpsTimer);
+        this.elFps.textContent = `${fps} FPS`;
+        this.elFps.classList.toggle('fps-med', fps >= 25 && fps < 45);
+        this.elFps.classList.toggle('fps-low', fps < 25);
+        fpsFrames = 0;
+        fpsTimer = 0;
+      }
 
       // Update DOM telemetry at ~12 Hz to keep frame times buttery smooth on mobile
       hudTimer += dt;
@@ -630,12 +553,19 @@ class WalkTheWorldApp {
         const t = this.player.getTelemetry();
         this.elHeadingDir.textContent = t.headingDir;
         this.elHeadingDeg.textContent = `${t.headingDeg}°`;
-        this.elPlayerHeight.textContent = t.heightText;
-        this.elEyeHeight.textContent = t.eyeHeightText;
-        this.elSpeed.textContent = t.speedText;
-        this.elSteps.textContent = t.steps.toLocaleString();
-        this.elElevation.textContent = `${t.elevationM.toLocaleString()} m`;
-        this.elSizeBadge.textContent = t.heightText;
+        if (this.infoExpanded) {
+          this.elSpeed.textContent = t.speedText;
+          this.elSteps.textContent = t.steps.toLocaleString();
+          this.elElevation.textContent = `${t.elevationM.toLocaleString()} m`;
+          this.elWeather.textContent = this.weather.getSummary();
+        }
+
+        // Re-sync real-time radar clouds if player walks > 12 km across the map
+        weatherCheckTimer += 0.08;
+        if (weatherCheckTimer >= 3.0) {
+          weatherCheckTimer = 0;
+          this.weather.maybeUpdateForLocation(t.latDeg, t.lonDeg, Math.max(0, t.elevationM));
+        }
       }
     };
 

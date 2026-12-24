@@ -4,7 +4,7 @@
  * 1:1 Metric Demo Calibration Plaza, Sun/Lighting, Quality presets, and Geocoding.
  */
 
-import { DEMO_ORIGIN } from './config.js?v=19';
+import { DEMO_ORIGIN } from './config.js?v=20';
 
 const Cesium = window.Cesium;
 
@@ -28,6 +28,7 @@ export class WorldManager {
     this.currentPlayerScale = 1.0;
     this._inSpaceStars = false;
     this._lastSolarUpdateMs = 0;
+    this.lastSunElev = 0.5;
     this._sunInertialScratch = new Cesium.Cartesian3();
     this._sunFixedScratch = new Cesium.Cartesian3();
     this._icrfScratch = new Cesium.Matrix3();
@@ -371,6 +372,7 @@ export class WorldManager {
 
     // Exact real-world sin(solar altitude) at the player's current position on Earth
     const sunElev = this._computeRealSunElevation();
+    this.lastSunElev = sunElev;
 
     // Day (1), Twilight / Golden Hour (0..1), Night (0)
     const dayFactor = Cesium.Math.clamp((sunElev + 0.08) / 0.36, 0, 1);
