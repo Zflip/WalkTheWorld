@@ -297,9 +297,9 @@ czm_material czm_getMaterial(czm_materialInput materialInput) {
   float effCover = clamp(max(cover, max(rain, snow) * 1.25), 0.0, 1.0);
   float overcast = smoothstep(0.70, 0.95, effCover);
 
-  float thresh = mix(0.66, 0.12, effCover);
+  float thresh = mix(0.66, 0.14, effCover);
   float shape = smoothstep(thresh, thresh + 0.22, detail);
-  float cloudDensity = max(shape * (0.58 + 0.42 * effCover), overcast * (0.76 + 0.24 * detail));
+  float cloudDensity = max(shape * (0.56 + 0.44 * effCover), overcast * (0.58 + 0.42 * detail));
 
   // Real astronomical planetary day / twilight terminator / night lighting in ECEF
   vec3 sunDir = normalize(vec3(u_sunX, u_sunY, u_sunZ));
@@ -308,8 +308,9 @@ czm_material czm_getMaterial(czm_materialInput materialInput) {
   float dayF = clamp((sunDot + 0.18) / 0.28, 0.0, 1.0);
   float twiF = exp(-pow((sunDot + 0.02) / 0.15, 2.0));
 
-  // Bright cotton-white albedo for dry clouds
-  vec3 cloudBase = mix(vec3(0.95, 0.97, 1.0), vec3(1.0, 1.0, 1.0), smoothstep(0.20, 0.80, detail));
+  // Bright cotton-white albedo for dry clouds with crisp swirling billow relief
+  float billowShade = mix(0.84, 1.08, smoothstep(0.16, 0.86, detail));
+  vec3 cloudBase = mix(vec3(0.94, 0.97, 1.0), vec3(1.0, 1.0, 1.0), smoothstep(0.20, 0.80, detail)) * billowShade;
 
   // Vivid BLUE for rain clouds & vivid PINK for snow clouds (pops cleanly over oceans & land!)
   float rainF = smoothstep(0.04, 0.48, rain);
@@ -318,10 +319,10 @@ czm_material czm_getMaterial(czm_materialInput materialInput) {
   float precipMax = max(rainF, snowF);
 
   if (precipSum > 0.005) {
-    vec3 rainBlue = mix(vec3(0.24, 0.68, 1.0), vec3(0.08, 0.45, 1.0), clamp(rain * 1.15, 0.0, 1.0));
-    vec3 snowPink = mix(vec3(1.0, 0.50, 0.82), vec3(1.0, 0.26, 0.68), clamp(snow * 1.15, 0.0, 1.0));
+    vec3 rainBlue = mix(vec3(0.24, 0.68, 1.0), vec3(0.08, 0.45, 1.0), clamp(rain * 1.15, 0.0, 1.0)) * billowShade;
+    vec3 snowPink = mix(vec3(1.0, 0.50, 0.82), vec3(1.0, 0.26, 0.68), clamp(snow * 1.15, 0.0, 1.0)) * billowShade;
     vec3 precipCol = (rainBlue * rainF + snowPink * snowF) / max(precipSum, 0.001);
-    cloudBase = mix(cloudBase, precipCol, clamp(precipMax * 0.92, 0.0, 0.92));
+    cloudBase = mix(cloudBase, precipCol, clamp(precipMax * 0.90, 0.0, 0.90));
   }
 
   vec3 dayLight = vec3(1.0, 1.0, 1.0);
@@ -1297,7 +1298,7 @@ export class WeatherManager {
         return;
       }
 
-      const geometry = this._createGlobalSphereGeometry(18000);
+      const geometry = this._createGlobalSphereGeometry(20000);
 
       const sunFixed = this.world?.sunFixedDir || { x: 1, y: 0, z: 0 };
       this.globalMaterial = new Cesium.Material({
@@ -1335,6 +1336,7 @@ export class WeatherManager {
               cull: { enabled: true, face: Cesium.CullFace.BACK },
             },
           }),
+          modelMatrix: Cesium.Matrix4.clone(Cesium.Matrix4.IDENTITY),
           allowPicking: false,
           asynchronous: false,
           releaseGeometryInstances: true,
@@ -1717,10 +1719,16 @@ export class WeatherManager {
 
     // Update global worldwide planetary cloud sphere (single ultra-fast draw call!)
     if (this.globalPrimitive && this.globalMaterial) {
-      const globalAlpha = Cesium.Math.clamp((camAltM - 22000) / 30000, 0, 1);
+      const globalAlpha = Cesium.Math.clamp((camAltM - 24000) / 30000, 0, 1);
       const showGlobal = globalAlpha > 0.008;
       this.globalPrimitive.show = showGlobal;
       if (showGlobal) {
+        // Dynamically lift the cloud sphere smoothly from 20 km -> 82 km at orbital altitude so
+        // coarse low-LOD Google 3D Tiles triangles NEVER poke/depth-clip through the clouds!
+        const liftT = Cesium.Math.clamp((camAltM - 80000) / 700000, 0, 1);
+        const radialScale = 1.0 + liftT * 0.0097;
+        Cesium.Matrix4.fromUniformScale(radialScale, this.globalPrimitive.modelMatrix);
+
         const gu = this.globalMaterial.uniforms;
         const sf = this.world?.sunFixedDir || { x: 1, y: 0, z: 0 };
         gu.u_time = this._timeSec;
@@ -1729,13 +1737,13 @@ export class WeatherManager {
         gu.u_sunY = sf.y;
         gu.u_sunZ = sf.z;
 
-        // Soft clearing pocket right around camera while transitioning near the 18 km global shell
+        // Soft clearing pocket right around camera while transitioning near the 20 km global shell
         if (camCarto) {
           const cLat = Math.cos(camCarto.latitude);
           gu.u_camDirX = cLat * Math.cos(camCarto.longitude);
           gu.u_camDirY = cLat * Math.sin(camCarto.longitude);
           gu.u_camDirZ = Math.sin(camCarto.latitude);
-          const nearGlobalBand = 1.0 - Cesium.Math.clamp((camAltM - 36000) / 52000, 0, 1);
+          const nearGlobalBand = 1.0 - Cesium.Math.clamp((camAltM - 38000) / 52000, 0, 1);
           gu.u_globalClearRad = nearGlobalBand * 0.0085;
         }
       }
