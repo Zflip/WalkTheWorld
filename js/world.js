@@ -4,8 +4,9 @@
  * 1:1 Metric Demo Calibration Plaza, Sun/Lighting, Quality presets, and Geocoding.
  */
 
-import { DEMO_ORIGIN } from './config.js?v=27';
-import { CelestialBodies } from './celestial.js?v=27';
+import { DEMO_ORIGIN } from './config.js?v=28';
+import { CelestialBodies } from './celestial.js?v=28';
+import { createRealStarfieldSkyBox } from './starfield.js?v=28';
 
 const Cesium = window.Cesium;
 
@@ -99,8 +100,8 @@ export class WorldManager {
     camera.constrainedAxis = undefined;
     this.updateFov();
 
-    // Starfield SkyBox & Dynamic Atmosphere (custom CelestialBodies renders exact real-time Sun & Phased Moon)
-    scene.skyBox = this._createStarfieldSkyBox();
+    // Real J2000 Starfield SkyBox & Dynamic Atmosphere (CelestialBodies renders live Sun & Phased Moon)
+    scene.skyBox = createRealStarfieldSkyBox(this.isMobile);
     scene.skyBox.show = true;
     scene.skyAtmosphere.show = true;
     scene.skyAtmosphere.atmosphereLightIntensity = 18.0;
@@ -172,99 +173,9 @@ export class WorldManager {
   }
 
   /**
-   * Generate a crisp, high-contrast 6-face procedural Starfield SkyBox
-   * (thousands of pinpoint multi-color stars + subtle Milky Way band)
-   * so stars are clearly visible at night, dusk, space, or when Stars Mode is on.
+   * Real-world J2000 Starfield SkyBox is now created by js/starfield.js
+   * using all 4,086 real Hipparcos naked-eye stars + Milky Way galactic plane.
    */
-  _createStarfieldSkyBox() {
-    // Power-of-two cube map dimensions for crisp mipmaps & seamless edges on all GPUs
-    const faceSize = this.isMobile ? 512 : 1024;
-    const faceKeys = ['positiveX', 'negativeX', 'positiveY', 'negativeY', 'positiveZ', 'negativeZ'];
-    const sources = {};
-
-    // Deterministic seeded PRNG (Mulberry32)
-    let seed = 1802026;
-    const rand = () => {
-      seed |= 0;
-      seed = (seed + 0x6d2b79f5) | 0;
-      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
-      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-    };
-
-    const starPalette = [
-      [255, 255, 255], // Pure white
-      [205, 228, 255], // Blue-white (Rigel / Sirius)
-      [175, 210, 255], // Hot blue
-      [255, 244, 214], // Warm white-gold
-      [255, 215, 165], // Warm amber (Betelgeuse / Arcturus)
-    ];
-
-    for (let f = 0; f < faceKeys.length; f++) {
-      const canvas = document.createElement('canvas');
-      canvas.width = faceSize;
-      canvas.height = faceSize;
-      const ctx = canvas.getContext('2d');
-
-      // Deep night space base
-      ctx.fillStyle = '#030714';
-      ctx.fillRect(0, 0, faceSize, faceSize);
-
-      // Visible Milky Way galactic dust ribbon on 4 faces
-      if (f < 4) {
-        for (let k = 0; k < 6; k++) {
-          const cx = rand() * faceSize;
-          const cy = faceSize * (0.22 + rand() * 0.56);
-          const r = faceSize * (0.24 + rand() * 0.26);
-          const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
-          grad.addColorStop(0, 'rgba(65, 108, 195, 0.22)');
-          grad.addColorStop(0.5, 'rgba(38, 66, 138, 0.10)');
-          grad.addColorStop(1, 'rgba(3, 7, 20, 0)');
-          ctx.fillStyle = grad;
-          ctx.fillRect(0, 0, faceSize, faceSize);
-        }
-      }
-
-      // Crisp visible background stars
-      const starCount = this.isMobile ? 950 : 1600;
-      for (let i = 0; i < starCount; i++) {
-        const x = rand() * faceSize;
-        const y = rand() * faceSize;
-        const mag = rand();
-        const radius = mag > 0.94 ? 2.1 : mag > 0.72 ? 1.45 : 0.95;
-        const alpha = 0.55 + Math.pow(mag, 1.2) * 0.45;
-        const col = starPalette[Math.floor(rand() * starPalette.length)];
-        ctx.fillStyle = `rgba(${col[0]}, ${col[1]}, ${col[2]}, ${alpha.toFixed(2)})`;
-        ctx.beginPath();
-        ctx.arc(x, y, radius, 0, Math.PI * 2);
-        ctx.fill();
-      }
-
-      // Bright 1st/2nd magnitude hero stars with luminous glow halo
-      const heroCount = this.isMobile ? 42 : 70;
-      for (let i = 0; i < heroCount; i++) {
-        const x = rand() * faceSize;
-        const y = rand() * faceSize;
-        const col = starPalette[Math.floor(rand() * starPalette.length)];
-        const haloR = 4.5 + rand() * 6.0;
-
-        const grad = ctx.createRadialGradient(x, y, 0, x, y, haloR);
-        grad.addColorStop(0, '#ffffff');
-        grad.addColorStop(0.28, `rgba(${col[0]}, ${col[1]}, ${col[2]}, 0.9)`);
-        grad.addColorStop(0.6, `rgba(${col[0]}, ${col[1]}, ${col[2]}, 0.35)`);
-        grad.addColorStop(1, `rgba(${col[0]}, ${col[1]}, ${col[2]}, 0)`);
-        ctx.fillStyle = grad;
-        ctx.beginPath();
-        ctx.arc(x, y, haloR, 0, Math.PI * 2);
-        ctx.fill();
-      }
-
-      sources[faceKeys[f]] = canvas.toDataURL('image/png');
-    }
-
-    return new Cesium.SkyBox({ sources });
-  }
-
   _createTilesetLightingShader() {
     return new Cesium.CustomShader({
       // Google Photorealistic 3D Tiles use KHR_materials_unlit (no vertex normals),
