@@ -410,8 +410,8 @@ export class WeatherManager {
     // User-configurable cloud transparency (0% = opaque, 60% = default, 100% = invisible)
     this.cloudTransparencyPct = 60;
     this.cloudMaxOpacity = 0.40;
-    // User-configurable rain/snow coloring (true = white/blue/pink, false = normal white clouds)
-    this.showPrecipColors = true;
+    // User-configurable rain/snow coloring (false = default normal white clouds, true = white/blue/pink)
+    this.showPrecipColors = false;
   }
 
   getSummary() {

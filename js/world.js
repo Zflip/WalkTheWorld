@@ -4,9 +4,9 @@
  * 1:1 Metric Demo Calibration Plaza, Sun/Lighting, Quality presets, and Geocoding.
  */
 
-import { DEMO_ORIGIN, HUMAN } from './config.js?v=43';
-import { CelestialBodies } from './celestial.js?v=43';
-import { createRealStarfieldSkyBox } from './starfield.js?v=43';
+import { DEMO_ORIGIN, HUMAN } from './config.js?v=44';
+import { CelestialBodies } from './celestial.js?v=44';
+import { createRealStarfieldSkyBox } from './starfield.js?v=44';
 
 const Cesium = window.Cesium;
 
@@ -145,7 +145,7 @@ export class WorldManager {
   }
 
   getDefaultFovDeg() {
-    return window.innerHeight > window.innerWidth ? 76 : 68;
+    return 90;
   }
 
   getFovDeg() {

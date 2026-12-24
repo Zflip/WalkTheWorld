@@ -9,15 +9,15 @@ import {
   DEMO_ORIGIN,
   PRESET_LOCATIONS,
   STORAGE_KEYS,
-} from './config.js?v=43';
-import { WorldManager } from './world.js?v=43';
-import { HumanAvatar } from './avatar.js?v=43';
-import { PlayerController } from './player.js?v=43';
-import { InputController } from './controls.js?v=43';
-import { WeatherManager } from './weather.js?v=43';
-import { MultiplayerManager, PLAYER_COLORS } from './multiplayer.js?v=43';
-import { CountryBordersManager } from './borders.js?v=43';
-import { VehicleManager } from './vehicles.js?v=43';
+} from './config.js?v=44';
+import { WorldManager } from './world.js?v=44';
+import { HumanAvatar } from './avatar.js?v=44';
+import { PlayerController } from './player.js?v=44';
+import { InputController } from './controls.js?v=44';
+import { WeatherManager } from './weather.js?v=44';
+import { MultiplayerManager, PLAYER_COLORS } from './multiplayer.js?v=44';
+import { CountryBordersManager } from './borders.js?v=44';
+import { VehicleManager } from './vehicles.js?v=44';
 
 class WalkTheWorldApp {
   constructor() {
@@ -177,7 +177,7 @@ class WalkTheWorldApp {
       this.world.setQuality(this.selectQuality.value);
     });
     this.sliderFov.addEventListener('input', () => {
-      const deg = parseInt(this.sliderFov.value, 10) || 68;
+      const deg = parseInt(this.sliderFov.value, 10) || 90;
       this.elFovValue.textContent = `${deg}°`;
       this.world.setFov(deg);
       try { localStorage.setItem(STORAGE_KEYS.FOV, String(deg)); } catch {}
@@ -221,7 +221,7 @@ class WalkTheWorldApp {
       this.weather.setCloudTransparency(initTrans);
 
       const savedPrecipRaw = localStorage.getItem(STORAGE_KEYS.CLOUD_PRECIP_COLORS);
-      const initPrecip = savedPrecipRaw === null ? true : savedPrecipRaw === '1';
+      const initPrecip = savedPrecipRaw === '1';
       this.checkCloudPrecipColors.checked = initPrecip;
       this.weather.setShowPrecipColors(initPrecip);
 
