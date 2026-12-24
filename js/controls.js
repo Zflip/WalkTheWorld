@@ -254,10 +254,11 @@ export class InputController {
   }
 
   _bindMobileEvents() {
-    // --- Left Virtual Joystick ---
+    // --- Left Virtual Joystick (compact circular hit area only) ---
     this.elJoystickZone.addEventListener('pointerdown', (e) => {
       if (this.paused || this.joyPointerId !== null) return;
       e.preventDefault();
+      e.stopPropagation();
       this.joyPointerId = e.pointerId;
       this.elJoystickZone.setPointerCapture?.(e.pointerId);
 
@@ -274,11 +275,13 @@ export class InputController {
     this.elJoystickZone.addEventListener('pointermove', (e) => {
       if (e.pointerId !== this.joyPointerId) return;
       e.preventDefault();
+      e.stopPropagation();
       this._updateJoystickFromPoint(e.clientX, e.clientY);
     });
 
     const endJoystick = (e) => {
       if (e.pointerId !== this.joyPointerId) return;
+      e.stopPropagation();
       this.joyPointerId = null;
       this.joyX = 0;
       this.joyY = 0;
@@ -288,9 +291,9 @@ export class InputController {
     this.elJoystickZone.addEventListener('pointerup', endJoystick);
     this.elJoystickZone.addEventListener('pointercancel', endJoystick);
 
-    // --- Right Touch-Drag Look Zone ---
+    // --- Full-Screen Touch-Drag Look Zone (left & right sides outside joystick/buttons/HUD) ---
     this.elLookZone.addEventListener('pointerdown', (e) => {
-      if (this.paused || this.lookPointerId !== null) return;
+      if (this.paused || this.lookPointerId !== null || e.pointerId === this.joyPointerId) return;
       e.preventDefault();
       this.lookPointerId = e.pointerId;
       this.lastLookX = e.clientX;

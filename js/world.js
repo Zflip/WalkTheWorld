@@ -4,7 +4,7 @@
  * 1:1 Metric Demo Calibration Plaza, Sun/Lighting, Quality presets, and Geocoding.
  */
 
-import { DEMO_ORIGIN } from './config.js?v=20';
+import { DEMO_ORIGIN } from './config.js?v=21';
 
 const Cesium = window.Cesium;
 
@@ -29,6 +29,8 @@ export class WorldManager {
     this._inSpaceStars = false;
     this._lastSolarUpdateMs = 0;
     this.lastSunElev = 0.5;
+    this.sunEnu = { east: 0.5, north: -0.5, up: 0.7 };
+    this.overcastUnderDeck = 0.0;
     this._sunInertialScratch = new Cesium.Cartesian3();
     this._sunFixedScratch = new Cesium.Cartesian3();
     this._icrfScratch = new Cesium.Matrix3();
@@ -318,7 +320,9 @@ export class WorldManager {
       }
     }
 
-    const shouldForceSpaceStars = playerScale > 500;
+    // Space starfield only activates at real stratospheric/space altitudes (> ~32 km),
+    // so rising above a 1-3 km cloud deck stays in radiant blue sunlit sky!
+    const shouldForceSpaceStars = playerScale > 18000;
     const spaceChanged = shouldForceSpaceStars !== this._inSpaceStars;
     this._inSpaceStars = shouldForceSpaceStars;
 
@@ -330,8 +334,21 @@ export class WorldManager {
   }
 
   /**
-   * Compute exact real-world solar elevation sin(altitude) at (currentLatRad, currentLonRad)
-   * using Cesium's astronomical ephemeris for the live UTC clock.
+   * Called by WeatherManager so standing below a heavy overcast cloud deck
+   * naturally softens sky saturation & direct sun contrast, while rising
+   * above the cloud tops immediately restores crisp blue sky and sunlight.
+   */
+  setWeatherAtmosphere(overcastUnderDeck) {
+    const clamped = Cesium.Math.clamp(overcastUnderDeck || 0, 0, 1);
+    if (Math.abs(clamped - this.overcastUnderDeck) > 0.015) {
+      this.overcastUnderDeck = clamped;
+      this._updateAtmosphereAndLighting();
+    }
+  }
+
+  /**
+   * Compute exact real-world solar elevation sin(altitude) and local ENU sun vector
+   * at (currentLatRad, currentLonRad) using Cesium's astronomical ephemeris.
    */
   _computeRealSunElevation() {
     const now = this.viewer.clock.currentTime || Cesium.JulianDate.now();
@@ -353,12 +370,32 @@ export class WorldManager {
     );
     Cesium.Cartesian3.normalize(sunFixed, sunFixed);
 
+    const sinLat = Math.sin(this.currentLatRad);
     const cosLat = Math.cos(this.currentLatRad);
-    const upX = cosLat * Math.cos(this.currentLonRad);
-    const upY = cosLat * Math.sin(this.currentLonRad);
-    const upZ = Math.sin(this.currentLatRad);
+    const sinLon = Math.sin(this.currentLonRad);
+    const cosLon = Math.cos(this.currentLonRad);
 
-    return upX * sunFixed.x + upY * sunFixed.y + upZ * sunFixed.z;
+    const upX = cosLat * cosLon;
+    const upY = cosLat * sinLon;
+    const upZ = sinLat;
+
+    const eastX = -sinLon;
+    const eastY = cosLon;
+    const eastZ = 0;
+
+    const northX = -sinLat * cosLon;
+    const northY = -sinLat * sinLon;
+    const northZ = cosLat;
+
+    const upDot = upX * sunFixed.x + upY * sunFixed.y + upZ * sunFixed.z;
+    const eastDot = eastX * sunFixed.x + eastY * sunFixed.y + eastZ * sunFixed.z;
+    const northDot = northX * sunFixed.x + northY * sunFixed.y + northZ * sunFixed.z;
+
+    this.sunEnu.east = eastDot;
+    this.sunEnu.north = northDot;
+    this.sunEnu.up = upDot;
+
+    return upDot;
   }
 
   _updateAtmosphereAndLighting() {
@@ -377,24 +414,31 @@ export class WorldManager {
     // Day (1), Twilight / Golden Hour (0..1), Night (0)
     const dayFactor = Cesium.Math.clamp((sunElev + 0.08) / 0.36, 0, 1);
     const twilightFactor = Math.exp(-Math.pow((sunElev - 0.03) / 0.16, 2));
+    const overcast = this._inSpaceStars ? 0 : this.overcastUnderDeck;
 
     // Show vivid Starfield SkyBox during real Night, Twilight, or Space altitude
-    const showStars = this._inSpaceStars || sunElev < 0.06;
+    // (suppressed under heavy overcast cloud cover until you rise above the clouds!)
+    const showStars = this._inSpaceStars || (sunElev < 0.06 && overcast < 0.7);
     if (scene.skyBox) {
       scene.skyBox.show = showStars;
     }
 
-    // Dynamic sky background color (deep cosmos whenever stars are shown so no blue patches bleed through)
+    // Dynamic sky background color (blends toward realistic overcast silver-grey below solid clouds)
     if (showStars) {
       scene.backgroundColor = Cesium.Color.fromCssColorString('#030714');
     } else {
-      const bgR = 0.02 + 0.27 * dayFactor + 0.18 * twilightFactor;
-      const bgG = 0.04 + 0.50 * dayFactor + 0.06 * twilightFactor;
-      const bgB = 0.10 + 0.76 * dayFactor - 0.06 * twilightFactor;
+      const clearR = Math.min(1, 0.02 + 0.27 * dayFactor + 0.18 * twilightFactor);
+      const clearG = Math.min(1, 0.04 + 0.50 * dayFactor + 0.06 * twilightFactor);
+      const clearB = Math.min(1, 0.10 + 0.76 * dayFactor - 0.06 * twilightFactor);
+
+      const ovR = 0.11 + 0.45 * dayFactor + 0.08 * twilightFactor;
+      const ovG = 0.13 + 0.47 * dayFactor + 0.04 * twilightFactor;
+      const ovB = 0.18 + 0.48 * dayFactor;
+
       scene.backgroundColor = new Cesium.Color(
-        Math.min(1, bgR),
-        Math.min(1, bgG),
-        Math.min(1, bgB),
+        Cesium.Math.lerp(clearR, ovR, overcast),
+        Cesium.Math.lerp(clearG, ovG, overcast),
+        Cesium.Math.lerp(clearB, ovB, overcast),
         1.0
       );
     }
@@ -404,34 +448,37 @@ export class WorldManager {
       const showAtmo = !showStars && sunElev > 0.04;
       scene.skyAtmosphere.show = showAtmo;
       if (showAtmo) {
-        scene.skyAtmosphere.hueShift = -0.06 * twilightFactor;
-        scene.skyAtmosphere.saturationShift = 0.10 + 0.25 * twilightFactor;
-        scene.skyAtmosphere.brightnessShift = -0.55 * (1 - dayFactor);
+        scene.skyAtmosphere.hueShift = -0.06 * twilightFactor * (1 - overcast * 0.6);
+        scene.skyAtmosphere.saturationShift =
+          (0.10 + 0.25 * twilightFactor) * (1 - overcast) - 0.78 * overcast;
+        scene.skyAtmosphere.brightnessShift = -0.55 * (1 - dayFactor) - 0.08 * overcast;
       }
     }
 
     // Keep fog subtle during day and off at night so stars shine cleanly
     if (scene.fog) {
-      scene.fog.enabled = !showStars && dayFactor > 0.3;
+      scene.fog.enabled = !showStars && (dayFactor > 0.3 || overcast > 0.5);
     }
 
-    // Update Google 3D Tiles directional sun & ambient tints for soft natural Day / Golden Hour / Moonlit Night
+    // Update Google 3D Tiles directional sun & ambient tints for soft natural Day / Overcast / Golden Hour / Night
     if (this.tilesetShader) {
-      const sunR = 0.05 + 0.56 * dayFactor + 0.28 * twilightFactor;
-      const sunG = 0.07 + 0.53 * dayFactor + 0.10 * twilightFactor;
-      const sunB = 0.12 + 0.45 * dayFactor - 0.10 * twilightFactor;
+      const directScale = 1 - 0.58 * overcast;
+      const sunR = (0.05 + 0.56 * dayFactor + 0.28 * twilightFactor) * directScale;
+      const sunG = (0.07 + 0.53 * dayFactor + 0.10 * twilightFactor) * directScale;
+      const sunB = (0.12 + 0.45 * dayFactor - 0.10 * twilightFactor) * directScale;
 
-      const ambR = 0.28 + 0.28 * dayFactor + 0.06 * twilightFactor;
-      const ambG = 0.34 + 0.25 * dayFactor + 0.02 * twilightFactor;
-      const ambB = 0.46 + 0.17 * dayFactor - 0.04 * twilightFactor;
+      const ambLift = 0.22 * overcast * dayFactor;
+      const ambR = 0.28 + 0.28 * dayFactor + 0.06 * twilightFactor + ambLift;
+      const ambG = 0.34 + 0.25 * dayFactor + 0.02 * twilightFactor + ambLift;
+      const ambB = 0.46 + 0.17 * dayFactor - 0.04 * twilightFactor + ambLift * 1.05;
 
       this.tilesetShader.setUniform('u_sunTint', new Cesium.Cartesian3(sunR, sunG, sunB));
       this.tilesetShader.setUniform('u_ambientFloor', new Cesium.Cartesian3(ambR, ambG, ambB));
     }
 
-    // Very soft, diffused sun shadows during day/golden hour; gentle at night
+    // Very soft, diffused sun shadows during day/golden hour; softer still under overcast
     if (this.viewer.shadowMap) {
-      this.viewer.shadowMap.darkness = 0.76 + 0.16 * (1 - dayFactor);
+      this.viewer.shadowMap.darkness = Math.min(0.94, 0.76 + 0.16 * (1 - dayFactor) + 0.14 * overcast);
     }
   }
 

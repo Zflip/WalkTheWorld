@@ -9,19 +9,19 @@ import {
   DEMO_ORIGIN,
   PRESET_LOCATIONS,
   STORAGE_KEYS,
-} from './config.js?v=20';
-import { WorldManager } from './world.js?v=20';
-import { HumanAvatar } from './avatar.js?v=20';
-import { PlayerController } from './player.js?v=20';
-import { InputController } from './controls.js?v=20';
-import { WeatherManager } from './weather.js?v=20';
+} from './config.js?v=21';
+import { WorldManager } from './world.js?v=21';
+import { HumanAvatar } from './avatar.js?v=21';
+import { PlayerController } from './player.js?v=21';
+import { InputController } from './controls.js?v=21';
+import { WeatherManager } from './weather.js?v=21';
 
 class WalkTheWorldApp {
   constructor() {
     this.world = new WorldManager('cesiumContainer');
     this.avatar = new HumanAvatar(this.world.viewer);
     this.player = new PlayerController(this.world, this.avatar);
-    this.weather = new WeatherManager(this.world.viewer);
+    this.weather = new WeatherManager(this.world.viewer, this.world);
     this.activeTab = 'google'; // 'google' | 'ion'
     this.hasStarted = false;
     this.userManuallyTeleported = false;
@@ -532,7 +532,7 @@ class WalkTheWorldApp {
 
       const inputState = this.input.pollFrameInput();
       this.player.update(dt, inputState);
-      this.weather.update(dt, this.world.lastSunElev, this.player.scale);
+      this.weather.update(dt, this.world.lastSunElev, this.player.scale, this.world.sunEnu);
 
       // Rolling FPS indicator updated ~2.5x per second
       fpsFrames++;
