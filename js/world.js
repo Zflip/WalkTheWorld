@@ -4,7 +4,7 @@
  * 1:1 Metric Demo Calibration Plaza, Sun/Lighting, Quality presets, and Geocoding.
  */
 
-import { DEMO_ORIGIN } from './config.js?v=14';
+import { DEMO_ORIGIN } from './config.js?v=15';
 
 const Cesium = window.Cesium;
 
@@ -98,13 +98,16 @@ export class WorldManager {
     scene.globe.baseColor = Cesium.Color.fromCssColorString('#1e293b');
     scene.backgroundColor = Cesium.Color.fromCssColorString('#02050d');
 
-    // Configure soft dynamic Sun ShadowMap
+    // Configure very soft, diffused Sun ShadowMap
+    // Lower shadowMap size (512) widens Cesium's 3x3 PCF blur kernel into a soft,
+    // feathery penumbra instead of razor-sharp shadow edges!
     const sm = this.viewer.shadowMap;
     sm.enabled = true;
     sm.softShadows = true;
-    sm.size = this.isMobile ? 1024 : 2048;
-    sm.maximumDistance = 2200.0;
-    sm.darkness = 0.64;
+    sm.size = 512;
+    sm.maximumDistance = 1600.0;
+    sm.darkness = 0.72;
+    sm.fadingEnabled = true;
     sm.normalOffset = true;
 
     // Performance scaling for phones
@@ -273,8 +276,11 @@ export class WorldManager {
           float nLen = length(n);
           vec3 normalEC = (nLen > 1e-6) ? (n / nLen) : vec3(0.0, 0.0, 1.0);
 
-          float sunDot = max(dot(normalEC, normalize(czm_sunDirectionEC)), 0.0);
-          vec3 lighting = u_ambientFloor + u_sunTint * (0.45 + 0.55 * sunDot);
+          // Smooth half-Lambert wrap lighting prevents harsh flat-triangle shadow creases
+          // on photogrammetry meshes while preserving gentle sun directionality.
+          float rawDot = dot(normalEC, normalize(czm_sunDirectionEC));
+          float softWrap = smoothstep(-0.6, 1.0, rawDot);
+          vec3 lighting = u_ambientFloor + u_sunTint * (0.68 + 0.32 * softWrap);
           material.diffuse *= lighting;
         }
       `,
@@ -309,7 +315,7 @@ export class WorldManager {
         this.viewer.shadows = allowShadows;
       }
       if (allowShadows) {
-        sm.maximumDistance = Math.min(25000, Math.max(2200, playerScale * 2200));
+        sm.maximumDistance = Math.min(20000, Math.max(1600, playerScale * 1600));
       }
     }
 
@@ -423,9 +429,9 @@ export class WorldManager {
       this.tilesetShader.setUniform('u_ambientFloor', new Cesium.Cartesian3(ambR, ambG, ambB));
     }
 
-    // Soft diffused sun shadows during day/golden hour; very gentle at night when sun is below horizon
+    // Very soft, diffused sun shadows during day/golden hour; gentle at night
     if (this.viewer.shadowMap) {
-      this.viewer.shadowMap.darkness = 0.64 + 0.24 * (1 - dayFactor);
+      this.viewer.shadowMap.darkness = 0.72 + 0.18 * (1 - dayFactor);
     }
   }
 
