@@ -12,7 +12,7 @@
 
   <!-- CesiumJS 1.128.0 CDN (Official Google Photorealistic 3D Tiles support) -->
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/cesium@1.128.0/Build/Cesium/Widgets/widgets.css" />
-  <link rel="stylesheet" href="./styles.css?v=40" />
+  <link rel="stylesheet" href="./styles.css?v=41" />
 </head>
 <body>
   <!-- 3D Viewport -->
@@ -63,7 +63,7 @@
       <button id="btnFlyMode" class="hud-icon-btn" type="button" title="Toggle Walk / Fly Mode (F)">
         <span id="flyModeLabel">🚶</span>
       </button>
-      <button id="btnApiSettings" class="hud-icon-btn" type="button" title="Google 3D Maps Key & Settings">
+      <button id="btnApiSettings" class="hud-icon-btn" type="button" title="Settings">
         <span>⚙️</span>
       </button>
     </div>
@@ -204,73 +204,20 @@
     </div>
   </div>
 
-  <!-- Setup / Settings Modal (hidden on boot when default token is configured) -->
+  <!-- Settings Modal -->
   <div id="setupModal" class="modal-backdrop hidden">
     <div class="modal-card setup-card" role="dialog" aria-modal="true" aria-labelledby="setupTitle">
       <div class="modal-header">
         <div>
           <span class="brand-badge">1:1 HUMAN SCALE • 180 CM</span>
-          <h1 id="setupTitle">WalkTheWorld</h1>
-          <p class="modal-subtitle">Walk anywhere on Earth in Google Photorealistic 3D Maps — from desktop or phone.</p>
+          <h1 id="setupTitle">WalkTheWorld Settings</h1>
         </div>
-        <button id="btnCloseSetup" class="modal-close hidden" type="button" aria-label="Close">✕</button>
-      </div>
-
-      <div class="setup-tabs" role="tablist">
-        <button id="tabGoogle" class="setup-tab active" type="button" role="tab" aria-selected="true">Google Maps API Key</button>
-        <button id="tabIon" class="setup-tab" type="button" role="tab" aria-selected="false">Cesium Ion Token</button>
-      </div>
-
-      <!-- Google Maps Key Form -->
-      <div id="panelGoogle" class="setup-panel">
-        <label class="field-label" for="inputGoogleKey">Google Maps Platform API Key (Map Tiles API enabled)</label>
-        <div class="input-row">
-          <input id="inputGoogleKey" class="text-input" type="password" placeholder="AIzaSy..." autocomplete="off" spellcheck="false" />
-          <button id="btnToggleGoogleKey" class="btn-ghost-sm" type="button" title="Show/hide key">👁️</button>
-        </div>
-        <details class="help-accordion">
-          <summary>How to get a free Google Map Tiles API key (2 min)</summary>
-          <ol>
-            <li>Open <a href="https://console.cloud.google.com/google/maps-apis/overview" target="_blank" rel="noopener">Google Cloud Console → Maps Platform</a>.</li>
-            <li>Create or select a project and enable <strong>Map Tiles API</strong> (and optionally <strong>Geocoding API</strong> for address search).</li>
-            <li>Go to <strong>Credentials → Create Credentials → API Key</strong>.</li>
-            <li>Paste the key above. It is stored only in your browser's <code>localStorage</code>.</li>
-          </ol>
-        </details>
-      </div>
-
-      <!-- Cesium Ion Token Form -->
-      <div id="panelIon" class="setup-panel hidden">
-        <label class="field-label" for="inputIonToken">Cesium Ion Access Token (streams Google 3D Tiles via Ion)</label>
-        <div class="input-row">
-          <input id="inputIonToken" class="text-input" type="password" placeholder="eyJhbGciOi..." autocomplete="off" spellcheck="false" />
-          <button id="btnToggleIonToken" class="btn-ghost-sm" type="button" title="Show/hide token">👁️</button>
-        </div>
-        <details class="help-accordion">
-          <summary>How to use Cesium Ion for Google 3D Tiles</summary>
-          <ol>
-            <li>Sign up for a free account at <a href="https://ion.cesium.com/" target="_blank" rel="noopener">ion.cesium.com</a>.</li>
-            <li>Copy your default Access Token from <strong>Access Tokens</strong>.</li>
-            <li>Paste it above to stream Google Photorealistic 3D Tiles (Asset <code>2275207</code>).</li>
-          </ol>
-        </details>
+        <button id="btnCloseSetup" class="modal-close" type="button" aria-label="Close">✕</button>
       </div>
 
       <div id="setupError" class="error-banner hidden" role="alert"></div>
 
-      <div class="setup-actions">
-        <button id="btnLaunchGoogle" class="btn-primary" type="button">
-          🌍 Launch Google 3D Maps
-        </button>
-        <button id="btnLaunchDemo" class="btn-secondary" type="button">
-          🏙️ Try 180 cm Demo Plaza (No Key Needed)
-        </button>
-      </div>
-
-      <!-- Settings inside modal when already running -->
-      <div id="inAppSettings" class="settings-section hidden">
-        <hr class="divider" />
-        <h2 class="section-title">Experience Settings</h2>
+      <div id="inAppSettings" class="settings-section">
         <div class="settings-grid">
           <label class="setting-item">
             <span>Walking Speed Multiplier</span>
@@ -298,6 +245,14 @@
               <strong id="fovValueLabel">68°</strong>
             </span>
             <input id="sliderFov" class="range-input" type="range" min="45" max="115" step="1" value="68" />
+          </label>
+
+          <label class="setting-item">
+            <span class="setting-slider-label">
+              <span>Cloud Transparency</span>
+              <strong id="cloudTransparencyValueLabel">60%</strong>
+            </span>
+            <input id="sliderCloudTransparency" class="range-input" type="range" min="0" max="100" step="1" value="60" />
           </label>
 
           <label class="setting-item setting-toggle">
@@ -398,6 +353,6 @@
   <!-- CesiumJS Global Script -->
   <script src="https://cdn.jsdelivr.net/npm/cesium@1.128.0/Build/Cesium/Cesium.js"></script>
   <!-- App Entry Module -->
-  <script type="module" src="./js/app.js?v=40"></script>
+  <script type="module" src="./js/app.js?v=41"></script>
 </body>
 </html>
