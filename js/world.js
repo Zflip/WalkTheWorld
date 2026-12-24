@@ -4,9 +4,9 @@
  * 1:1 Metric Demo Calibration Plaza, Sun/Lighting, Quality presets, and Geocoding.
  */
 
-import { DEMO_ORIGIN, HUMAN } from './config.js?v=41';
-import { CelestialBodies } from './celestial.js?v=41';
-import { createRealStarfieldSkyBox } from './starfield.js?v=41';
+import { DEMO_ORIGIN, HUMAN } from './config.js?v=42';
+import { CelestialBodies } from './celestial.js?v=42';
+import { createRealStarfieldSkyBox } from './starfield.js?v=42';
 
 const Cesium = window.Cesium;
 
@@ -877,6 +877,75 @@ export class WorldManager {
       for (const obj of hidden) {
         obj.show = true;
       }
+    }
+    return undefined;
+  }
+
+  /**
+   * 3D Raycast against loaded 3D Tiles (horizontal bumper check OR under-canopy road check).
+   * Temporarily hides excluded objects (cars, avatar, weather clouds, borders) so rays only
+   * intersect real world geometry.
+   */
+  pickFromRay3D(originCartesian, dirUnitCartesian, excludeObjects = []) {
+    if (this.mode === 'demo') return null;
+    const { scene } = this.viewer;
+    if (!scene || typeof scene.pickFromRay !== 'function') return null;
+
+    const allExcluded = this._excludedScratch;
+    allExcluded.length = 0;
+    for (let i = 0; i < excludeObjects.length; i++) allExcluded.push(excludeObjects[i]);
+    for (let i = 0; i < this.weatherHeightExclusions.length; i++) {
+      allExcluded.push(this.weatherHeightExclusions[i]);
+    }
+
+    const hidden = [];
+    for (const obj of allExcluded) {
+      if (obj && obj.show) {
+        obj.show = false;
+        hidden.push(obj);
+      }
+    }
+
+    try {
+      const ray = new Cesium.Ray(originCartesian, dirUnitCartesian);
+      const hit = scene.pickFromRay(ray, allExcluded);
+      if (hit && hit.position) {
+        const distance = Cesium.Cartesian3.distance(originCartesian, hit.position);
+        if (Number.isFinite(distance)) {
+          return { position: hit.position, distance };
+        }
+      }
+    } catch {
+      // Ignore transient raycast errors while tiles stream
+    } finally {
+      for (const obj of hidden) {
+        obj.show = true;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Sample the actual road/ground height BELOW an overhead obstruction (tree canopy,
+   * bridge, overpass, or awning) by casting a downward 3D ray starting from maxCeilingHeight.
+   */
+  sampleGroundBelow(cartographic, maxCeilingHeight, excludeObjects = []) {
+    if (this.mode === 'demo') {
+      return this.sampleGroundHeight(cartographic, excludeObjects, maxCeilingHeight - 1.5);
+    }
+    const origin = Cesium.Cartesian3.fromRadians(
+      cartographic.longitude,
+      cartographic.latitude,
+      maxCeilingHeight
+    );
+    const up = Cesium.Ellipsoid.WGS84.geodeticSurfaceNormal(origin, new Cesium.Cartesian3());
+    const down = Cesium.Cartesian3.negate(up, new Cesium.Cartesian3());
+    const hit = this.pickFromRay3D(origin, down, excludeObjects);
+    if (!hit) return undefined;
+    const hitCarto = Cesium.Cartographic.fromCartesian(hit.position);
+    if (!hitCarto || !Number.isFinite(hitCarto.height)) return undefined;
+    if (hitCarto.height > -450 && hitCarto.height <= maxCeilingHeight + 0.08) {
+      return hitCarto.height;
     }
     return undefined;
   }

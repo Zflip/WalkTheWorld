@@ -9,15 +9,15 @@ import {
   DEMO_ORIGIN,
   PRESET_LOCATIONS,
   STORAGE_KEYS,
-} from './config.js?v=41';
-import { WorldManager } from './world.js?v=41';
-import { HumanAvatar } from './avatar.js?v=41';
-import { PlayerController } from './player.js?v=41';
-import { InputController } from './controls.js?v=41';
-import { WeatherManager } from './weather.js?v=41';
-import { MultiplayerManager, PLAYER_COLORS } from './multiplayer.js?v=41';
-import { CountryBordersManager } from './borders.js?v=41';
-import { VehicleManager } from './vehicles.js?v=41';
+} from './config.js?v=42';
+import { WorldManager } from './world.js?v=42';
+import { HumanAvatar } from './avatar.js?v=42';
+import { PlayerController } from './player.js?v=42';
+import { InputController } from './controls.js?v=42';
+import { WeatherManager } from './weather.js?v=42';
+import { MultiplayerManager, PLAYER_COLORS } from './multiplayer.js?v=42';
+import { CountryBordersManager } from './borders.js?v=42';
+import { VehicleManager } from './vehicles.js?v=42';
 
 class WalkTheWorldApp {
   constructor() {
@@ -129,6 +129,7 @@ class WalkTheWorldApp {
     this.elFovValue = document.getElementById('fovValueLabel');
     this.sliderCloudTransparency = document.getElementById('sliderCloudTransparency');
     this.elCloudTransparencyValue = document.getElementById('cloudTransparencyValueLabel');
+    this.checkCloudPrecipColors = document.getElementById('checkCloudPrecipColors');
     this.checkCountryBorders = document.getElementById('checkCountryBorders');
     this.checkHeadBob = document.getElementById('checkHeadBob');
     this.checkForceTouch = document.getElementById('checkForceTouch');
@@ -187,6 +188,11 @@ class WalkTheWorldApp {
       this.weather.setCloudTransparency(pct);
       try { localStorage.setItem(STORAGE_KEYS.CLOUD_TRANSPARENCY, String(pct)); } catch {}
     });
+    this.checkCloudPrecipColors.addEventListener('change', () => {
+      const on = this.checkCloudPrecipColors.checked;
+      this.weather.setShowPrecipColors(on);
+      try { localStorage.setItem(STORAGE_KEYS.CLOUD_PRECIP_COLORS, on ? '1' : '0'); } catch {}
+    });
     this.checkCountryBorders.addEventListener('change', () => {
       const on = this.checkCountryBorders.checked;
       this.borders.setEnabled(on);
@@ -213,6 +219,11 @@ class WalkTheWorldApp {
       this.sliderCloudTransparency.value = String(initTrans);
       this.elCloudTransparencyValue.textContent = `${initTrans}%`;
       this.weather.setCloudTransparency(initTrans);
+
+      const savedPrecipRaw = localStorage.getItem(STORAGE_KEYS.CLOUD_PRECIP_COLORS);
+      const initPrecip = savedPrecipRaw === null ? true : savedPrecipRaw === '1';
+      this.checkCloudPrecipColors.checked = initPrecip;
+      this.weather.setShowPrecipColors(initPrecip);
 
       const savedBorders = localStorage.getItem(STORAGE_KEYS.COUNTRY_BORDERS) === '1';
       this.checkCountryBorders.checked = savedBorders;

@@ -585,25 +585,40 @@ class DrivableCar {
 
   _sampleAndAlignGround(isDriving) {
     const stepFront = this._stepGeodesic(this.preset.wheelbase * 0.5, 0);
-    const hFront = this.world.sampleGroundHeight(stepFront.carto, [], this.groundH);
+    const hFrontRaw = this.world.sampleGroundHeight(stepFront.carto, [], this.groundH);
     const stepRear = this._stepGeodesic(-this.preset.wheelbase * 0.5, 0);
-    const hRear = this.world.sampleGroundHeight(stepRear.carto, [], this.groundH);
+    const hRearRaw = this.world.sampleGroundHeight(stepRear.carto, [], this.groundH);
+
+    // If a parked/settling car is under a tree canopy, prefer the road below the canopy!
+    const resolveHeight = (carto, rawH) => {
+      if (this.hasGroundLock && Number.isFinite(rawH) && (rawH - this.groundH) > 1.1) {
+        const under = this.world.sampleGroundBelow(carto, this.groundH + 1.65);
+        if (Number.isFinite(under) && Math.abs(under - this.groundH) < 1.5) return under;
+        return undefined; // Ignore overhead tree canopy
+      }
+      return rawH;
+    };
+
+    const hFront = resolveHeight(stepFront.carto, hFrontRaw);
+    const hRear = resolveHeight(stepRear.carto, hRearRaw);
 
     if (Number.isFinite(hFront) && Number.isFinite(hRear)) {
       const avgH = (hFront + hRear) * 0.5;
-      const maxJump = isDriving ? 2.5 : 80.0;
+      const maxJump = isDriving ? 1.0 : 80.0;
       if (!this.hasGroundLock || Math.abs(avgH - this.groundH) < maxJump) {
         this.groundH = this.hasGroundLock
           ? Cesium.Math.lerp(this.groundH, avgH, isDriving ? 0.45 : 0.65)
           : avgH;
         this.hasGroundLock = true;
       }
-      const slope = Math.atan2(hFront - hRear, this.preset.wheelbase);
-      const clampedSlope = Cesium.Math.clamp(slope, -0.18, 0.18);
-      this.slopePitch = Cesium.Math.lerp(this.slopePitch, clampedSlope, 0.30);
+      if (Math.abs(hFront - hRear) < 1.3) {
+        const slope = Math.atan2(hFront - hRear, this.preset.wheelbase);
+        const clampedSlope = Cesium.Math.clamp(slope, -0.18, 0.18);
+        this.slopePitch = Cesium.Math.lerp(this.slopePitch, clampedSlope, 0.30);
+      }
       this._syncVisualMatrices();
     } else if (Number.isFinite(hFront)) {
-      if (!this.hasGroundLock || Math.abs(hFront - this.groundH) < (isDriving ? 2.5 : 80.0)) {
+      if (!this.hasGroundLock || Math.abs(hFront - this.groundH) < (isDriving ? 1.0 : 80.0)) {
         this.groundH = hFront;
         this.hasGroundLock = true;
         this._syncVisualMatrices();
@@ -720,28 +735,82 @@ class DrivableCar {
     const nextFwd = step.nextForward;
 
     this._sampleTick++;
-    const sampleStride = this.isMobile ? 4 : 3;
+    const sampleStride = this.isMobile ? 2 : 1;
     let blocked = false;
 
-    if ((Math.abs(dFwd) > 0.002 || !this.hasGroundLock) && (this._sampleTick >= sampleStride || !this.hasGroundLock)) {
+    if ((Math.abs(dFwd) > 0.0005 || !this.hasGroundLock) && (this._sampleTick >= sampleStride || !this.hasGroundLock)) {
       this._sampleTick = 0;
       const aheadH = this.world.sampleGroundHeight(step.carto, [], this.groundH);
+
       if (Number.isFinite(aheadH)) {
         const deltaH = aheadH - this.groundH;
-        if (this.hasGroundLock && deltaH > 1.85 && Math.abs(dFwd) > 0.01) {
-          // Stop cleanly against tall walls (never bounce backward!)
-          blocked = true;
-          this.vFwd = 0;
-          this.vLat *= 0.25;
-        } else {
-          this.groundH = this.hasGroundLock
-            ? Cesium.Math.lerp(this.groundH, aheadH, 0.50)
-            : aheadH;
+
+        if (!this.hasGroundLock) {
+          this.groundH = aheadH;
           this.hasGroundLock = true;
+        } else if (deltaH > 0.70) {
+          // Top-down sampleHeight hit something elevated: either an OVERHEAD tree canopy / bridge /
+          // awning (open air at car height -> drive right under!) OR a solid wall / trunk (stop cleanly!).
+          // NEVER lift/teleport the car onto an overhead canopy, awning, or window!
+          let solidWallAhead = false;
+          let underRoadH = undefined;
+
+          if (this.world.mode === 'demo') {
+            solidWallAhead = true;
+          } else {
+            const { origin, up, forward } = this._getSurfaceFrame();
+            const dirSign = dFwd >= 0 ? 1 : -1;
+            const moveRayDir = new Cesium.Cartesian3(
+              forward.x * dirSign,
+              forward.y * dirSign,
+              forward.z * dirSign
+            );
+            const bumperLimit = p.length * 0.5 + 0.45;
+
+            // Cast horizontal bumper-height ray (+0.78 m above road) to detect real walls/trunks
+            const rayOrigin = new Cesium.Cartesian3(
+              origin.x + up.x * 0.78,
+              origin.y + up.y * 0.78,
+              origin.z + up.z * 0.78
+            );
+            const hit = this.world.pickFromRay3D(rayOrigin, moveRayDir);
+            if (hit && hit.distance < bumperLimit) {
+              solidWallAhead = true;
+            } else {
+              // Open space at bumper height -> driving under a tree canopy, bridge, or awning!
+              // Cast downward ray from car-roof level (+1.60 m) to follow the real road underneath.
+              underRoadH = this.world.sampleGroundBelow(
+                new Cesium.Cartographic(nextLon, nextLat, 0),
+                this.groundH + 1.60
+              );
+            }
+          }
+
+          if (solidWallAhead) {
+            blocked = true;
+            this.vFwd = 0;
+            this.vLat *= 0.25;
+          } else if (Number.isFinite(underRoadH)) {
+            const underDelta = underRoadH - this.groundH;
+            if (underDelta >= -1.8 && underDelta <= 0.55) {
+              this.groundH = Cesium.Math.lerp(this.groundH, underRoadH, 0.45);
+            }
+          }
+          // If underRoadH is undefined (hollow photogrammetry under foliage), smoothly hold road level!
+        } else if (deltaH >= -2.5) {
+          // Clean drivable road / gentle slope / curb (never snap up > 0.70 m!)
+          this.groundH = Cesium.Math.lerp(this.groundH, aheadH, 0.50);
 
           const rearStep = this._stepGeodesic(-p.wheelbase * 0.5, 0);
-          const rearH = this.world.sampleGroundHeight(rearStep.carto, [], this.groundH);
-          if (Number.isFinite(rearH)) {
+          let rearH = this.world.sampleGroundHeight(rearStep.carto, [], this.groundH);
+          // Ignore overhead tree branches above rear axle so slope never spikes!
+          if (Number.isFinite(rearH) && (rearH - this.groundH) > 1.0) {
+            rearH = this.world.sampleGroundBelow(
+              new Cesium.Cartographic(rearStep.carto.longitude, rearStep.carto.latitude, 0),
+              this.groundH + 1.60
+            );
+          }
+          if (Number.isFinite(rearH) && Math.abs(aheadH - rearH) < 1.35) {
             const rawSlope = Math.atan2(aheadH - rearH, p.wheelbase * 0.5 + Math.abs(dFwd));
             this.slopePitch = Cesium.Math.lerp(
               this.slopePitch,

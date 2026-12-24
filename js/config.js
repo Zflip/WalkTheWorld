@@ -72,6 +72,7 @@ export const STORAGE_KEYS = {
   FOV: 'walktheworld_fov_deg',
   COUNTRY_BORDERS: 'walktheworld_country_borders',
   CLOUD_TRANSPARENCY: 'walktheworld_cloud_transparency_pct',
+  CLOUD_PRECIP_COLORS: 'walktheworld_cloud_precip_colors',
 };
 
 export const DEMO_ORIGIN = {

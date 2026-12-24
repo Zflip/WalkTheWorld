@@ -157,9 +157,9 @@ czm_material czm_getMaterial(czm_materialInput materialInput) {
   float dayF = clamp((u_sunElev + 0.08) / 0.36, 0.0, 1.0);
   float twiF = exp(-pow((u_sunElev - 0.03) / 0.16, 2.0));
 
-  // Rain -> vivid BLUE clouds, Snow -> vivid PINK clouds
-  float rainF = smoothstep(0.04, 0.52, rain);
-  float snowF = smoothstep(0.04, 0.52, snow);
+  // Rain -> vivid BLUE clouds, Snow -> vivid PINK clouds (or normal white when toggled off in Settings)
+  float rainF = smoothstep(0.04, 0.52, rain) * u_showPrecipColors;
+  float snowF = smoothstep(0.04, 0.52, snow) * u_showPrecipColors;
   float precipSum = rainF + snowF;
 
   // ---- 1. BELOW-CLOUD UNDERSIDE LIGHTING ----
@@ -314,9 +314,9 @@ czm_material czm_getMaterial(czm_materialInput materialInput) {
   float billowShade = mix(0.84, 1.08, smoothstep(0.16, 0.86, detail));
   vec3 cloudBase = mix(vec3(0.94, 0.97, 1.0), vec3(1.0, 1.0, 1.0), smoothstep(0.20, 0.80, detail)) * billowShade;
 
-  // Weather & Radar style palette: WHITE clouds, vivid BLUE rain, vivid PINK snow
-  float rainF = smoothstep(0.03, 0.45, rain);
-  float snowF = smoothstep(0.03, 0.45, snow);
+  // Weather & Radar style palette: WHITE clouds, or WHITE + vivid BLUE rain + vivid PINK snow
+  float rainF = smoothstep(0.03, 0.45, rain) * u_showPrecipColors;
+  float snowF = smoothstep(0.03, 0.45, snow) * u_showPrecipColors;
   float precipSum = rainF + snowF;
   float precipMax = max(rainF, snowF);
 
@@ -408,6 +408,8 @@ export class WeatherManager {
     // User-configurable cloud transparency (0% = opaque, 60% = default, 100% = invisible)
     this.cloudTransparencyPct = 60;
     this.cloudMaxOpacity = 0.40;
+    // User-configurable rain/snow coloring (true = white/blue/pink, false = normal white clouds)
+    this.showPrecipColors = true;
   }
 
   getSummary() {
@@ -444,6 +446,22 @@ export class WeatherManager {
     }
     if (this.cloudMaxOpacity <= 0.002 && this.globalPrimitive) {
       this.globalPrimitive.show = false;
+    }
+  }
+
+  /**
+   * Toggle between normal white clouds (false) and rain=blue / snow=pink colored clouds (true).
+   */
+  setShowPrecipColors(enabled) {
+    this.showPrecipColors = Boolean(enabled);
+    const val = this.showPrecipColors ? 1.0 : 0.0;
+    for (const item of this.deckPrimitives) {
+      if (item.material?.uniforms) {
+        item.material.uniforms.u_showPrecipColors = val;
+      }
+    }
+    if (this.globalMaterial?.uniforms) {
+      this.globalMaterial.uniforms.u_showPrecipColors = val;
     }
   }
 
@@ -1211,6 +1229,7 @@ export class WeatherManager {
           u_cameraAbove: 0.0,
           u_globalFade: 1.0,
           u_opacityScale: this._computeStratumOpacityScale(isCirrus),
+          u_showPrecipColors: this.showPrecipColors ? 1.0 : 0.0,
           u_isCirrus: isCirrus ? 1.0 : 0.0,
         },
         source: CLOUD_DECK_SHADER,
@@ -1382,6 +1401,7 @@ export class WeatherManager {
             u_time: this._timeSec,
             u_globalAlpha: 0.0,
             u_maxOpacity: this.cloudMaxOpacity,
+            u_showPrecipColors: this.showPrecipColors ? 1.0 : 0.0,
             u_sunX: sunFixed.x,
             u_sunY: sunFixed.y,
             u_sunZ: sunFixed.z,
