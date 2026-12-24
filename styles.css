@@ -744,6 +744,61 @@ html, body {
   touch-action: none;
 }
 
+/* Mobile Driving Left/Right Steering Arrows (replaces joystick while inside a car) */
+.steer-controls {
+  position: fixed;
+  left: calc(16px + var(--safe-left));
+  bottom: calc(44px + var(--safe-bottom));
+  z-index: 26;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  pointer-events: auto;
+  touch-action: none;
+}
+
+.steer-btn {
+  width: 76px;
+  height: 76px;
+  border-radius: 22px;
+  border: 2px solid rgba(255, 255, 255, 0.24);
+  background: rgba(15, 23, 38, 0.58);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  color: #f8fafc;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  font-weight: 700;
+  cursor: pointer;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.42);
+  transition: transform 0.08s ease, background 0.12s ease, border-color 0.12s ease;
+}
+
+.steer-btn span {
+  font-size: 26px;
+  line-height: 1;
+}
+
+.steer-btn small {
+  font-size: 10.5px;
+  letter-spacing: 0.03em;
+  opacity: 0.85;
+}
+
+.steer-btn.active {
+  transform: scale(0.93);
+  background: rgba(59, 130, 246, 0.56);
+  border-color: rgba(147, 197, 253, 0.85);
+  box-shadow: 0 0 18px rgba(59, 130, 246, 0.45);
+}
+
 .joystick-base {
   position: relative;
   width: 128px;

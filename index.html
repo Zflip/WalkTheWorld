@@ -12,7 +12,7 @@
 
   <!-- CesiumJS 1.128.0 CDN (Official Google Photorealistic 3D Tiles support) -->
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/cesium@1.128.0/Build/Cesium/Widgets/widgets.css" />
-  <link rel="stylesheet" href="./styles.css?v=36" />
+  <link rel="stylesheet" href="./styles.css?v=37" />
 </head>
 <body>
   <!-- 3D Viewport -->
@@ -163,12 +163,24 @@
       <div id="lookHint" class="look-hint">Drag anywhere to look</div>
     </div>
 
-    <!-- Compact Left Virtual Joystick (only the visible ring intercepts touches) -->
+    <!-- Compact Left Virtual Joystick (on foot; hidden while driving) -->
     <div id="joystickZone" class="joystick-zone" aria-label="Movement joystick">
       <div id="joystickBase" class="joystick-base">
         <div class="joystick-ring-sprint"></div>
         <div id="joystickKnob" class="joystick-knob"></div>
       </div>
+    </div>
+
+    <!-- Left/Right Steering Arrows (shown in place of joystick while driving a car) -->
+    <div id="steerControls" class="steer-controls hidden" aria-label="Car steering controls">
+      <button id="mobBtnSteerLeft" class="steer-btn" type="button" aria-label="Steer Left">
+        <span aria-hidden="true">◀</span>
+        <small>Left</small>
+      </button>
+      <button id="mobBtnSteerRight" class="steer-btn" type="button" aria-label="Steer Right">
+        <span aria-hidden="true">▶</span>
+        <small>Right</small>
+      </button>
     </div>
 
     <!-- Mobile Action Buttons -->
@@ -386,6 +398,6 @@
   <!-- CesiumJS Global Script -->
   <script src="https://cdn.jsdelivr.net/npm/cesium@1.128.0/Build/Cesium/Cesium.js"></script>
   <!-- App Entry Module -->
-  <script type="module" src="./js/app.js?v=36"></script>
+  <script type="module" src="./js/app.js?v=37"></script>
 </body>
 </html>
