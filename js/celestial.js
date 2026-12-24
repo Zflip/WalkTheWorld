@@ -28,17 +28,35 @@ czm_material czm_getMaterial(czm_materialInput materialInput) {
     return material;
   }
 
-  // Crisp photosphere solar disc + bright inner aureole + wide soft corona glow
-  float disc = 1.0 - smoothstep(0.16, 0.24, r);
-  float innerGlow = exp(-r * r * 14.0) * 0.92;
-  float outerCorona = pow(max(0.0, 1.0 - r), 3.0) * 0.58;
+  float g = clamp(u_lookGlare, 0.0, 1.0);
 
-  // Subtle solar limb-to-corona color gradient (pure white core -> warm golden halo)
-  vec3 coreCol = vec3(1.0, 0.995, 0.96);
+  // Crisp blazing solar photosphere disc + intense inner glare that blooms when looking at the Sun
+  float discRadius = mix(0.14, 0.11, g);
+  float disc = 1.0 - smoothstep(discRadius * 0.72, discRadius * 1.18, r);
+  float innerGlow = exp(-r * r * mix(22.0, 11.0, g)) * mix(0.88, 1.35, g);
+  float outerCorona = pow(max(0.0, 1.0 - r), mix(3.4, 2.2, g)) * mix(0.45, 0.92, g);
+
+  // Realistic starburst sun rays & diffraction spikes that erupt brightly when looking toward the Sun!
+  float ang = atan(uv.y, uv.x);
+  float primarySpikes = pow(abs(cos(ang * 3.0 + u_rayPhase)), 18.0) * pow(max(0.0, 1.0 - r), 1.55);
+  float secondarySpikes = pow(abs(cos(ang * 6.0 - u_rayPhase * 0.65 + 0.42)), 14.0) * pow(max(0.0, 1.0 - r), 1.95);
+  float organicBeams = pow(0.5 + 0.5 * sin(ang * 11.0 + u_rayPhase * 0.4) * cos(ang * 7.0 - 0.8), 3.0) * pow(max(0.0, 1.0 - r), 2.1);
+  // Subtle horizontal anamorphic optical glint across the solar disc
+  float anamorphic = exp(-abs(uv.y) * 26.0) * pow(max(0.0, 1.0 - abs(uv.x)), 1.7) * 0.48;
+
+  float rayIntensity = (primarySpikes * 0.92 + secondarySpikes * 0.56 + organicBeams * 0.40 + anamorphic)
+    * (0.22 + 1.05 * g)
+    * smoothstep(0.04, 0.14, r);
+
+  // Pure white-hot core transitioning smoothly into warm sunlit golden rays & corona
+  vec3 coreCol = vec3(1.0, 0.998, 0.98);
+  vec3 rayCol = mix(vec3(u_tintR, u_tintG, u_tintB), vec3(1.0, 0.97, 0.88), 0.45 + 0.35 * g);
   vec3 tintCol = vec3(u_tintR, u_tintG, u_tintB);
-  vec3 col = mix(tintCol, coreCol, clamp(disc * 0.9 + innerGlow * 0.45, 0.0, 1.0));
 
-  float alpha = clamp((disc + innerGlow * 0.85 + outerCorona) * u_opacity, 0.0, 1.0);
+  vec3 col = mix(tintCol, rayCol, clamp(rayIntensity * 0.9 + outerCorona * 0.4, 0.0, 1.0));
+  col = mix(col, coreCol, clamp(disc + innerGlow * 0.65 + rayIntensity * 0.38, 0.0, 1.0));
+
+  float alpha = clamp((disc + innerGlow * 0.92 + outerCorona + rayIntensity * 0.92) * u_opacity, 0.0, 1.0);
   material.diffuse = clamp(col, 0.0, 1.0);
   material.alpha = alpha;
   return material;
@@ -274,6 +292,8 @@ export class CelestialBodies {
           u_tintG: 0.95,
           u_tintB: 0.82,
           u_opacity: 1.0,
+          u_lookGlare: 0.0,
+          u_rayPhase: 0.0,
         },
         source: SUN_SHADER,
       },
@@ -413,19 +433,39 @@ export class CelestialBodies {
     const showSun = inSpace || sunElev > -0.10;
     this.sunPrimitive.show = showSun;
     if (showSun) {
-      // Apparent quad radius ~5.2° (core solar disc ~1.9° + warm corona halo)
-      const sunHalfSize = dist * Math.tan(Cesium.Math.toRadians(5.4));
-      this._placeBillboard(this.sunPrimitive, camPos, camUp, sunFixedDir, dist, sunHalfSize);
+      // Measure how directly the player is looking into the Sun (0 -> 1)
+      const camDir = cam.directionWC;
+      const lookDot =
+        camDir.x * sunFixedDir.x +
+        camDir.y * sunFixedDir.y +
+        camDir.z * sunFixedDir.z;
+      const rawGlare = Cesium.Math.clamp((lookDot - 0.45) / 0.54, 0, 1);
+      const lookGlare = rawGlare * rawGlare * (3 - 2 * rawGlare);
+
+      // Expand starburst ray canopy dramatically when looking straight at the Sun!
+      const sunAngleDeg = Cesium.Math.lerp(6.4, 17.5, lookGlare);
+      const sunHalfSize = dist * Math.tan(Cesium.Math.toRadians(sunAngleDeg));
+      const sunBasis = this._placeBillboard(
+        this.sunPrimitive,
+        camPos,
+        camUp,
+        sunFixedDir,
+        dist,
+        sunHalfSize
+      );
 
       const horizonFade = inSpace ? 1.0 : Cesium.Math.clamp((sunElev + 0.06) / 0.14, 0, 1);
       // Soften gently when standing under heavy 100% overcast, blazing 100% above clouds & in clear skies
       const cloudVeil = inSpace ? 1.0 : 1.0 - overcastUnderDeck * 0.52;
+      const rayPhase = Math.atan2(sunBasis.right.z, sunBasis.up.z) * 0.45;
 
       const u = this.sunMaterial.uniforms;
       u.u_tintR = 1.0;
-      u.u_tintG = Cesium.Math.lerp(0.95, 0.58, twilightFactor * (inSpace ? 0 : 1));
-      u.u_tintB = Cesium.Math.lerp(0.76, 0.24, twilightFactor * (inSpace ? 0 : 1));
+      u.u_tintG = Cesium.Math.lerp(0.95, 0.60, twilightFactor * (inSpace ? 0 : 1));
+      u.u_tintB = Cesium.Math.lerp(0.78, 0.26, twilightFactor * (inSpace ? 0 : 1));
       u.u_opacity = horizonFade * cloudVeil;
+      u.u_lookGlare = lookGlare * cloudVeil;
+      u.u_rayPhase = rayPhase;
     }
 
     // ---- 2. UPDATE REAL-WORLD PHASED MOON ----

@@ -66,6 +66,8 @@ export const STORAGE_KEYS = {
   CESIUM_ION_TOKEN: 'walktheworld_cesium_ion_token',
   LAST_MODE: 'walktheworld_last_mode',
   LAST_PLACE: 'walktheworld_last_place',
+  FOV: 'walktheworld_fov_deg',
+  COUNTRY_BORDERS: 'walktheworld_country_borders',
 };
 
 export const DEMO_ORIGIN = {

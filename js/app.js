@@ -9,13 +9,14 @@ import {
   DEMO_ORIGIN,
   PRESET_LOCATIONS,
   STORAGE_KEYS,
-} from './config.js?v=28';
-import { WorldManager } from './world.js?v=28';
-import { HumanAvatar } from './avatar.js?v=28';
-import { PlayerController } from './player.js?v=28';
-import { InputController } from './controls.js?v=28';
-import { WeatherManager } from './weather.js?v=28';
-import { MultiplayerManager, PLAYER_COLORS } from './multiplayer.js?v=28';
+} from './config.js?v=29';
+import { WorldManager } from './world.js?v=29';
+import { HumanAvatar } from './avatar.js?v=29';
+import { PlayerController } from './player.js?v=29';
+import { InputController } from './controls.js?v=29';
+import { WeatherManager } from './weather.js?v=29';
+import { MultiplayerManager, PLAYER_COLORS } from './multiplayer.js?v=29';
+import { CountryBordersManager } from './borders.js?v=29';
 
 class WalkTheWorldApp {
   constructor() {
@@ -23,6 +24,7 @@ class WalkTheWorldApp {
     this.avatar = new HumanAvatar(this.world.viewer);
     this.player = new PlayerController(this.world, this.avatar);
     this.weather = new WeatherManager(this.world.viewer, this.world);
+    this.borders = new CountryBordersManager(this.world.viewer, this.world);
     this.multiplayer = new MultiplayerManager(this.world.viewer, this.world, {
       onStateChange: () => this._syncMultiplayerUI(),
     });
@@ -115,6 +117,9 @@ class WalkTheWorldApp {
     // Settings controls
     this.selectSpeedMult = document.getElementById('selectSpeedMult');
     this.selectQuality = document.getElementById('selectQuality');
+    this.sliderFov = document.getElementById('sliderFov');
+    this.elFovValue = document.getElementById('fovValueLabel');
+    this.checkCountryBorders = document.getElementById('checkCountryBorders');
     this.checkHeadBob = document.getElementById('checkHeadBob');
     this.checkForceTouch = document.getElementById('checkForceTouch');
 
@@ -186,12 +191,36 @@ class WalkTheWorldApp {
     this.selectQuality.addEventListener('change', () => {
       this.world.setQuality(this.selectQuality.value);
     });
+    this.sliderFov.addEventListener('input', () => {
+      const deg = parseInt(this.sliderFov.value, 10) || 68;
+      this.elFovValue.textContent = `${deg}°`;
+      this.world.setFov(deg);
+      try { localStorage.setItem(STORAGE_KEYS.FOV, String(deg)); } catch {}
+    });
+    this.checkCountryBorders.addEventListener('change', () => {
+      const on = this.checkCountryBorders.checked;
+      this.borders.setEnabled(on);
+      try { localStorage.setItem(STORAGE_KEYS.COUNTRY_BORDERS, on ? '1' : '0'); } catch {}
+    });
     this.checkHeadBob.addEventListener('change', () => {
       this.player.headBobEnabled = this.checkHeadBob.checked;
     });
     this.checkForceTouch.addEventListener('change', () => {
       this.input.setForceTouch(this.checkForceTouch.checked);
     });
+
+    // Hydrate saved FOV & Country Borders preferences
+    try {
+      const savedFov = parseInt(localStorage.getItem(STORAGE_KEYS.FOV), 10);
+      const initFov = Number.isFinite(savedFov) ? Math.max(45, Math.min(115, savedFov)) : this.world.getFovDeg();
+      this.sliderFov.value = String(initFov);
+      this.elFovValue.textContent = `${initFov}°`;
+      if (Number.isFinite(savedFov)) this.world.setFov(initFov);
+
+      const savedBorders = localStorage.getItem(STORAGE_KEYS.COUNTRY_BORDERS) === '1';
+      this.checkCountryBorders.checked = savedBorders;
+      if (savedBorders) this.borders.setEnabled(true);
+    } catch {}
 
     // Events: Teleport Modal
     this.btnCloseTeleport.addEventListener('click', () => this.closeModals());
@@ -747,6 +776,7 @@ class WalkTheWorldApp {
         this.world.sunEnu,
         this.player.feetHeight
       );
+      this.borders.update();
       this.multiplayer.update(dt, this.player);
 
       // Rolling FPS indicator updated ~2.5x per second

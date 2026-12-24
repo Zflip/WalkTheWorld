@@ -4,9 +4,9 @@
  * 1:1 Metric Demo Calibration Plaza, Sun/Lighting, Quality presets, and Geocoding.
  */
 
-import { DEMO_ORIGIN } from './config.js?v=28';
-import { CelestialBodies } from './celestial.js?v=28';
-import { createRealStarfieldSkyBox } from './starfield.js?v=28';
+import { DEMO_ORIGIN } from './config.js?v=29';
+import { CelestialBodies } from './celestial.js?v=29';
+import { createRealStarfieldSkyBox } from './starfield.js?v=29';
 
 const Cesium = window.Cesium;
 
@@ -37,7 +37,9 @@ export class WorldManager {
     this.sunFixedDir = { x: 1, y: 0, z: 0 };
     this.moonFixedDir = { x: -1, y: 0, z: 0 };
     this.overcastUnderDeck = 0.0;
+    this.customFovDeg = null;
     this.weatherHeightExclusions = [];
+    this.extraHeightExclusions = [];
     this._excludedScratch = [];
     this._lastAdaptiveSSE = -1;
     this._sunInertialScratch = new Cesium.Cartesian3();
@@ -142,10 +144,23 @@ export class WorldManager {
     window.addEventListener('resize', () => this.updateFov());
   }
 
+  getDefaultFovDeg() {
+    return window.innerHeight > window.innerWidth ? 76 : 68;
+  }
+
+  getFovDeg() {
+    return this.customFovDeg !== null ? this.customFovDeg : this.getDefaultFovDeg();
+  }
+
+  setFov(fovDeg) {
+    const clamped = Cesium.Math.clamp(Number(fovDeg) || this.getDefaultFovDeg(), 45, 115);
+    this.customFovDeg = clamped;
+    this.updateFov();
+  }
+
   updateFov() {
     if (!this.viewer) return;
-    const isPortrait = window.innerHeight > window.innerWidth;
-    const fovDeg = isPortrait ? 76 : 68;
+    const fovDeg = this.getFovDeg();
     this.viewer.camera.frustum.fov = Cesium.Math.toRadians(fovDeg);
   }
 
@@ -307,7 +322,20 @@ export class WorldManager {
     if (this.celestial) {
       for (const p of this.celestial.getPrimitives()) list.push(p);
     }
+    for (const p of this.extraHeightExclusions) {
+      if (p) list.push(p);
+    }
     this.weatherHeightExclusions = list;
+  }
+
+  addExtraHeightExclusions(primitives) {
+    if (!Array.isArray(primitives)) return;
+    for (const p of primitives) {
+      if (p && !this.extraHeightExclusions.includes(p)) {
+        this.extraHeightExclusions.push(p);
+        this.weatherHeightExclusions.push(p);
+      }
+    }
   }
 
   /**
