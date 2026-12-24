@@ -290,9 +290,10 @@ export class HumanAvatar {
   }
 
   /**
-   * Update realistic human avatar kinematics, scale, and smooth walking/running/idle animation.
+   * Update realistic human avatar kinematics, scale, and smooth walking/running/idle/vault animation.
+   * @param {object|null} vaultPose - Optional { u: 0..1 } when performing a ledge pull-up / vault
    */
-  update(lonRad, latRad, feetHeight, forwardEcef, upEcef, walkPhase, speedRatio, crouchAmount, scale = 1.0) {
+  update(lonRad, latRad, feetHeight, forwardEcef, upEcef, walkPhase, speedRatio, crouchAmount, scale = 1.0, vaultPose = null) {
     if (!this.visible) return;
 
     const s = Math.max(1.0, scale);
@@ -321,6 +322,12 @@ export class HumanAvatar {
     wf[4]  = F.x; wf[5]  = F.y; wf[6]  = F.z; wf[7]  = 0;
     wf[8]  = U.x; wf[9]  = U.y; wf[10] = U.z; wf[11] = 0;
     wf[12] = O.x; wf[13] = O.y; wf[14] = O.z; wf[15] = 1;
+
+    // ── Smooth Parkour Ledge Vault / Pull-Up Animation ──
+    if (vaultPose && Number.isFinite(vaultPose.u)) {
+      this._applyVaultPose(wf, Cesium.Math.clamp(vaultPose.u, 0, 1), s);
+      return;
+    }
 
     // Blend smoothly between Idle (0), Walk (1), and Run (1.5+)
     const moveBlend = Math.min(speedRatio, 1.0);
@@ -405,5 +412,119 @@ export class HumanAvatar {
     const elbowRY = (shoulderYBase + shTwistY) + Math.sin(armPitchR) * upperArmLen;
     const elbowRZ = shoulderZ - Math.cos(armPitchR) * upperArmLen;
     this._setLimbTransform('forearmR', wf, shoulderX + 0.02, elbowRY, elbowRZ, forearmPitchR, 0, -0.04, s);
+  }
+
+  /**
+   * 3-phase articulated parkour ledge pull-up / vault pose:
+   *  - 0.00..0.28: Hop & reach overhead with both hands to grab the ledge edge
+   *  - 0.28..0.72: Strong pull-up, lean chest over edge, press hands down, drive knee up
+   *  - 0.72..1.00: Push off ledge & stand up cleanly into ready stance
+   */
+  _applyVaultPose(wf, u, s) {
+    const smoothstep = (t) => {
+      const c = Math.max(0, Math.min(1, t));
+      return c * c * (3 - 2 * c);
+    };
+    const lerp = Cesium.Math.lerp;
+
+    let pelvisZ = 0.92;
+    let torsoLean = 0;
+    let torsoTwist = 0;
+    let armPitchL = 0;
+    let armPitchR = 0;
+    let forearmPitchL = 0.16;
+    let forearmPitchR = 0.16;
+    let armFlare = 0.12;
+    let thighPitchL = 0;
+    let thighPitchR = 0;
+    let shinPitchL = 0;
+    let shinPitchR = 0;
+
+    if (u < 0.28) {
+      // Phase 1: Hop & reach overhead to grab ledge with both hands
+      const k = smoothstep(u / 0.28);
+      pelvisZ = lerp(0.92, 0.88, k);
+      torsoLean = lerp(0.0, -0.10, k);
+      armPitchL = lerp(0.2, 2.55, k);
+      armPitchR = lerp(0.2, 2.60, k);
+      forearmPitchL = lerp(0.35, 2.15, k);
+      forearmPitchR = lerp(0.35, 2.20, k);
+      armFlare = lerp(0.08, 0.22, k);
+      thighPitchL = lerp(0.0, 0.35, k);
+      thighPitchR = lerp(0.0, 0.65, k);
+      shinPitchL = lerp(0.0, -0.55, k);
+      shinPitchR = lerp(0.0, -0.45, k);
+    } else if (u < 0.72) {
+      // Phase 2: Pull chest over the ledge, press hands down, drive right knee then left leg up
+      const k = smoothstep((u - 0.28) / 0.44);
+      const midArc = Math.sin(k * Math.PI);
+      pelvisZ = lerp(0.88, 0.68, k) - midArc * 0.06;
+      torsoLean = lerp(-0.10, -0.56, k);
+      torsoTwist = midArc * 0.14;
+
+      // Arms pull down from overhead grab -> chest pull -> press down on ledge surface
+      armPitchL = lerp(2.55, 0.10, k);
+      armPitchR = lerp(2.60, 0.05, k);
+      forearmPitchL = lerp(2.15, 0.52, k) + midArc * 0.35;
+      forearmPitchR = lerp(2.20, 0.48, k) + midArc * 0.35;
+      armFlare = 0.22 + midArc * 0.14;
+
+      // Staggered parkour mantle: right leg steps up high first, left leg swings behind
+      thighPitchR = lerp(0.65, 1.32, Math.min(1, k * 1.35));
+      shinPitchR = lerp(-0.45, -0.18, k);
+      thighPitchL = lerp(0.35, -0.25, Math.min(1, k * 1.6)) + Math.max(0, (k - 0.5) * 2) * 1.15;
+      shinPitchL = thighPitchL - lerp(0.90, 1.15, k);
+    } else {
+      // Phase 3: Push off ledge and straighten cleanly onto both feet
+      const k = smoothstep((u - 0.72) / 0.28);
+      pelvisZ = lerp(0.68, 0.92, k);
+      torsoLean = lerp(-0.56, 0.0, k);
+      torsoTwist = lerp(0.06, 0.0, k);
+
+      armPitchL = lerp(0.10, 0.0, k);
+      armPitchR = lerp(0.05, 0.0, k);
+      forearmPitchL = lerp(0.52, 0.16, k);
+      forearmPitchR = lerp(0.48, 0.16, k);
+      armFlare = lerp(0.22, 0.08, k);
+
+      thighPitchR = lerp(1.32, 0.0, k);
+      shinPitchR = lerp(-0.18, 0.0, k);
+      thighPitchL = lerp(0.90, 0.0, k);
+      shinPitchL = lerp(-0.25, 0.0, k);
+    }
+
+    // 1. Torso & Head
+    this._setLimbTransform('torso', wf, 0, 0, pelvisZ, torsoLean, torsoTwist, 0, s);
+    const spineLen = 0.56;
+    const headY = -Math.sin(torsoLean) * spineLen;
+    const headZ = pelvisZ + Math.cos(torsoLean) * spineLen;
+    this._setLimbTransform('head', wf, 0, headY, headZ, -torsoLean * 0.45, -torsoTwist * 0.5, 0, s);
+
+    // 2. Legs
+    const hipX = 0.098;
+    const thighLen = 0.43;
+    this._setLimbTransform('thighL', wf, -hipX, 0, pelvisZ, thighPitchL, 0, 0, s);
+    this._setLimbTransform('shinL', wf, -hipX, Math.sin(thighPitchL) * thighLen, pelvisZ - Math.cos(thighPitchL) * thighLen, shinPitchL, 0, 0, s);
+
+    this._setLimbTransform('thighR', wf, hipX, 0, pelvisZ, thighPitchR, 0, 0, s);
+    this._setLimbTransform('shinR', wf, hipX, Math.sin(thighPitchR) * thighLen, pelvisZ - Math.cos(thighPitchR) * thighLen, shinPitchR, 0, 0, s);
+
+    // 3. Arms
+    const shoulderOffsetZ = 0.47;
+    const shoulderYBase = -Math.sin(torsoLean) * shoulderOffsetZ;
+    const shoulderZ = pelvisZ + Math.cos(torsoLean) * shoulderOffsetZ;
+    const shoulderX = 0.215;
+    const upperArmLen = 0.30;
+    const shTwistY = Math.sin(torsoTwist) * shoulderX;
+
+    this._setLimbTransform('upperArmL', wf, -shoulderX, shoulderYBase - shTwistY, shoulderZ, armPitchL, 0, armFlare, s);
+    const elbowLY = (shoulderYBase - shTwistY) + Math.sin(armPitchL) * upperArmLen;
+    const elbowLZ = shoulderZ - Math.cos(armPitchL) * upperArmLen;
+    this._setLimbTransform('forearmL', wf, -shoulderX - 0.03, elbowLY, elbowLZ, forearmPitchL, 0, armFlare * 0.5, s);
+
+    this._setLimbTransform('upperArmR', wf, shoulderX, shoulderYBase + shTwistY, shoulderZ, armPitchR, 0, -armFlare, s);
+    const elbowRY = (shoulderYBase + shTwistY) + Math.sin(armPitchR) * upperArmLen;
+    const elbowRZ = shoulderZ - Math.cos(armPitchR) * upperArmLen;
+    this._setLimbTransform('forearmR', wf, shoulderX + 0.03, elbowRY, elbowRZ, forearmPitchR, 0, -armFlare * 0.5, s);
   }
 }

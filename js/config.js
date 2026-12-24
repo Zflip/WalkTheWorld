@@ -14,9 +14,12 @@ export const HUMAN = {
   CROUCH_SPEED: 0.85,       // 0.85 m/s (~3.1 km/h) crouch walk
   FLY_SPEED: 14.0,          // 14 m/s drone/fly mode
   FLY_SPRINT_SPEED: 38.0,   // 38 m/s fast drone mode
-  JUMP_VELOCITY: 3.4,       // ~59 cm realistic jump apex
+  JUMP_VELOCITY: 4.6,       // ~1.08 m athletic jump apex (clears ledges up to ~1.2 m)
   GRAVITY: 9.81,            // m/s²
-  MAX_STEP_UP: 1.25,        // Max step/curb/stair height to climb before treating as a wall
+  MAX_STEP_UP: 0.60,        // 1/3 of 180 cm player height — walk up <= 60 cm, jump/vault taller
+  VAULT_MIN_HEIGHT: 1.12,   // Ledges taller than default jump auto-trigger smooth ledge vault
+  VAULT_MAX_HEIGHT: 3.05,   // Max reachable ledge height (~1.7× player height)
+  BODY_RADIUS: 0.36,        // Forward wall-bump shoulder clearance (meters at 180 cm)
   HEAD_BOB_AMP_Y: 0.032,    // 3.2 cm vertical stride bob
   HEAD_BOB_AMP_X: 0.012,    // 1.2 cm subtle lateral sway
   THIRD_PERSON_DIST: 3.9,   // Camera distance behind 180 cm human model (full head-to-boots framing)

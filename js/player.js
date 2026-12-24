@@ -4,7 +4,7 @@
  * realistic jump gravity, crouch, stride head-bob, step counter, and landing flow.
  */
 
-import { HUMAN, SIZE_LIMITS, formatLength, formatSpeedKmh } from './config.js?v=35';
+import { HUMAN, SIZE_LIMITS, formatLength, formatSpeedKmh } from './config.js?v=36';
 
 const Cesium = window.Cesium;
 
@@ -53,6 +53,9 @@ export class PlayerController {
     this.postLandingRefineUntil = 0;
     this._teleportToken = 0;
     this.onStatusChange = null;
+
+    // Active ledge vault / pull-up animation state
+    this.vaultState = null;
 
     // Frame throttling & reusable ECEF scratch vectors (zero per-frame GC churn)
     this._sampleFrameCounter = 0;
@@ -165,6 +168,7 @@ export class PlayerController {
     this.verticalVelocity = 0;
     this.crouchAmount = 0;
     this.flyMode = false;
+    this.vaultState = null;
 
     if (!preserveForward) {
       this._setForwardFromHeading(Cesium.Math.toRadians(headingDeg));
@@ -232,6 +236,7 @@ export class PlayerController {
    * Immediately drop to whatever ground is currently loaded, or snap feet to highest-LOD mesh.
    */
   snapToGround() {
+    this.vaultState = null;
     const token = this._teleportToken;
     const carto = new Cesium.Cartographic(this.lonRad, this.latRad, 0);
     const sampled = this.world.sampleGroundHeight(
@@ -295,6 +300,7 @@ export class PlayerController {
   toggleFlyMode() {
     this.flyMode = !this.flyMode;
     this.verticalVelocity = 0;
+    this.vaultState = null;
     if (!this.flyMode) {
       this.snapToGround();
     }
@@ -482,6 +488,11 @@ export class PlayerController {
       return;
     }
 
+    if (this.vaultState) {
+      this._stepVault(safeDt);
+      return;
+    }
+
     // Smooth log-space player size interpolation (constant visual zoom feel from 180 cm to 1,500 km)
     if (Math.abs(this.scale - this.targetScale) / Math.max(this.scale, 1) > 0.001) {
       const logCur = Math.log(this.scale);
@@ -603,24 +614,19 @@ export class PlayerController {
           Cesium.Cartesian3.clone(res.nextForward, this.forwardEcef);
         }
         actualStepMeters = res.movedDist;
+        if (actualStepMeters > 0.08 * s || actualStepMeters === 0) {
+          // Once the player begins walking or bumps into a wall, disable post-landing roof-rescue
+          // so bumping into a building facade NEVER teleports you onto its roof!
+          this.postLandingRefineUntil = 0;
+        }
         if (Number.isFinite(res.groundHeight)) {
           this.targetGroundHeight = res.groundHeight;
           this.hasGroundLock = true;
-        } else if (actualStepMeters === 0) {
-          // Blocked on all sides — check if higher-detail street tiles loaded above our feet (underground!)
-          const hereCarto = new Cesium.Cartographic(this.lonRad, this.latRad, 0);
-          const hereH = this.world.sampleGroundHeight(hereCarto, this.avatar.getExcludedObjects(), this.feetHeight);
-          if (Number.isFinite(hereH) && hereH > this.feetHeight + 0.3 && hereH - this.feetHeight < 45 * s) {
-            this.targetGroundHeight = hereH;
-            this.feetHeight = hereH;
-            this.isGrounded = true;
-            this.hasGroundLock = true;
-          }
         }
       }
     } else {
       // Continuously re-check ground while standing (primarily during post-landing refinement)
-      // without snapping onto overhead trees/awnings when just turning your head.
+      // without snapping onto overhead ledges, walls, or rooftops.
       const isRefining = performance.now() < this.postLandingRefineUntil;
       if (isRefining || s <= 2) {
         const checkInterval = isRefining ? 6 : 18;
@@ -632,7 +638,7 @@ export class PlayerController {
           if (Number.isFinite(h)) {
             const delta = h - this.feetHeight;
             if (isRefining) {
-              // Right after landing/shrinking: lift out if high-LOD street popped in above feet
+              // Right after landing/shrinking (before moving): lift out if street popped in above feet
               if (delta > 0.05 && delta < Math.max(45, 45 * s)) {
                 this.targetGroundHeight = h;
                 this.hasGroundLock = true;
@@ -643,8 +649,8 @@ export class PlayerController {
                 this.targetGroundHeight = h;
                 this.hasGroundLock = true;
               }
-            } else if (Math.abs(delta) < 1.2 * s) {
-              // Once settled, only allow subtle smooth pavement adjustments (no jarring snaps!)
+            } else if (Math.abs(delta) < HUMAN.MAX_STEP_UP * s) {
+              // Once settled, only allow subtle pavement adjustments (<= 1/3 height, never walls!)
               this.targetGroundHeight = h;
               this.hasGroundLock = true;
             }
@@ -653,10 +659,18 @@ export class PlayerController {
       }
     }
 
-    // Jump impulse & gravity scaled proportionally (same snappy ~0.7s hang time at every size!)
+    // Jump impulse OR automatic ledge vault/pull-up when facing a higher climbable ledge
     if (input.jumpPressed && this.isGrounded) {
+      if (this._tryStartVault(false)) {
+        return;
+      }
       this.verticalVelocity = HUMAN.JUMP_VELOCITY * s;
       this.isGrounded = false;
+    } else if (!this.isGrounded && movingHorizontally && actualStepMeters === 0 && (input.forward || 0) > 0.15) {
+      // Running jump into a taller ledge: automatically catch the ledge mid-air and pull up!
+      if (this._tryStartVault(true)) {
+        return;
+      }
     }
 
     // Vertical physics (gravity + smooth step-clamping)
@@ -692,78 +706,238 @@ export class PlayerController {
   }
 
   /**
-   * Attempts horizontal movement in camera-relative meters (forward, right).
-   * Samples the target ground height; if there's a steep wall (> MAX_STEP_UP * scale),
-   * slides cleanly along forward-only or right-only axes (pole-safe!).
+   * Probe directly ahead for a climbable ledge that is too tall for a default jump
+   * (between VAULT_MIN_HEIGHT and VAULT_MAX_HEIGHT) with a flat/standable top surface.
+   * Starts a smooth 3-phase ledge pull-up / vault animation if found.
    */
-  _tryMoveWithWallSlide(dForward, dRight) {
+  _tryStartVault(isAirCatch = false) {
+    if (this.flyMode || this.vaultState || this.scale > 50) return false;
+    const s = this.scale;
     const exclude = this.avatar.getExcludedObjects();
-    const maxStep = HUMAN.MAX_STEP_UP * this.scale;
 
-    // At giant/planetary scales (> 150x = 270m+ tall), skip expensive GPU depth-pick
-    // scene.sampleHeight() passes while walking so continental cruising stays buttery smooth!
-    const isGiantCruising = this.scale > 150 && this.world.mode !== 'demo';
-    const walkStride = this.world.isMobile ? 4 : 3;
-    this._walkSampleCounter++;
-    const shouldSampleNow =
-      !isGiantCruising &&
-      (!this.hasGroundLock ||
-        this.world.mode === 'demo' ||
-        this._walkSampleCounter >= walkStride);
-    if (shouldSampleNow) {
-      this._walkSampleCounter = 0;
+    const probeAt = (dist) => {
+      const step = this._stepGeodesic(dist, 0, 0);
+      const lon = step.carto.longitude;
+      const lat = step.carto.latitude;
+      const carto = new Cesium.Cartographic(lon, lat, 0);
+      const h = this.world.sampleGroundHeight(carto, exclude, this.feetHeight);
+      return { lon, lat, h };
+    };
+
+    const p1 = probeAt(0.55 * s);
+    const p2 = probeAt(0.95 * s);
+    const p3 = probeAt(1.30 * s);
+
+    const minRise = (isAirCatch ? 0.30 : HUMAN.VAULT_MIN_HEIGHT) * s;
+    const maxRise = (isAirCatch ? 1.95 : HUMAN.VAULT_MAX_HEIGHT) * s;
+    const maxTopSlope = 0.55 * s;
+
+    const validatePair = (nearP, farP) => {
+      if (!Number.isFinite(nearP.h) || !Number.isFinite(farP.h)) return null;
+      const riseNear = nearP.h - this.feetHeight;
+      if (riseNear <= minRise || riseNear > maxRise) return null;
+      // Ensure top is genuinely standable & flat-ish (reject sheer 15m skyscraper walls!)
+      if (Math.abs(farP.h - nearP.h) > maxTopSlope) return null;
+      const topH = Math.max(nearP.h, farP.h);
+      if (topH - this.feetHeight > maxRise + 0.20 * s) return null;
+      return { lon: farP.lon, lat: farP.lat, ledgeH: topH };
+    };
+
+    // Try close ledge edge first (p1 -> p2), then slight standoff edge (p2 -> p3)
+    let target = validatePair(p1, p2);
+    if (!target) {
+      // Only check p2 -> p3 if p1 isn't already a giant impassable wall (> maxRise)
+      const p1BlockedTall = Number.isFinite(p1.h) && (p1.h - this.feetHeight) > maxRise + 0.35 * s;
+      if (!p1BlockedTall) {
+        target = validatePair(p2, p3);
+      }
+    }
+    if (!target) return false;
+
+    const rise = target.ledgeH - this.feetHeight;
+    const riseNorm = rise / Math.max(s, 0.01);
+    const duration = Cesium.Math.clamp(0.68 + Math.max(0, riseNorm - 1.1) * 0.14, 0.68, 0.98);
+    const hangHeight = Math.max(this.feetHeight + 0.28 * s, target.ledgeH - 1.26 * s);
+
+    this.vaultState = {
+      startLon: this.lonRad,
+      startLat: this.latRad,
+      endLon: target.lon,
+      endLat: target.lat,
+      startHeight: this.feetHeight,
+      hangHeight,
+      ledgeHeight: target.ledgeH,
+      duration,
+      elapsed: 0,
+      u: 0,
+    };
+
+    this.verticalVelocity = 0;
+    this.crouchAmount = 0;
+    this.isGrounded = false;
+    this.postLandingRefineUntil = 0;
+    return true;
+  }
+
+  /**
+   * Advance the active 3-phase ledge vault / pull-up animation smoothly.
+   */
+  _stepVault(dt) {
+    const vs = this.vaultState;
+    if (!vs) return;
+
+    const s = this.scale;
+    vs.elapsed += dt;
+    const u = Math.min(1, vs.elapsed / vs.duration);
+    vs.u = u;
+
+    const smoothstep = (t) => {
+      const c = Math.max(0, Math.min(1, t));
+      return c * c * (3 - 2 * c);
+    };
+
+    // Horizontal progress: stay outside wall during hop/grab, glide over lip during mantle
+    let tH;
+    if (u < 0.28) {
+      tH = 0.10 * smoothstep(u / 0.28);
+    } else if (u < 0.82) {
+      tH = 0.10 + 0.82 * smoothstep((u - 0.28) / 0.54);
+    } else {
+      tH = 0.92 + 0.08 * smoothstep((u - 0.82) / 0.18);
     }
 
-    const tryCandidate = (fOff, rOff, forceSample = false) => {
-      const step = this._stepGeodesic(fOff, rOff, 0);
-      const nextCarto = step.carto;
-      const sampled = (shouldSampleNow || forceSample)
-        ? this.world.sampleGroundHeight(nextCarto, exclude, this.feetHeight)
-        : undefined;
+    // Vertical progress: quick hop to grab -> smooth pull-up to ledge top -> settle solidly
+    let nextHeight;
+    if (u < 0.28) {
+      const k = u / 0.28;
+      const easeOut = 1 - (1 - k) * (1 - k);
+      nextHeight = Cesium.Math.lerp(vs.startHeight, vs.hangHeight, easeOut);
+    } else if (u < 0.80) {
+      const k = smoothstep((u - 0.28) / 0.52);
+      nextHeight = Cesium.Math.lerp(vs.hangHeight, vs.ledgeHeight, k);
+    } else {
+      nextHeight = vs.ledgeHeight;
+    }
 
-      if (!Number.isFinite(sampled)) {
-        return {
-          ok: true,
-          lonRad: nextCarto.longitude,
-          latRad: nextCarto.latitude,
-          nextForward: step.nextForward,
-          groundHeight: undefined,
-        };
+    // Shortest-arc longitude interpolation (antimeridian safe)
+    let dLon = vs.endLon - vs.startLon;
+    if (dLon > Math.PI) dLon -= Math.PI * 2;
+    if (dLon < -Math.PI) dLon += Math.PI * 2;
+
+    this.lonRad = vs.startLon + dLon * tH;
+    this.latRad = Cesium.Math.lerp(vs.startLat, vs.endLat, tH);
+    this.feetHeight = nextHeight;
+    this.targetGroundHeight = vs.ledgeHeight;
+    this.currentSpeedMs = 0;
+
+    // Update 3D articulated avatar with smooth 3-phase parkour pull-up pose
+    this.avatar.setFirstPersonMode(this.viewMode === '1p');
+    this.avatar.setVisible(true);
+    const { up, forward } = this._getSurfaceFrame();
+    this.avatar.update(
+      this.lonRad,
+      this.latRad,
+      this.feetHeight,
+      forward,
+      up,
+      this.walkPhase,
+      0,
+      0,
+      s,
+      { u }
+    );
+
+    // Subtle natural 1P eye dip while leaning forward over the ledge, straightening at stand-up
+    const mantleDip = this.viewMode === '1p'
+      ? -0.22 * s * Math.sin(Cesium.Math.clamp((u - 0.28) / 0.68, 0, 1) * Math.PI)
+      : 0;
+    this._applyCamera(0, mantleDip);
+
+    if (u >= 1) {
+      this.lonRad = vs.endLon;
+      this.latRad = vs.endLat;
+      this.feetHeight = vs.ledgeHeight;
+      this.targetGroundHeight = vs.ledgeHeight;
+      this.verticalVelocity = 0;
+      this.isGrounded = true;
+      this.hasGroundLock = true;
+      this.vaultState = null;
+    }
+  }
+
+  /**
+   * Attempts horizontal movement in camera-relative meters (forward, right).
+   * Enforces strict wall collision with forward shoulder clearance:
+   *  - Grounded: auto walk-up <= 1/3 player height (HUMAN.MAX_STEP_UP * scale = 60 cm at 180 cm)
+   *  - Airborne: clear ledges up to +26 cm above mid-air feet so jumping lands cleanly on top
+   *  - Taller obstacles: bump solidly and slide smoothly along wall (including angled walls)
+   */
+  _tryMoveWithWallSlide(dForward, dRight) {
+    const s = this.scale;
+    const exclude = this.avatar.getExcludedObjects();
+    const maxStep = (this.isGrounded ? HUMAN.MAX_STEP_UP : 0.26) * s;
+    const bodyRadius = HUMAN.BODY_RADIUS * s;
+
+    const tryCandidate = (fOff, rOff) => {
+      const dist = Math.hypot(fOff, rOff);
+      if (dist < 1e-6) return { ok: false };
+
+      // 1. Check forward shoulder/body clearance first so you bump BEFORE clipping inside walls!
+      const dirF = fOff / dist;
+      const dirR = rOff / dist;
+      const bodyStep = this._stepGeodesic(fOff + dirF * bodyRadius, rOff + dirR * bodyRadius, 0);
+      const bodyH = this.world.sampleGroundHeight(bodyStep.carto, exclude, this.feetHeight);
+      if (Number.isFinite(bodyH) && (bodyH - this.feetHeight) > maxStep) {
+        return { ok: false };
       }
 
-      const deltaH = sampled - this.feetHeight;
-      if (deltaH > maxStep) {
+      // 2. Check exact destination foot position
+      const footStep = this._stepGeodesic(fOff, rOff, 0);
+      const nextLon = footStep.carto.longitude;
+      const nextLat = footStep.carto.latitude;
+      const footH = this.world.sampleGroundHeight(footStep.carto, exclude, this.feetHeight);
+      if (Number.isFinite(footH) && (footH - this.feetHeight) > maxStep) {
         return { ok: false };
       }
 
       return {
         ok: true,
-        lonRad: nextCarto.longitude,
-        latRad: nextCarto.latitude,
-        nextForward: step.nextForward,
-        groundHeight: sampled,
+        lonRad: nextLon,
+        latRad: nextLat,
+        nextForward: footStep.nextForward,
+        groundHeight: Number.isFinite(footH) ? footH : undefined,
+        movedDist: dist,
       };
     };
 
-    // 1. Try full diagonal move
-    const full = tryCandidate(dForward, dRight, false);
-    if (full.ok) {
-      return { ...full, movedDist: Math.hypot(dForward, dRight) };
+    // 1. Try full intended movement
+    const full = tryCandidate(dForward, dRight);
+    if (full.ok) return full;
+
+    // 2. Slide along camera-forward axis (when moving diagonally)
+    if (Math.abs(dForward) > 0.0001 && Math.abs(dRight) > 0.0001) {
+      const slideF = tryCandidate(dForward, 0);
+      if (slideF.ok) return slideF;
     }
 
-    // 2. Slide along forward axis
-    const slideF = tryCandidate(dForward, 0, true);
-    if (slideF.ok && Math.abs(dForward) > 0.0001) {
-      return { ...slideF, movedDist: Math.abs(dForward) };
+    // 3. Slide along camera-right/strafe axis (when moving diagonally)
+    if (Math.abs(dRight) > 0.0001 && Math.abs(dForward) > 0.0001) {
+      const slideR = tryCandidate(0, dRight);
+      if (slideR.ok) return slideR;
     }
 
-    // 3. Slide along right/strafe axis
-    const slideR = tryCandidate(0, dRight, true);
-    if (slideR.ok && Math.abs(dRight) > 0.0001) {
-      return { ...slideR, movedDist: Math.abs(dRight) };
+    // 4. Smooth tangent wall-slide ONLY when hitting an angled wall (asymmetric sides).
+    // If hitting a wall head-on (both sides equal), stop squarely so you bump cleanly!
+    const speed = Math.hypot(dForward, dRight) * 0.65;
+    if (speed > 0.001) {
+      const baseAngle = Math.atan2(dRight, dForward);
+      const rightSlide = tryCandidate(Math.cos(baseAngle + 0.85) * speed, Math.sin(baseAngle + 0.85) * speed);
+      const leftSlide = tryCandidate(Math.cos(baseAngle - 0.85) * speed, Math.sin(baseAngle - 0.85) * speed);
+      if (rightSlide.ok && !leftSlide.ok) return rightSlide;
+      if (leftSlide.ok && !rightSlide.ok) return leftSlide;
     }
 
-    // Blocked on both axes
+    // Solidly blocked — bump into wall cleanly without moving or teleporting!
     return { lonRad: this.lonRad, latRad: this.latRad, nextForward: null, groundHeight: undefined, movedDist: 0 };
   }
 

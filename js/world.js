@@ -4,9 +4,9 @@
  * 1:1 Metric Demo Calibration Plaza, Sun/Lighting, Quality presets, and Geocoding.
  */
 
-import { DEMO_ORIGIN } from './config.js?v=35';
-import { CelestialBodies } from './celestial.js?v=35';
-import { createRealStarfieldSkyBox } from './starfield.js?v=35';
+import { DEMO_ORIGIN, HUMAN } from './config.js?v=36';
+import { CelestialBodies } from './celestial.js?v=36';
+import { createRealStarfieldSkyBox } from './starfield.js?v=36';
 
 const Cesium = window.Cesium;
 
@@ -955,12 +955,12 @@ export class WorldManager {
 
     for (const c of this.demoColliders) {
       if (e >= c.minE - pad && e <= c.maxE + pad && n >= c.minN - pad && n <= c.maxN + pad) {
-        if (c.topU <= currentFeetHeight + 1.25) {
+        if (c.topU <= currentFeetHeight + HUMAN.MAX_STEP_UP) {
           if (c.topU > highestWalkable) {
             highestWalkable = c.topU;
           }
         } else {
-          // Tall structure (wall/building)
+          // Tall structure (wall/building/ledge above 1/3 player height)
           if (blockedWall === null || c.topU > blockedWall) {
             blockedWall = c.topU;
           }
