@@ -4,7 +4,8 @@
  * 1:1 Metric Demo Calibration Plaza, Sun/Lighting, Quality presets, and Geocoding.
  */
 
-import { DEMO_ORIGIN } from './config.js?v=26';
+import { DEMO_ORIGIN } from './config.js?v=27';
+import { CelestialBodies } from './celestial.js?v=27';
 
 const Cesium = window.Cesium;
 
@@ -29,15 +30,21 @@ export class WorldManager {
     this._inSpaceStars = false;
     this._lastSolarUpdateMs = 0;
     this.lastSunElev = 0.5;
+    this.lastMoonElev = 0.0;
     this.sunEnu = { east: 0.5, north: -0.5, up: 0.7 };
+    this.moonEnu = { east: -0.5, north: 0.5, up: 0.2 };
     this.sunFixedDir = { x: 1, y: 0, z: 0 };
+    this.moonFixedDir = { x: -1, y: 0, z: 0 };
     this.overcastUnderDeck = 0.0;
     this.weatherHeightExclusions = [];
     this._excludedScratch = [];
     this._lastAdaptiveSSE = -1;
     this._sunInertialScratch = new Cesium.Cartesian3();
     this._sunFixedScratch = new Cesium.Cartesian3();
+    this._moonInertialScratch = new Cesium.Cartesian3();
+    this._moonFixedScratch = new Cesium.Cartesian3();
     this._icrfScratch = new Cesium.Matrix3();
+    this.celestial = null;
     this.tilesetShader = null;
     this.isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || window.innerWidth <= 768;
 
@@ -92,13 +99,14 @@ export class WorldManager {
     camera.constrainedAxis = undefined;
     this.updateFov();
 
-    // Starfield SkyBox, Sun, Moon & Dynamic Atmosphere
+    // Starfield SkyBox & Dynamic Atmosphere (custom CelestialBodies renders exact real-time Sun & Phased Moon)
     scene.skyBox = this._createStarfieldSkyBox();
     scene.skyBox.show = true;
     scene.skyAtmosphere.show = true;
     scene.skyAtmosphere.atmosphereLightIntensity = 18.0;
-    scene.sun.show = true;
-    scene.moon.show = true;
+    scene.sun.show = false;
+    scene.moon.show = false;
+    this.celestial = new CelestialBodies(this.viewer);
     scene.fog.enabled = true;
     scene.fog.density = 0.000024;
     scene.fog.screenSpaceErrorFactor = 2.5;
@@ -348,14 +356,47 @@ export class WorldManager {
     this._inSpaceStars = shouldForceSpaceStars;
 
     const nowMs = performance.now();
-    if (force || spaceChanged || nowMs - this._lastSolarUpdateMs > 2000) {
+    if (force || spaceChanged || nowMs - this._lastSolarUpdateMs > 1000) {
       this._lastSolarUpdateMs = nowMs;
       this._updateAtmosphereAndLighting();
     }
   }
 
+  /**
+   * Update exact real-world Sun & Phased Moon billboards AFTER camera.setView()
+   * so they align to the exact current-frame camera with zero 1-frame jitter.
+   */
+  updateCelestial(playerScale) {
+    if (this.celestial) {
+      this.celestial.update(
+        this.sunFixedDir,
+        this.moonFixedDir,
+        this.lastSunElev,
+        this.lastMoonElev,
+        playerScale,
+        this.overcastUnderDeck
+      );
+    }
+  }
+
+  getCelestialTelemetry() {
+    const toAltAz = (enu) => {
+      const altDeg = Cesium.Math.toDegrees(Math.asin(Cesium.Math.clamp(enu.up, -1, 1)));
+      const azDeg = ((Cesium.Math.toDegrees(Math.atan2(enu.east, enu.north)) % 360) + 360) % 360;
+      return { altDeg: Number(altDeg.toFixed(1)), azDeg: Number(azDeg.toFixed(1)) };
+    };
+    return {
+      sun: toAltAz(this.sunEnu),
+      moon: toAltAz(this.moonEnu),
+    };
+  }
+
   setWeatherExclusions(primitives) {
-    this.weatherHeightExclusions = Array.isArray(primitives) ? primitives.filter(Boolean) : [];
+    const list = Array.isArray(primitives) ? primitives.filter(Boolean) : [];
+    if (this.celestial) {
+      for (const p of this.celestial.getPrimitives()) list.push(p);
+    }
+    this.weatherHeightExclusions = list;
   }
 
   /**
@@ -372,14 +413,18 @@ export class WorldManager {
   }
 
   /**
-   * Compute exact real-world solar elevation sin(altitude) and local ENU sun vector
-   * at (currentLatRad, currentLonRad) using Cesium's astronomical ephemeris.
+   * Compute exact real-world astronomical Sun & Moon positions in ECEF and local ENU
+   * at (currentLatRad, currentLonRad) using Cesium's Simon1994 ephemeris for live UTC time.
    */
   _computeRealSunElevation() {
     const now = this.viewer.clock.currentTime || Cesium.JulianDate.now();
     const sunInertial = Cesium.Simon1994PlanetaryPositions.computeSunPositionInEarthInertialFrame(
       now,
       this._sunInertialScratch
+    );
+    const moonInertial = Cesium.Simon1994PlanetaryPositions.computeMoonPositionInEarthInertialFrame(
+      now,
+      this._moonInertialScratch
     );
 
     const icrfToFixed =
@@ -398,6 +443,16 @@ export class WorldManager {
     this.sunFixedDir.y = sunFixed.y;
     this.sunFixedDir.z = sunFixed.z;
 
+    const moonFixed = Cesium.Matrix3.multiplyByVector(
+      icrfToFixed,
+      moonInertial,
+      this._moonFixedScratch
+    );
+    Cesium.Cartesian3.normalize(moonFixed, moonFixed);
+    this.moonFixedDir.x = moonFixed.x;
+    this.moonFixedDir.y = moonFixed.y;
+    this.moonFixedDir.z = moonFixed.z;
+
     const sinLat = Math.sin(this.currentLatRad);
     const cosLat = Math.cos(this.currentLatRad);
     const sinLon = Math.sin(this.currentLonRad);
@@ -415,15 +470,18 @@ export class WorldManager {
     const northY = -sinLat * sinLon;
     const northZ = cosLat;
 
-    const upDot = upX * sunFixed.x + upY * sunFixed.y + upZ * sunFixed.z;
-    const eastDot = eastX * sunFixed.x + eastY * sunFixed.y + eastZ * sunFixed.z;
-    const northDot = northX * sunFixed.x + northY * sunFixed.y + northZ * sunFixed.z;
+    const sunUpDot = upX * sunFixed.x + upY * sunFixed.y + upZ * sunFixed.z;
+    this.sunEnu.east = eastX * sunFixed.x + eastY * sunFixed.y + eastZ * sunFixed.z;
+    this.sunEnu.north = northX * sunFixed.x + northY * sunFixed.y + northZ * sunFixed.z;
+    this.sunEnu.up = sunUpDot;
 
-    this.sunEnu.east = eastDot;
-    this.sunEnu.north = northDot;
-    this.sunEnu.up = upDot;
+    const moonUpDot = upX * moonFixed.x + upY * moonFixed.y + upZ * moonFixed.z;
+    this.moonEnu.east = eastX * moonFixed.x + eastY * moonFixed.y + eastZ * moonFixed.z;
+    this.moonEnu.north = northX * moonFixed.x + northY * moonFixed.y + northZ * moonFixed.z;
+    this.moonEnu.up = moonUpDot;
+    this.lastMoonElev = moonUpDot;
 
-    return upDot;
+    return sunUpDot;
   }
 
   _updateAtmosphereAndLighting() {

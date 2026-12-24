@@ -9,13 +9,13 @@ import {
   DEMO_ORIGIN,
   PRESET_LOCATIONS,
   STORAGE_KEYS,
-} from './config.js?v=26';
-import { WorldManager } from './world.js?v=26';
-import { HumanAvatar } from './avatar.js?v=26';
-import { PlayerController } from './player.js?v=26';
-import { InputController } from './controls.js?v=26';
-import { WeatherManager } from './weather.js?v=26';
-import { MultiplayerManager, PLAYER_COLORS } from './multiplayer.js?v=26';
+} from './config.js?v=27';
+import { WorldManager } from './world.js?v=27';
+import { HumanAvatar } from './avatar.js?v=27';
+import { PlayerController } from './player.js?v=27';
+import { InputController } from './controls.js?v=27';
+import { WeatherManager } from './weather.js?v=27';
+import { MultiplayerManager, PLAYER_COLORS } from './multiplayer.js?v=27';
 
 class WalkTheWorldApp {
   constructor() {
@@ -739,6 +739,7 @@ class WalkTheWorldApp {
 
       const inputState = this.input.pollFrameInput();
       this.player.update(dt, inputState);
+      this.world.updateCelestial(this.player.scale);
       this.weather.update(
         dt,
         this.world.lastSunElev,

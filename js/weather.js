@@ -255,27 +255,31 @@ czm_material czm_getMaterial(czm_materialInput materialInput) {
   vec3 sunDir = normalize(vec3(u_sunX, u_sunY, u_sunZ));
   float sunDot = dot(surfN, sunDir);
 
-  float dayF = clamp((sunDot + 0.10) / 0.34, 0.0, 1.0);
-  float twiF = exp(-pow((sunDot - 0.02) / 0.14, 2.0));
+  // High-contrast NASA-style satellite cloud brightness so clouds pop crisply over dark oceans!
+  float dayF = clamp((sunDot + 0.18) / 0.28, 0.0, 1.0);
+  float twiF = exp(-pow((sunDot + 0.02) / 0.15, 2.0));
 
-  // Sunlit bright satellite-white clouds, storm cores extra dense pearl-white, soft blue shading
-  vec3 cloudBase = mix(vec3(0.88, 0.92, 0.97), vec3(1.0, 0.996, 0.99), smoothstep(0.25, 0.85, detail + rain * 0.35));
-  vec3 dayLight = vec3(1.0, 0.99, 0.98);
-  vec3 nightLight = vec3(0.11, 0.15, 0.24);
-  vec3 twiLight = vec3(1.08, 0.66, 0.42);
+  // Pure bright cotton-white albedo (never muddy blue-grey blending into water)
+  vec3 cloudBase = mix(vec3(0.95, 0.97, 1.0), vec3(1.0, 1.0, 1.0), smoothstep(0.20, 0.80, detail + rain * 0.35));
+  vec3 dayLight = vec3(1.0, 1.0, 1.0);
+  // Silvery moonlit cloud visibility on the night hemisphere so storms remain clearly distinguishable from ocean
+  vec3 nightLight = vec3(0.42, 0.46, 0.54);
+  vec3 twiLight = vec3(1.06, 0.88, 0.74);
 
   vec3 env = mix(nightLight, dayLight, dayF);
-  env = mix(env, twiLight, twiF * 0.68);
+  env = mix(env, twiLight, twiF * 0.55);
 
-  // Subtle icy-cyan tint on heavy live radar precipitation cores visible from orbit
   vec3 finalCol = cloudBase * env;
-  finalCol = mix(finalCol, vec3(0.84, 0.92, 1.0) * env, clamp(rain * 0.32, 0.0, 0.32));
+  // Bright dense white-silver storm cores on live precipitation radar
+  finalCol = mix(finalCol, vec3(1.0, 0.99, 0.97) * max(env, vec3(0.58)), clamp(rain * 0.45, 0.0, 0.45));
 
   // Gently soften polar distortion right at exact ±90° poles
-  float poleFade = smoothstep(0.0, 0.04, st.y) * smoothstep(1.0, 0.96, st.y);
+  float poleFade = smoothstep(0.0, 0.035, st.y) * smoothstep(1.0, 0.965, st.y);
 
+  // Stronger opaque cloud body so clouds stand out brightly above dark blue oceans
+  float finalAlpha = clamp(pow(cloudDensity, 0.78) * u_globalAlpha * (0.65 + 0.35 * poleFade) * 0.98, 0.0, 0.97);
   material.diffuse = clamp(finalCol, 0.0, 1.0);
-  material.alpha = clamp(cloudDensity * u_globalAlpha * (0.55 + 0.45 * poleFade) * 0.92, 0.0, 0.92);
+  material.alpha = finalAlpha;
   return material;
 }
 `;
@@ -1110,18 +1114,7 @@ export class WeatherManager {
         return;
       }
 
-      const radii = new Cesium.Cartesian3(
-        Cesium.Ellipsoid.WGS84.radii.x + 14000,
-        Cesium.Ellipsoid.WGS84.radii.y + 14000,
-        Cesium.Ellipsoid.WGS84.radii.z + 14000
-      );
-
-      const geometry = new Cesium.EllipsoidGeometry({
-        radii,
-        stackPartitions: this.isMobile ? 32 : 48,
-        slicePartitions: this.isMobile ? 64 : 96,
-        vertexFormat: Cesium.MaterialAppearance.MaterialSupport.TEXTURED.vertexFormat,
-      });
+      const geometry = this._createGlobalSphereGeometry(14000);
 
       const sunFixed = this.world?.sunFixedDir || { x: 1, y: 0, z: 0 };
       this.globalMaterial = new Cesium.Material({
@@ -1167,6 +1160,95 @@ export class WeatherManager {
       console.warn('Global weather sphere fetch fallback:', err);
       this._globalFetchStarted = false;
     }
+  }
+
+  /**
+   * Build an exact WGS84 global cloud sphere with guaranteed equirectangular UV alignment:
+   *   st.x = 0 -> lon -180°, st.x = 0.5 -> lon 0° (Prime Meridian), st.x = 1 -> lon +180°
+   *   st.y = 0 -> lat -90° (South Pole), st.y = 1 -> lat +90° (North Pole)
+   * Eliminates Cesium EllipsoidGeometry's 180° prime-meridian clock offset so global clouds
+   * AND sunlit day/night shading align to the exact degree with real continents & oceans!
+   */
+  _createGlobalSphereGeometry(altM = 14000) {
+    const stacks = this.isMobile ? 32 : 48;
+    const slices = this.isMobile ? 64 : 96;
+    const cols = slices + 1;
+    const rows = stacks + 1;
+    const vertCount = cols * rows;
+
+    const positions = new Float64Array(vertCount * 3);
+    const normals = new Float32Array(vertCount * 3);
+    const sts = new Float32Array(vertCount * 2);
+
+    const posScratch = new Cesium.Cartesian3();
+    const nrmScratch = new Cesium.Cartesian3();
+    let pIdx = 0;
+    let nIdx = 0;
+    let stIdx = 0;
+
+    for (let i = 0; i <= stacks; i++) {
+      const v = i / stacks;
+      const lat = -Math.PI * 0.5 + v * Math.PI;
+      for (let j = 0; j <= slices; j++) {
+        const u = j / slices;
+        const lon = -Math.PI + u * Math.PI * 2;
+
+        Cesium.Cartesian3.fromRadians(lon, lat, altM, Cesium.Ellipsoid.WGS84, posScratch);
+        Cesium.Ellipsoid.WGS84.geodeticSurfaceNormal(posScratch, nrmScratch);
+
+        positions[pIdx++] = posScratch.x;
+        positions[pIdx++] = posScratch.y;
+        positions[pIdx++] = posScratch.z;
+
+        normals[nIdx++] = nrmScratch.x;
+        normals[nIdx++] = nrmScratch.y;
+        normals[nIdx++] = nrmScratch.z;
+
+        sts[stIdx++] = u;
+        sts[stIdx++] = v;
+      }
+    }
+
+    const indices = new Uint16Array(stacks * slices * 6);
+    let idx = 0;
+    for (let i = 0; i < stacks; i++) {
+      for (let j = 0; j < slices; j++) {
+        const a = i * cols + j;
+        const b = a + 1;
+        const c = a + cols;
+        const d = c + 1;
+        // Outward-facing CCW winding (visible from outside with BACK-face culling)
+        indices[idx++] = a;
+        indices[idx++] = b;
+        indices[idx++] = d;
+        indices[idx++] = a;
+        indices[idx++] = d;
+        indices[idx++] = c;
+      }
+    }
+
+    return new Cesium.Geometry({
+      attributes: {
+        position: new Cesium.GeometryAttribute({
+          componentDatatype: Cesium.ComponentDatatype.DOUBLE,
+          componentsPerAttribute: 3,
+          values: positions,
+        }),
+        normal: new Cesium.GeometryAttribute({
+          componentDatatype: Cesium.ComponentDatatype.FLOAT,
+          componentsPerAttribute: 3,
+          values: normals,
+        }),
+        st: new Cesium.GeometryAttribute({
+          componentDatatype: Cesium.ComponentDatatype.FLOAT,
+          componentsPerAttribute: 2,
+          values: sts,
+        }),
+      },
+      indices,
+      primitiveType: Cesium.PrimitiveType.TRIANGLES,
+      boundingSphere: Cesium.BoundingSphere.fromVertices(positions),
+    });
   }
 
   /**
