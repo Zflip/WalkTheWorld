@@ -9,14 +9,15 @@ import {
   DEMO_ORIGIN,
   PRESET_LOCATIONS,
   STORAGE_KEYS,
-} from './config.js?v=29';
-import { WorldManager } from './world.js?v=29';
-import { HumanAvatar } from './avatar.js?v=29';
-import { PlayerController } from './player.js?v=29';
-import { InputController } from './controls.js?v=29';
-import { WeatherManager } from './weather.js?v=29';
-import { MultiplayerManager, PLAYER_COLORS } from './multiplayer.js?v=29';
-import { CountryBordersManager } from './borders.js?v=29';
+} from './config.js?v=30';
+import { WorldManager } from './world.js?v=30';
+import { HumanAvatar } from './avatar.js?v=30';
+import { PlayerController } from './player.js?v=30';
+import { InputController } from './controls.js?v=30';
+import { WeatherManager } from './weather.js?v=30';
+import { MultiplayerManager, PLAYER_COLORS } from './multiplayer.js?v=30';
+import { CountryBordersManager } from './borders.js?v=30';
+import { VehicleManager } from './vehicles.js?v=30';
 
 class WalkTheWorldApp {
   constructor() {
@@ -25,6 +26,7 @@ class WalkTheWorldApp {
     this.player = new PlayerController(this.world, this.avatar);
     this.weather = new WeatherManager(this.world.viewer, this.world);
     this.borders = new CountryBordersManager(this.world.viewer, this.world);
+    this.vehicles = new VehicleManager(this.world.viewer, this.world);
     this.multiplayer = new MultiplayerManager(this.world.viewer, this.world, {
       onStateChange: () => this._syncMultiplayerUI(),
     });
@@ -35,7 +37,14 @@ class WalkTheWorldApp {
     this.currentPlaceName = DEMO_ORIGIN.name;
 
     this.input = new InputController(this.world.viewer.canvas, {
-      onLook: (dYaw, dPitch) => this.player.addLookDelta(dYaw, dPitch),
+      onLook: (dYaw, dPitch) => {
+        if (this.vehicles.isDriving()) {
+          this.vehicles.addLookDelta(dYaw, dPitch);
+        } else {
+          this.player.addLookDelta(dYaw, dPitch);
+        }
+      },
+      onInteractVehicle: () => this._handleInteractVehicle(),
       onToggleView: () => this._handleToggleView(),
       onToggleFly: () => this._handleToggleFly(),
       onSnapGround: () => this._handleSnapGround(),
@@ -74,6 +83,18 @@ class WalkTheWorldApp {
     this.elStatusToast = document.getElementById('statusToast');
     this.elStatusToastText = document.getElementById('statusToastText');
     this.btnDropNow = document.getElementById('btnDropNow');
+
+    // Vehicle prompt & driving dashboard HUD
+    this.btnVehiclePrompt = document.getElementById('vehiclePrompt');
+    this.elVehiclePromptText = document.getElementById('vehiclePromptText');
+    this.elDriveHud = document.getElementById('driveHud');
+    this.elDriveSpeedVal = document.getElementById('driveSpeedVal');
+    this.elDriveCarName = document.getElementById('driveCarName');
+    this.elDriveDriftBadge = document.getElementById('driveDriftBadge');
+    this.elDriveGearBadge = document.getElementById('driveGearBadge');
+    this.elDriveRpmFill = document.getElementById('driveRpmFill');
+    this.btnDriveCam = document.getElementById('btnDriveCam');
+    this.btnDriveExit = document.getElementById('btnDriveExit');
 
     // Top HUD buttons
     this.btnLocation = document.getElementById('btnLocation');
@@ -130,6 +151,7 @@ class WalkTheWorldApp {
     this.inputSearchPlace = document.getElementById('inputSearchPlace');
     this.elSearchFeedback = document.getElementById('searchFeedback');
     this.btnMyLocation = document.getElementById('btnMyLocation');
+    this.btnSpawnCarModal = document.getElementById('btnSpawnCarModal');
     this.btnSnapGroundModal = document.getElementById('btnSnapGroundModal');
     this.elPresetGrid = document.getElementById('presetGrid');
 
@@ -156,6 +178,9 @@ class WalkTheWorldApp {
     this.btnFlyMode.addEventListener('click', () => this._handleToggleFly());
     this.btnApiSettings.addEventListener('click', () => this.openSetupModal());
     this.btnDropNow.addEventListener('click', () => this.player.snapToGround());
+    this.btnVehiclePrompt.addEventListener('click', () => this._handleInteractVehicle());
+    this.btnDriveCam.addEventListener('click', () => this._handleToggleView());
+    this.btnDriveExit.addEventListener('click', () => this._handleInteractVehicle());
 
     // Events: Multiplayer modal
     this.btnCloseMp.addEventListener('click', () => this.closeModals());
@@ -229,6 +254,18 @@ class WalkTheWorldApp {
       this._handleSearchPlace();
     });
     this.btnMyLocation.addEventListener('click', () => this._handleMyGpsLocation());
+    this.btnSpawnCarModal.addEventListener('click', () => {
+      this.closeModals();
+      if (this.vehicles.isDriving()) this._handleInteractVehicle();
+      this.player.resetToHumanSize();
+      const car = this.vehicles.spawnCarInFrontOfPlayer(this.player);
+      if (car) {
+        this._setStatusToast(`Spawned ${car.preset.label} ahead — walk up & press E to drive!`, false);
+        setTimeout(() => {
+          if (!this.player.landingState) this._setStatusToast(null);
+        }, 2600);
+      }
+    });
     this.btnSnapGroundModal.addEventListener('click', () => {
       this.closeModals();
       this._handleSnapGround();
@@ -432,6 +469,7 @@ class WalkTheWorldApp {
         this.elPlaceName.textContent = lateLoc.name;
         this.player.teleport(lateLoc.lat, lateLoc.lon, 0, lateLoc.approxHeight);
         this.weather.maybeUpdateForLocation(lateLoc.lat, lateLoc.lon, lateLoc.approxHeight, true);
+        this.vehicles.maybeSpawnNear(lateLoc.lat, lateLoc.lon, lateLoc.approxHeight, true);
         this._resolvePlaceLabel(lateLoc.lat, lateLoc.lon);
       }
     });
@@ -488,6 +526,7 @@ class WalkTheWorldApp {
     this.closeModals();
     this.player.teleport(loc.lat, loc.lon, loc.headingDeg || 0, loc.approxHeight ?? 15);
     this.weather.maybeUpdateForLocation(loc.lat, loc.lon, loc.approxHeight ?? 15, true);
+    this.vehicles.maybeSpawnNear(loc.lat, loc.lon, loc.approxHeight ?? 15, true);
   }
 
   openSetupModal() {
@@ -668,8 +707,14 @@ class WalkTheWorldApp {
     this.currentPlaceName = loc.name;
     this.elPlaceName.textContent = loc.name;
     this.closeModals();
+    if (this.vehicles.isDriving()) {
+      this.vehicles.forceExit();
+      this.input.setDrivingMode(false);
+      this.elDriveHud.classList.add('hidden');
+    }
     this.player.teleport(loc.lat, loc.lon, loc.headingDeg || 0, loc.approxHeight ?? 20);
     this.weather.maybeUpdateForLocation(loc.lat, loc.lon, loc.approxHeight ?? 20, true);
+    this.vehicles.maybeSpawnNear(loc.lat, loc.lon, loc.approxHeight ?? 20, true);
   }
 
   async _handleSearchPlace() {
@@ -729,13 +774,36 @@ class WalkTheWorldApp {
     );
   }
 
+  _handleInteractVehicle() {
+    if (!this.hasStarted) return;
+    const res = this.vehicles.toggleEnterExit(this.player);
+    if (!res) return;
+    const driving = res.action === 'entered';
+    this.input.setDrivingMode(driving);
+    this.elDriveHud.classList.toggle('hidden', !driving);
+    if (driving) {
+      this.btnVehiclePrompt.classList.add('hidden');
+      this.elDriveCarName.textContent = res.car.preset.label;
+      this.elViewModeLabel.textContent = this.vehicles.cameraMode === 'chase' ? '3P' : '1P';
+    } else {
+      this.elViewModeLabel.textContent = this.player.viewMode === '1p' ? '1P' : '3P';
+    }
+  }
+
   _handleToggleView() {
+    if (this.vehicles.isDriving()) {
+      const cam = this.vehicles.toggleCameraMode();
+      this.elViewModeLabel.textContent = cam === 'chase' ? '3P' : '1P';
+      this.btnViewMode.classList.toggle('active', cam === 'chase');
+      return;
+    }
     const mode = this.player.toggleViewMode();
     this.elViewModeLabel.textContent = mode === '1p' ? '1P' : '3P';
     this.btnViewMode.classList.toggle('active', mode === '3p');
   }
 
   _handleToggleFly() {
+    if (this.vehicles.isDriving()) return;
     const isFly = this.player.toggleFlyMode();
     this.elFlyModeLabel.textContent = isFly ? '🛸' : '🚶';
     this.btnFlyMode.classList.toggle('active', isFly);
@@ -767,7 +835,10 @@ class WalkTheWorldApp {
       if (!this.hasStarted) return;
 
       const inputState = this.input.pollFrameInput();
-      this.player.update(dt, inputState);
+      if (!this.vehicles.isDriving()) {
+        this.player.update(dt, inputState);
+      }
+      this.vehicles.update(dt, inputState, this.player);
       this.world.updateCelestial(this.player.scale);
       this.weather.update(
         dt,
@@ -816,11 +887,31 @@ class WalkTheWorldApp {
           mpUiTimer = 0;
         }
 
-        // Re-sync real-time radar clouds if player walks > 12 km across the map
+        // Update vehicle nearby prompt & live driving dashboard HUD
+        const driveTel = this.vehicles.getDriveTelemetry();
+        if (driveTel) {
+          this.elDriveSpeedVal.textContent = String(driveTel.speedKmh);
+          this.elDriveGearBadge.textContent = driveTel.gear;
+          this.elDriveRpmFill.style.width = `${Math.round(10 + driveTel.rpmFrac * 90)}%`;
+          this.elDriveDriftBadge.classList.toggle('hidden', !driveTel.isDrifting);
+        } else if (this.vehicles.nearbyCar) {
+          const isTouch = this.input.shouldShowTouchUI();
+          this.elVehiclePromptText.textContent = isTouch
+            ? `Tap to Drive ${this.vehicles.nearbyCar.preset.label}`
+            : `Press E to Drive ${this.vehicles.nearbyCar.preset.label}`;
+          this.btnVehiclePrompt.classList.remove('hidden');
+        } else {
+          this.btnVehiclePrompt.classList.add('hidden');
+        }
+
+        // Re-sync real-time radar clouds & roadside cars as player travels across the map
         weatherCheckTimer += 0.08;
         if (weatherCheckTimer >= 3.0) {
           weatherCheckTimer = 0;
           this.weather.maybeUpdateForLocation(t.latDeg, t.lonDeg, Math.max(0, t.elevationM));
+          if (this.player.scale <= 3.0) {
+            this.vehicles.maybeSpawnNear(t.latDeg, t.lonDeg, Math.max(0, t.elevationM));
+          }
         }
       }
     };

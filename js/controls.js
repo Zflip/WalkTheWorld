@@ -44,6 +44,10 @@ export class InputController {
     // Mobile button states
     this.mobileSprint = false;
     this.mobileJumpHeld = false;
+    this.mobileGasHeld = false;
+    this.mobileBrakeHeld = false;
+    this.mobileDriftHeld = false;
+    this.inVehicle = false;
     this._scaleHoldTimer = null;
 
     // Pause input when a modal is open
@@ -80,6 +84,9 @@ export class InputController {
       this.joyPointerId = null;
       this.lookPointerId = null;
       this.mobileJumpHeld = false;
+      this.mobileGasHeld = false;
+      this.mobileBrakeHeld = false;
+      this.mobileDriftHeld = false;
       this._stopScaleHold();
       this._resetJoystickVisual();
       if (document.pointerLockElement === this.canvas) {
@@ -98,13 +105,37 @@ export class InputController {
     return this.isTouchDevice || this.forceTouch;
   }
 
+  setDrivingMode(inVehicle) {
+    this.inVehicle = Boolean(inVehicle);
+    this.mobileJumpHeld = false;
+    this.mobileGasHeld = false;
+    this.mobileBrakeHeld = false;
+    this.mobileDriftHeld = false;
+    this._stopScaleHold();
+
+    if (this.inVehicle) {
+      this.btnMobShrink.innerHTML = '<span>🚪</span><small>Exit</small>';
+      this.btnMobGrow.innerHTML = '<span>💨</span><small>Drift</small>';
+      this.btnMobSprint.innerHTML = '<span>🛑</span><small>Brake</small>';
+      this.btnMobJump.innerHTML = '<span>🔥</span><small>Gas</small>';
+      this.btnMobSprint.classList.remove('active');
+    } else {
+      this.btnMobShrink.innerHTML = '<span>➖</span><small>Smaller</small>';
+      this.btnMobGrow.innerHTML = '<span>➕</span><small>Larger</small>';
+      this.btnMobSprint.innerHTML = '<span>⚡</span><small>Run</small>';
+      this.btnMobJump.innerHTML = '<span>⬆️</span><small>Jump</small>';
+      this.btnMobSprint.classList.toggle('active', this.mobileSprint);
+    }
+    this.refreshControlVisibility();
+  }
+
   refreshControlVisibility() {
     const showTouch = !this.paused && this.shouldShowTouchUI();
     const showDesktop = !this.paused && !this.shouldShowTouchUI();
 
     this.elMobileControls.classList.toggle('hidden', !showTouch);
-    this.elDesktopHint.classList.toggle('hidden', !showDesktop || this.isPointerLocked);
-    this.elCrosshair.classList.toggle('hidden', !this.isPointerLocked || this.paused);
+    this.elDesktopHint.classList.toggle('hidden', !showDesktop || this.isPointerLocked || this.inVehicle);
+    this.elCrosshair.classList.toggle('hidden', !this.isPointerLocked || this.paused || this.inVehicle);
   }
 
   _bindDesktopEvents() {
@@ -120,6 +151,7 @@ export class InputController {
 
       if (!this.keys.has(code)) {
         if (code === 'Space') this.jumpQueued = true;
+        if (code === 'KeyE') this.callbacks.onInteractVehicle?.();
         if (code === 'KeyV') this.callbacks.onToggleView?.();
         if (code === 'KeyF') this.callbacks.onToggleFly?.();
         if (code === 'KeyG') this.callbacks.onSnapGround?.();
@@ -127,11 +159,13 @@ export class InputController {
         if (code === 'KeyR') this.callbacks.onResetSize?.();
       }
 
-      // Allow holding or tapping [ / - to shrink and ] / = to grow
-      if (code === 'BracketRight' || code === 'Equal' || code === 'NumpadAdd') {
-        this.callbacks.onScaleStep?.(1.6);
-      } else if (code === 'BracketLeft' || code === 'Minus' || code === 'NumpadSubtract') {
-        this.callbacks.onScaleStep?.(1 / 1.6);
+      // Allow holding or tapping [ / - to shrink and ] / = to grow (on foot only)
+      if (!this.inVehicle) {
+        if (code === 'BracketRight' || code === 'Equal' || code === 'NumpadAdd') {
+          this.callbacks.onScaleStep?.(1.6);
+        } else if (code === 'BracketLeft' || code === 'Minus' || code === 'NumpadSubtract') {
+          this.callbacks.onScaleStep?.(1 / 1.6);
+        }
       }
 
       this.keys.add(code);
@@ -208,9 +242,9 @@ export class InputController {
       this.isMouseDragging = false;
     });
 
-    // Mouse wheel smoothly grows (scroll up) / shrinks (scroll down) on the fly!
+    // Mouse wheel smoothly grows (scroll up) / shrinks (scroll down) on foot
     this.canvas.addEventListener('wheel', (e) => {
-      if (this.paused) return;
+      if (this.paused || this.inVehicle) return;
       e.preventDefault();
       const factor = e.deltaY < 0 ? 1.32 : 1 / 1.32;
       this.callbacks.onScaleStep?.(factor);
@@ -321,34 +355,67 @@ export class InputController {
     this.elLookZone.addEventListener('pointerup', endLook);
     this.elLookZone.addEventListener('pointercancel', endLook);
 
-    // --- Mobile Action Buttons ---
+    // --- Mobile Action Buttons (adapt seamlessly between On-Foot and Driving!) ---
     this.btnMobJump.addEventListener('pointerdown', (e) => {
       e.preventDefault();
       e.stopPropagation();
-      this.jumpQueued = true;
-      this.mobileJumpHeld = true;
+      if (this.inVehicle) {
+        this.mobileGasHeld = true;
+        this.btnMobJump.classList.add('active');
+      } else {
+        this.jumpQueued = true;
+        this.mobileJumpHeld = true;
+      }
     });
-    const endJump = () => { this.mobileJumpHeld = false; };
+    const endJump = () => {
+      this.mobileJumpHeld = false;
+      this.mobileGasHeld = false;
+      this.btnMobJump.classList.remove('active');
+    };
     this.btnMobJump.addEventListener('pointerup', endJump);
     this.btnMobJump.addEventListener('pointercancel', endJump);
+    this.btnMobJump.addEventListener('pointerleave', endJump);
 
     this.btnMobSprint.addEventListener('pointerdown', (e) => {
       e.preventDefault();
       e.stopPropagation();
-      this.mobileSprint = !this.mobileSprint;
-      this.btnMobSprint.classList.toggle('active', this.mobileSprint);
+      if (this.inVehicle) {
+        this.mobileBrakeHeld = true;
+        this.btnMobSprint.classList.add('active');
+      } else {
+        this.mobileSprint = !this.mobileSprint;
+        this.btnMobSprint.classList.toggle('active', this.mobileSprint);
+      }
     });
+    const endSprintBrake = () => {
+      if (this.inVehicle) {
+        this.mobileBrakeHeld = false;
+        this.btnMobSprint.classList.remove('active');
+      }
+    };
+    this.btnMobSprint.addEventListener('pointerup', endSprintBrake);
+    this.btnMobSprint.addEventListener('pointercancel', endSprintBrake);
+    this.btnMobSprint.addEventListener('pointerleave', endSprintBrake);
 
-    // Mobile Grow & Shrink buttons: tap for a quick step, or press-and-hold to scale smoothly!
-    const bindHoldScale = (btn, tapFactor, holdFactor) => {
+    // Mobile Grow/Shrink (on foot) OR Drift/Exit (when driving)
+    const bindHoldScale = (btn, tapFactor, holdFactor, isGrowBtn) => {
       const start = (e) => {
         e.preventDefault();
         e.stopPropagation();
+        if (this.inVehicle) {
+          if (isGrowBtn) {
+            this.mobileDriftHeld = true;
+            btn.classList.add('active');
+          } else {
+            this.callbacks.onInteractVehicle?.();
+          }
+          return;
+        }
         this._stopScaleHold();
         btn.classList.add('active');
         this.callbacks.onScaleStep?.(tapFactor);
         this._scaleHoldTimer = setInterval(() => {
-          if (this.paused) {
+          if (this.paused || this.inVehicle) {
             this._stopScaleHold();
             return;
           }
@@ -357,6 +424,9 @@ export class InputController {
       };
       const stop = (e) => {
         if (e) e.stopPropagation();
+        if (this.inVehicle && isGrowBtn) {
+          this.mobileDriftHeld = false;
+        }
         btn.classList.remove('active');
         this._stopScaleHold();
       };
@@ -366,8 +436,8 @@ export class InputController {
       btn.addEventListener('pointerleave', stop);
     };
 
-    bindHoldScale(this.btnMobGrow, 1.7, 1.24);
-    bindHoldScale(this.btnMobShrink, 1 / 1.7, 1 / 1.24);
+    bindHoldScale(this.btnMobGrow, 1.7, 1.24, true);
+    bindHoldScale(this.btnMobShrink, 1 / 1.7, 1 / 1.24, false);
   }
 
   _stopScaleHold() {
@@ -426,6 +496,8 @@ export class InputController {
         crouch: false,
         jumpPressed: false,
         jumpHeld: false,
+        driveThrottle: 0,
+        driveBrake: 0,
       };
     }
 
@@ -438,6 +510,15 @@ export class InputController {
 
     const forward = Math.max(-1, Math.min(1, kbFwd + this.joyY));
     const right = Math.max(-1, Math.min(1, kbRight + this.joyX));
+
+    const driveThrottle = Math.max(
+      0,
+      Math.min(1, (kbFwd > 0 ? 1 : 0) + (this.joyY > 0.15 ? this.joyY : 0) + (this.mobileGasHeld ? 1 : 0))
+    );
+    const driveBrake = Math.max(
+      0,
+      Math.min(1, (kbFwd < 0 ? 1 : 0) + (this.joyY < -0.15 ? -this.joyY : 0) + (this.mobileBrakeHeld ? 1 : 0))
+    );
 
     const sprint =
       this.keys.has('ShiftLeft') ||
@@ -452,8 +533,8 @@ export class InputController {
 
     const jumpPressed = this.jumpQueued;
     this.jumpQueued = false;
-    const jumpHeld = this.keys.has('Space') || this.mobileJumpHeld;
+    const jumpHeld = this.keys.has('Space') || this.mobileJumpHeld || this.mobileDriftHeld;
 
-    return { forward, right, sprint, crouch, jumpPressed, jumpHeld };
+    return { forward, right, sprint, crouch, jumpPressed, jumpHeld, driveThrottle, driveBrake };
   }
 }

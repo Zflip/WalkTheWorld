@@ -4,9 +4,9 @@
  * 1:1 Metric Demo Calibration Plaza, Sun/Lighting, Quality presets, and Geocoding.
  */
 
-import { DEMO_ORIGIN } from './config.js?v=29';
-import { CelestialBodies } from './celestial.js?v=29';
-import { createRealStarfieldSkyBox } from './starfield.js?v=29';
+import { DEMO_ORIGIN } from './config.js?v=30';
+import { CelestialBodies } from './celestial.js?v=30';
+import { createRealStarfieldSkyBox } from './starfield.js?v=30';
 
 const Cesium = window.Cesium;
 
@@ -322,16 +322,19 @@ export class WorldManager {
     if (this.celestial) {
       for (const p of this.celestial.getPrimitives()) list.push(p);
     }
+    this.extraHeightExclusions = this.extraHeightExclusions.filter((p) => p && !p.isDestroyed?.());
     for (const p of this.extraHeightExclusions) {
-      if (p) list.push(p);
+      list.push(p);
     }
     this.weatherHeightExclusions = list;
   }
 
   addExtraHeightExclusions(primitives) {
     if (!Array.isArray(primitives)) return;
+    this.extraHeightExclusions = this.extraHeightExclusions.filter((p) => p && !p.isDestroyed?.());
+    this.weatherHeightExclusions = this.weatherHeightExclusions.filter((p) => p && !p.isDestroyed?.());
     for (const p of primitives) {
-      if (p && !this.extraHeightExclusions.includes(p)) {
+      if (p && !p.isDestroyed?.() && !this.extraHeightExclusions.includes(p)) {
         this.extraHeightExclusions.push(p);
         this.weatherHeightExclusions.push(p);
       }
