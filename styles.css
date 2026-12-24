@@ -1021,10 +1021,26 @@ html, body {
   color: var(--text-muted);
 }
 
+/* Ensure Cesium error dialogs are always above mobile overlays & clickable */
+.cesium-widget-errorPanel {
+  z-index: 9999 !important;
+  pointer-events: auto !important;
+}
+
 /* ==========================================================================
    Responsive Mobile Breakpoints
    ========================================================================== */
 @media (max-width: 768px) {
+  .hud-pill,
+  .hud-icon-btn,
+  .fps-badge,
+  .info-toggle-btn,
+  .telemetry-card,
+  .mob-btn,
+  .joystick-base {
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
+  }
   .desktop-hint {
     display: none !important;
   }
