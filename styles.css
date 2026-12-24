@@ -295,6 +295,29 @@ html, body {
   color: #ffffff;
 }
 
+.hud-mp-btn {
+  position: relative;
+}
+
+.mp-badge {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: #10b981;
+  color: #052e16;
+  font-size: 10px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1.5px solid #0b1018;
+  pointer-events: none;
+}
+
 /* Compact FPS Indicator + Expandable Info Toggle */
 .hud-subbar {
   position: fixed;
@@ -1019,6 +1042,153 @@ html, body {
 .preset-btn small {
   font-size: 11.5px;
   color: var(--text-muted);
+}
+
+/* Multiplayer Modal */
+.mp-card {
+  max-width: 540px;
+}
+
+.mp-section {
+  margin-bottom: 16px;
+}
+
+.mp-profile-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.mp-profile-row .text-input {
+  flex: 1 1 180px;
+}
+
+.mp-swatches {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.mp-swatch {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.25);
+  cursor: pointer;
+  transition: transform 0.12s, border-color 0.12s;
+}
+
+.mp-swatch.active {
+  transform: scale(1.16);
+  border-color: #ffffff;
+  box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.55);
+}
+
+.mp-room-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-bottom: 10px;
+}
+
+.mp-room-form {
+  margin-top: 4px;
+}
+
+.mp-roster-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.mp-room-tag {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #93c5fd;
+  background: rgba(59, 130, 246, 0.16);
+  border: 1px solid rgba(59, 130, 246, 0.35);
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+
+.mp-player-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.mp-player-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+}
+
+.mp-player-info {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.mp-dot {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  box-shadow: 0 0 8px currentColor;
+}
+
+.mp-player-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.mp-player-meta strong {
+  font-size: 13px;
+  font-weight: 650;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mp-player-meta small {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.mp-tp-btn {
+  border: 1px solid rgba(96, 165, 250, 0.45);
+  background: rgba(59, 130, 246, 0.22);
+  color: #dbeafe;
+  border-radius: 8px;
+  padding: 5px 10px;
+  font-size: 11.5px;
+  font-weight: 650;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.mp-tp-btn:hover {
+  background: rgba(59, 130, 246, 0.38);
+}
+
+.mp-empty-note {
+  font-size: 12px;
+  color: var(--text-muted);
+  text-align: center;
+  padding: 10px;
 }
 
 /* Ensure Cesium error dialogs are always above mobile overlays & clickable */

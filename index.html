@@ -12,7 +12,7 @@
 
   <!-- CesiumJS 1.128.0 CDN (Official Google Photorealistic 3D Tiles support) -->
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/cesium@1.128.0/Build/Cesium/Widgets/widgets.css" />
-  <link rel="stylesheet" href="./styles.css?v=25" />
+  <link rel="stylesheet" href="./styles.css?v=26" />
 </head>
 <body>
   <!-- 3D Viewport -->
@@ -53,6 +53,10 @@
     </div>
 
     <div class="hud-group hud-right">
+      <button id="btnMultiplayer" class="hud-icon-btn hud-mp-btn" type="button" title="Multiplayer & Friends (P)">
+        <span>👥</span>
+        <span id="hudOnlineCount" class="mp-badge hidden">1</span>
+      </button>
       <button id="btnViewMode" class="hud-icon-btn" type="button" title="Toggle 1st / 3rd Person (V)">
         <span id="viewModeLabel">1P</span>
       </button>
@@ -293,9 +297,53 @@
     </div>
   </div>
 
+  <!-- Multiplayer & Friends Modal -->
+  <div id="multiplayerModal" class="modal-backdrop hidden">
+    <div class="modal-card mp-card" role="dialog" aria-modal="true" aria-labelledby="mpTitle">
+      <div class="modal-header">
+        <div>
+          <span id="mpStatusBadge" class="brand-badge">🟡 CONNECTING...</span>
+          <h2 id="mpTitle">Multiplayer</h2>
+          <p class="modal-subtitle">Explore Earth together in real time—join the Public World or invite friends to a private room.</p>
+        </div>
+        <button id="btnCloseMp" class="modal-close" type="button" aria-label="Close">✕</button>
+      </div>
+
+      <div class="mp-section">
+        <label class="field-label" for="inputPlayerName">Your Name & Avatar Color</label>
+        <div class="mp-profile-row">
+          <input id="inputPlayerName" class="text-input" type="text" maxlength="20" placeholder="Your name..." autocomplete="off" />
+          <div id="mpColorSwatches" class="mp-swatches" role="radiogroup" aria-label="Jacket color"></div>
+        </div>
+      </div>
+
+      <div class="mp-section">
+        <label class="field-label" for="inputRoomCode">Room</label>
+        <div class="mp-room-actions">
+          <button id="btnJoinPublic" class="btn-ghost-pill" type="button">🌍 Public World</button>
+          <button id="btnCreateRoom" class="btn-ghost-pill" type="button">✨ New Friend Room</button>
+          <button id="btnCopyInvite" class="btn-ghost-pill" type="button">🔗 Copy Invite Link</button>
+        </div>
+        <form id="mpRoomForm" class="search-row mp-room-form">
+          <input id="inputRoomCode" class="text-input" type="text" maxlength="20" placeholder="Enter friend room code (e.g. SKY482)" autocomplete="off" />
+          <button class="btn-primary btn-compact" type="submit">Join</button>
+        </form>
+        <div id="mpFeedback" class="search-feedback hidden"></div>
+      </div>
+
+      <div class="mp-section">
+        <div class="mp-roster-header">
+          <h3 class="section-title" style="margin:0;">Players in Room</h3>
+          <span id="mpRoomTag" class="mp-room-tag">Public World</span>
+        </div>
+        <div id="mpPlayerList" class="mp-player-list"></div>
+      </div>
+    </div>
+  </div>
+
   <!-- CesiumJS Global Script -->
   <script src="https://cdn.jsdelivr.net/npm/cesium@1.128.0/Build/Cesium/Cesium.js"></script>
   <!-- App Entry Module -->
-  <script type="module" src="./js/app.js?v=25"></script>
+  <script type="module" src="./js/app.js?v=26"></script>
 </body>
 </html>
