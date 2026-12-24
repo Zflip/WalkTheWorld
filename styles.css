@@ -476,6 +476,220 @@ html, body {
 }
 
 /* ==========================================================================
+   Drivable Vehicle Prompt & Dashboard HUD
+   ========================================================================== */
+.vehicle-prompt {
+  position: fixed;
+  bottom: calc(92px + var(--safe-bottom));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 32;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 18px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.86);
+  border: 1.5px solid rgba(56, 189, 248, 0.72);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  color: #f8fafc;
+  font-size: 13.5px;
+  font-weight: 700;
+  cursor: pointer;
+  pointer-events: auto;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45), 0 0 18px rgba(56, 189, 248, 0.25);
+  transition: transform 0.12s, background 0.15s;
+}
+
+.vehicle-prompt:hover {
+  background: rgba(30, 58, 138, 0.88);
+}
+
+.vehicle-prompt:active {
+  transform: translateX(-50%) scale(0.96);
+}
+
+.drive-hud {
+  position: fixed;
+  bottom: calc(34px + var(--safe-bottom));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 16px;
+  border-radius: 16px;
+  background: rgba(10, 15, 26, 0.84);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.48);
+  pointer-events: auto;
+  max-width: calc(100vw - 24px);
+}
+
+.drive-speed-block {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  line-height: 1;
+  min-width: 58px;
+  font-variant-numeric: tabular-nums;
+}
+
+.drive-speed-block strong {
+  font-size: 28px;
+  font-weight: 800;
+  color: #ffffff;
+  letter-spacing: -0.03em;
+}
+
+.drive-speed-block small {
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.drive-center-block {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 170px;
+}
+
+.drive-top-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.drive-car-name {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #cbd5e1;
+  white-space: nowrap;
+}
+
+.drive-drift-badge {
+  font-size: 9.5px;
+  font-weight: 800;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: rgba(245, 158, 11, 0.24);
+  border: 1px solid rgba(251, 191, 36, 0.65);
+  color: #fde68a;
+  letter-spacing: 0.05em;
+}
+
+.drive-gear-badge {
+  min-width: 24px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 6px;
+  background: rgba(59, 130, 246, 0.28);
+  border: 1px solid rgba(96, 165, 250, 0.6);
+  color: #e0f2fe;
+  font-size: 12px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.drive-rpm-track {
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+
+.drive-rpm-fill {
+  width: 12%;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #38bdf8 0%, #34d399 55%, #fbbf24 80%, #ef4444 100%);
+  transition: width 0.07s linear;
+}
+
+.drive-hint-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 10.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.drive-hint-row kbd {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.12);
+  color: #f8fafc;
+  font-size: 9.5px;
+  font-weight: 700;
+  margin-right: 2px;
+}
+
+.drive-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.drive-mini-btn {
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.08);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.drive-exit-btn {
+  background: rgba(239, 68, 68, 0.24);
+  border-color: rgba(248, 113, 113, 0.55);
+  color: #fecaca;
+}
+
+@media (max-width: 768px) {
+  .drive-hud {
+    bottom: auto;
+    top: calc(56px + var(--safe-top));
+    left: auto;
+    right: calc(12px + var(--safe-right));
+    transform: none;
+    padding: 7px 10px;
+    gap: 8px;
+  }
+
+  .drive-speed-block {
+    min-width: 44px;
+  }
+
+  .drive-speed-block strong {
+    font-size: 20px;
+  }
+
+  .drive-center-block {
+    min-width: 112px;
+  }
+
+  .drive-hint-row,
+  .drive-actions {
+    display: none;
+  }
+}
+
+/* ==========================================================================
    Volumetric Cloud Immersion Overlay (when ascending through a cloud deck)
    ========================================================================== */
 .cloud-immersion {

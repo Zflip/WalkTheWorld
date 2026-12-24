@@ -12,7 +12,7 @@
 
   <!-- CesiumJS 1.128.0 CDN (Official Google Photorealistic 3D Tiles support) -->
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/cesium@1.128.0/Build/Cesium/Widgets/widgets.css" />
-  <link rel="stylesheet" href="./styles.css?v=29" />
+  <link rel="stylesheet" href="./styles.css?v=30" />
 </head>
 <body>
   <!-- 3D Viewport -->
@@ -115,10 +115,45 @@
     <span><kbd>C</kbd> Crouch</span>
     <span><kbd>Scroll</kbd> / <kbd>[ ]</kbd> Size</span>
     <span><kbd>R</kbd> 180 cm</span>
+    <span><kbd>E</kbd> Drive</span>
     <span><kbd>V</kbd> 1P/3P</span>
     <span><kbd>F</kbd> Fly</span>
     <span><kbd>G</kbd> Ground</span>
     <span><kbd>M</kbd> Map</span>
+  </div>
+
+  <!-- Enter Vehicle Prompt Pill (clickable on both PC & Mobile) -->
+  <button id="vehiclePrompt" class="vehicle-prompt hidden" type="button">
+    <span>🚗</span>
+    <span id="vehiclePromptText">Press E to Drive</span>
+  </button>
+
+  <!-- Driving Dashboard HUD (visible while driving a car) -->
+  <div id="driveHud" class="drive-hud hidden" aria-label="Vehicle dashboard">
+    <div class="drive-speed-block">
+      <strong id="driveSpeedVal">0</strong>
+      <small>km/h</small>
+    </div>
+    <div class="drive-center-block">
+      <div class="drive-top-row">
+        <span id="driveCarName" class="drive-car-name">GT Sports Coupe</span>
+        <span id="driveDriftBadge" class="drive-drift-badge hidden">DRIFT</span>
+        <span id="driveGearBadge" class="drive-gear-badge">N</span>
+      </div>
+      <div class="drive-rpm-track">
+        <div id="driveRpmFill" class="drive-rpm-fill"></div>
+      </div>
+      <div class="drive-hint-row">
+        <span><kbd>WASD</kbd> Drive</span>
+        <span><kbd>Space</kbd> Drift</span>
+        <span><kbd>V</kbd> Cam</span>
+        <span><kbd>E</kbd> Exit</span>
+      </div>
+    </div>
+    <div class="drive-actions">
+      <button id="btnDriveCam" class="drive-mini-btn" type="button" title="Switch Chase / Hood Camera (V)">🎥</button>
+      <button id="btnDriveExit" class="drive-mini-btn drive-exit-btn" type="button" title="Exit Car (E)">Exit</button>
+    </div>
   </div>
 
   <!-- Mobile Touch Controls Overlay -->
@@ -302,6 +337,7 @@
 
       <div class="teleport-tools">
         <button id="btnMyLocation" class="btn-ghost-pill" type="button">📡 Teleport to My GPS Location</button>
+        <button id="btnSpawnCarModal" class="btn-ghost-pill" type="button">🚗 Spawn Car Nearby</button>
         <button id="btnSnapGroundModal" class="btn-ghost-pill" type="button">⬇️ Re-snap Feet to Ground</button>
       </div>
 
@@ -357,6 +393,6 @@
   <!-- CesiumJS Global Script -->
   <script src="https://cdn.jsdelivr.net/npm/cesium@1.128.0/Build/Cesium/Cesium.js"></script>
   <!-- App Entry Module -->
-  <script type="module" src="./js/app.js?v=29"></script>
+  <script type="module" src="./js/app.js?v=30"></script>
 </body>
 </html>
