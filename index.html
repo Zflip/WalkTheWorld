@@ -12,7 +12,7 @@
 
   <!-- CesiumJS 1.128.0 CDN (Official Google Photorealistic 3D Tiles support) -->
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/cesium@1.128.0/Build/Cesium/Widgets/widgets.css" />
-  <link rel="stylesheet" href="./styles.css?v=41" />
+  <link rel="stylesheet" href="./styles.css?v=42" />
 </head>
 <body>
   <!-- 3D Viewport -->
@@ -256,6 +256,11 @@
           </label>
 
           <label class="setting-item setting-toggle">
+            <span>Rain &amp; Snow Cloud Colors (Blue / Pink)</span>
+            <input id="checkCloudPrecipColors" type="checkbox" checked />
+          </label>
+
+          <label class="setting-item setting-toggle">
             <span>Country Borders Through Clouds</span>
             <input id="checkCountryBorders" type="checkbox" />
           </label>
@@ -353,6 +358,6 @@
   <!-- CesiumJS Global Script -->
   <script src="https://cdn.jsdelivr.net/npm/cesium@1.128.0/Build/Cesium/Cesium.js"></script>
   <!-- App Entry Module -->
-  <script type="module" src="./js/app.js?v=41"></script>
+  <script type="module" src="./js/app.js?v=42"></script>
 </body>
 </html>
