@@ -4,7 +4,7 @@
  * 1:1 Metric Demo Calibration Plaza, Sun/Lighting, Quality presets, and Geocoding.
  */
 
-import { DEMO_ORIGIN } from './config.js?v=23';
+import { DEMO_ORIGIN } from './config.js?v=24';
 
 const Cesium = window.Cesium;
 
@@ -32,6 +32,7 @@ export class WorldManager {
     this.sunEnu = { east: 0.5, north: -0.5, up: 0.7 };
     this.overcastUnderDeck = 0.0;
     this.weatherHeightExclusions = [];
+    this._excludedScratch = [];
     this._sunInertialScratch = new Cesium.Cartesian3();
     this._sunFixedScratch = new Cesium.Cartesian3();
     this._icrfScratch = new Cesium.Matrix3();
@@ -61,7 +62,7 @@ export class WorldManager {
       requestRenderMode: false,
       shadows: true,
       terrainShadows: Cesium.ShadowMode.ENABLED,
-      msaaSamples: this.isMobile ? 1 : 4,
+      msaaSamples: this.isMobile ? 1 : 2,
       contextOptions: {
         webgl: {
           alpha: false,
@@ -97,28 +98,29 @@ export class WorldManager {
     scene.sun.show = true;
     scene.moon.show = true;
     scene.fog.enabled = true;
-    scene.fog.density = 0.00014;
+    scene.fog.density = 0.000024;
+    scene.fog.screenSpaceErrorFactor = 2.5;
     scene.globe.enableLighting = true;
     scene.globe.baseColor = Cesium.Color.fromCssColorString('#1e293b');
     scene.backgroundColor = Cesium.Color.fromCssColorString('#02050d');
 
-    // Configure very soft, diffused Sun ShadowMap without diagonal striping artifacts
+    // Configure soft Sun ShadowMap (lightweight 512px on mobile, 1024px PCF on desktop)
     const sm = this.viewer.shadowMap;
     sm.enabled = true;
-    sm.softShadows = true;
-    sm.size = 1024;
-    sm.maximumDistance = 1600.0;
-    sm.darkness = 0.76;
+    sm.softShadows = !this.isMobile;
+    sm.size = this.isMobile ? 512 : 1024;
+    sm.maximumDistance = this.isMobile ? 450.0 : 1200.0;
+    sm.darkness = 0.78;
     sm.fadingEnabled = true;
     sm.normalOffset = false;
 
-    // Performance scaling for phones
+    // Performance-optimized resolution scaling (avoids 3x Retina overdraw on phones)
     this.viewer.resolutionScale = this.isMobile
-      ? Math.min(window.devicePixelRatio || 1, 1.5)
-      : Math.min(window.devicePixelRatio || 1, 2.0);
+      ? Math.min(window.devicePixelRatio || 1, 1.15)
+      : Math.min(window.devicePixelRatio || 1, 1.5);
 
     // Increase concurrent tile requests to Google's 3D Tiles server
-    Cesium.RequestScheduler.requestsByServer['tile.googleapis.com:443'] = 18;
+    Cesium.RequestScheduler.requestsByServer['tile.googleapis.com:443'] = this.isMobile ? 12 : 18;
 
     // Lock Cesium clock to real-world UTC time (1:1 live astronomical sun & moon position)
     this.viewer.clock.currentTime = Cesium.JulianDate.now();
@@ -137,10 +139,10 @@ export class WorldManager {
   }
 
   getRecommendedSSE() {
-    if (this.quality === 'high') return 6;
-    if (this.quality === 'balanced') return 12;
-    if (this.quality === 'mobile') return 20;
-    return this.isMobile ? 16 : 8;
+    if (this.quality === 'high') return 8;
+    if (this.quality === 'balanced') return 16;
+    if (this.quality === 'mobile') return 26;
+    return this.isMobile ? 22 : 14;
   }
 
   setQuality(quality) {
@@ -149,13 +151,13 @@ export class WorldManager {
       this.googleTileset.maximumScreenSpaceError = this.getRecommendedSSE();
     }
     if (quality === 'mobile') {
-      this.viewer.resolutionScale = 1.0;
+      this.viewer.resolutionScale = 0.95;
     } else if (quality === 'high') {
-      this.viewer.resolutionScale = Math.min(window.devicePixelRatio || 1, 2.0);
+      this.viewer.resolutionScale = Math.min(window.devicePixelRatio || 1, 1.75);
     } else {
       this.viewer.resolutionScale = this.isMobile
-        ? Math.min(window.devicePixelRatio || 1, 1.35)
-        : Math.min(window.devicePixelRatio || 1, 1.75);
+        ? Math.min(window.devicePixelRatio || 1, 1.15)
+        : Math.min(window.devicePixelRatio || 1, 1.5);
     }
   }
 
@@ -311,13 +313,15 @@ export class WorldManager {
 
     const sm = this.viewer.shadowMap;
     if (sm) {
-      const allowShadows = playerScale <= 120;
+      const maxShadowScale = this.isMobile ? 40 : 80;
+      const allowShadows = playerScale <= maxShadowScale;
       if (sm.enabled !== allowShadows) {
         sm.enabled = allowShadows;
         this.viewer.shadows = allowShadows;
       }
       if (allowShadows) {
-        sm.maximumDistance = Math.min(20000, Math.max(1600, playerScale * 1600));
+        const baseDist = this.isMobile ? 450 : 1200;
+        sm.maximumDistance = Math.min(14000, Math.max(baseDist, playerScale * baseDist));
       }
     }
 
@@ -328,7 +332,7 @@ export class WorldManager {
     this._inSpaceStars = shouldForceSpaceStars;
 
     const nowMs = performance.now();
-    if (force || spaceChanged || nowMs - this._lastSolarUpdateMs > 250) {
+    if (force || spaceChanged || nowMs - this._lastSolarUpdateMs > 2000) {
       this._lastSolarUpdateMs = nowMs;
       this._updateAtmosphereAndLighting();
     }
@@ -460,19 +464,19 @@ export class WorldManager {
       }
     }
 
-    // Keep fog subtle during day and off at night so stars shine cleanly
+    // Keep fog very light and natural during day and off at night
     if (scene.fog) {
-      scene.fog.enabled = !showStars && (dayFactor > 0.3 || overcast > 0.5);
+      scene.fog.enabled = !showStars && dayFactor > 0.25;
     }
 
-    // Update Google 3D Tiles directional sun & ambient tints for soft natural Day / Overcast / Golden Hour / Night
+    // Update Google 3D Tiles directional sun & ambient tints for crisp Day / Overcast / Golden Hour / Night
     if (this.tilesetShader) {
-      const directScale = 1 - 0.58 * overcast;
+      const directScale = 1 - 0.42 * overcast;
       const sunR = (0.05 + 0.56 * dayFactor + 0.28 * twilightFactor) * directScale;
       const sunG = (0.07 + 0.53 * dayFactor + 0.10 * twilightFactor) * directScale;
       const sunB = (0.12 + 0.45 * dayFactor - 0.10 * twilightFactor) * directScale;
 
-      const ambLift = 0.22 * overcast * dayFactor;
+      const ambLift = 0.18 * overcast * dayFactor;
       const ambR = 0.28 + 0.28 * dayFactor + 0.06 * twilightFactor + ambLift;
       const ambG = 0.34 + 0.25 * dayFactor + 0.02 * twilightFactor + ambLift;
       const ambB = 0.46 + 0.17 * dayFactor - 0.04 * twilightFactor + ambLift * 1.05;
@@ -508,6 +512,28 @@ export class WorldManager {
     }
   }
 
+  _getTilesetPerfOptions() {
+    return {
+      maximumScreenSpaceError: this.getRecommendedSSE(),
+      showCreditsOnScreen: true,
+      dynamicScreenSpaceError: true,
+      dynamicScreenSpaceErrorDensity: 0.00278,
+      dynamicScreenSpaceErrorFactor: this.isMobile ? 8.0 : 6.0,
+      foveatedScreenSpaceError: true,
+      foveatedConeSize: 0.2,
+      foveatedTimeDelay: 0.1,
+      cullRequestsWhileMoving: true,
+      cullRequestsWhileMovingMultiplier: 40.0,
+      skipLevelOfDetail: true,
+      immediatelyLoadDesiredLevelOfDetail: false,
+      loadSiblings: false,
+      preloadWhenHidden: false,
+      preloadFlightDestinations: false,
+      cacheBytes: this.isMobile ? 192 * 1024 * 1024 : 512 * 1024 * 1024,
+      maximumCacheOverflowBytes: this.isMobile ? 96 * 1024 * 1024 : 256 * 1024 * 1024,
+    };
+  }
+
   /**
    * Load Google Photorealistic 3D Tiles directly using a Google Maps API Key.
    */
@@ -527,12 +553,7 @@ export class WorldManager {
         key: cleanKey,
         onlyUsingWithGoogleGeocoder: true,
       },
-      {
-        maximumScreenSpaceError: this.getRecommendedSSE(),
-        showCreditsOnScreen: true,
-        cacheBytes: this.isMobile ? 256 * 1024 * 1024 : 512 * 1024 * 1024,
-        maximumCacheOverflowBytes: this.isMobile ? 128 * 1024 * 1024 : 512 * 1024 * 1024,
-      }
+      this._getTilesetPerfOptions()
     );
 
     this.viewer.scene.globe.show = false;
@@ -555,11 +576,10 @@ export class WorldManager {
     this.ionToken = cleanToken;
     Cesium.Ion.defaultAccessToken = cleanToken;
 
-    const tileset = await Cesium.Cesium3DTileset.fromIonAssetId(2275207, {
-      maximumScreenSpaceError: this.getRecommendedSSE(),
-      showCreditsOnScreen: true,
-      cacheBytes: this.isMobile ? 256 * 1024 * 1024 : 512 * 1024 * 1024,
-    });
+    const tileset = await Cesium.Cesium3DTileset.fromIonAssetId(
+      2275207,
+      this._getTilesetPerfOptions()
+    );
 
     this.viewer.scene.globe.show = false;
     this._applyTilesetLightingAndShadows(tileset);
@@ -811,9 +831,12 @@ export class WorldManager {
 
     // Exclude both the player's own 3rd-person avatar AND all volumetric cloud layers
     // so ground sampling ALWAYS hits real terrain/buildings and never snaps to clouds!
-    const allExcluded = this.weatherHeightExclusions.length > 0
-      ? [...excludeObjects, ...this.weatherHeightExclusions]
-      : excludeObjects;
+    const allExcluded = this._excludedScratch;
+    allExcluded.length = 0;
+    for (let i = 0; i < excludeObjects.length; i++) allExcluded.push(excludeObjects[i]);
+    for (let i = 0; i < this.weatherHeightExclusions.length; i++) {
+      allExcluded.push(this.weatherHeightExclusions[i]);
+    }
 
     const hidden = [];
     for (const obj of allExcluded) {

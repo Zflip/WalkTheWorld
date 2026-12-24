@@ -9,12 +9,12 @@ import {
   DEMO_ORIGIN,
   PRESET_LOCATIONS,
   STORAGE_KEYS,
-} from './config.js?v=23';
-import { WorldManager } from './world.js?v=23';
-import { HumanAvatar } from './avatar.js?v=23';
-import { PlayerController } from './player.js?v=23';
-import { InputController } from './controls.js?v=23';
-import { WeatherManager } from './weather.js?v=23';
+} from './config.js?v=24';
+import { WorldManager } from './world.js?v=24';
+import { HumanAvatar } from './avatar.js?v=24';
+import { PlayerController } from './player.js?v=24';
+import { InputController } from './controls.js?v=24';
+import { WeatherManager } from './weather.js?v=24';
 
 class WalkTheWorldApp {
   constructor() {
@@ -532,7 +532,13 @@ class WalkTheWorldApp {
 
       const inputState = this.input.pollFrameInput();
       this.player.update(dt, inputState);
-      this.weather.update(dt, this.world.lastSunElev, this.player.scale, this.world.sunEnu);
+      this.weather.update(
+        dt,
+        this.world.lastSunElev,
+        this.player.scale,
+        this.world.sunEnu,
+        this.player.feetHeight
+      );
 
       // Rolling FPS indicator updated ~2.5x per second
       fpsFrames++;

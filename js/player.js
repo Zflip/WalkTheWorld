@@ -4,7 +4,7 @@
  * realistic jump gravity, crouch, stride head-bob, step counter, and landing flow.
  */
 
-import { HUMAN, SIZE_LIMITS, formatLength, formatSpeedKmh } from './config.js?v=23';
+import { HUMAN, SIZE_LIMITS, formatLength, formatSpeedKmh } from './config.js?v=24';
 
 const Cesium = window.Cesium;
 
@@ -51,11 +51,29 @@ export class PlayerController {
     this._teleportToken = 0;
     this.onStatusChange = null;
 
-    // Frame throttling & reusable ECEF scratch vectors
+    // Frame throttling & reusable ECEF scratch vectors (zero per-frame GC churn)
     this._sampleFrameCounter = 0;
+    this._walkSampleCounter = 0;
     this._originScratch = new Cesium.Cartesian3();
     this._upScratch = new Cesium.Cartesian3();
     this._rightScratch = new Cesium.Cartesian3();
+    this._camPosScratch = new Cesium.Cartesian3();
+    this._camDirScratch = new Cesium.Cartesian3();
+    this._camUpScratch = new Cesium.Cartesian3();
+    this._moveDirScratch = new Cesium.Cartesian3();
+    this._rotAxisScratch = new Cesium.Cartesian3();
+    this._quatScratch = new Cesium.Quaternion();
+    this._rotMatScratch = new Cesium.Matrix3();
+    this._nextOriginScratch = new Cesium.Cartesian3();
+    this._nextUpScratch = new Cesium.Cartesian3();
+    this._cartoScratch = new Cesium.Cartographic();
+    this._viewDestOptions = {
+      destination: this._camPosScratch,
+      orientation: {
+        direction: this._camDirScratch,
+        up: this._camUpScratch,
+      },
+    };
   }
 
   /**
@@ -659,10 +677,24 @@ export class PlayerController {
     const exclude = this.avatar.getExcludedObjects();
     const maxStep = HUMAN.MAX_STEP_UP * this.scale;
 
-    const tryCandidate = (fOff, rOff) => {
+    // Throttle GPU scene.sampleHeight() depth-pick passes while cruising steadily
+    // (every 3rd frame desktop / every 4th frame mobile) to avoid halving frame rate!
+    const walkStride = this.world.isMobile ? 4 : 3;
+    this._walkSampleCounter++;
+    const shouldSampleNow =
+      !this.hasGroundLock ||
+      this.world.mode === 'demo' ||
+      this._walkSampleCounter >= walkStride;
+    if (shouldSampleNow) {
+      this._walkSampleCounter = 0;
+    }
+
+    const tryCandidate = (fOff, rOff, forceSample = false) => {
       const step = this._stepGeodesic(fOff, rOff, 0);
       const nextCarto = step.carto;
-      const sampled = this.world.sampleGroundHeight(nextCarto, exclude, this.feetHeight);
+      const sampled = (shouldSampleNow || forceSample)
+        ? this.world.sampleGroundHeight(nextCarto, exclude, this.feetHeight)
+        : undefined;
 
       if (!Number.isFinite(sampled)) {
         return {
@@ -689,19 +721,19 @@ export class PlayerController {
     };
 
     // 1. Try full diagonal move
-    const full = tryCandidate(dForward, dRight);
+    const full = tryCandidate(dForward, dRight, false);
     if (full.ok) {
       return { ...full, movedDist: Math.hypot(dForward, dRight) };
     }
 
     // 2. Slide along forward axis
-    const slideF = tryCandidate(dForward, 0);
+    const slideF = tryCandidate(dForward, 0, true);
     if (slideF.ok && Math.abs(dForward) > 0.0001) {
       return { ...slideF, movedDist: Math.abs(dForward) };
     }
 
     // 3. Slide along right/strafe axis
-    const slideR = tryCandidate(0, dRight);
+    const slideR = tryCandidate(0, dRight, true);
     if (slideR.ok && Math.abs(dRight) > 0.0001) {
       return { ...slideR, movedDist: Math.abs(dRight) };
     }
@@ -720,41 +752,43 @@ export class PlayerController {
     const stepDist = Math.hypot(dForward, dRight);
 
     if (stepDist < 1e-7) {
+      this._cartoScratch.longitude = this.lonRad;
+      this._cartoScratch.latitude = this.latRad;
+      this._cartoScratch.height = this.feetHeight + dUp;
       return {
-        carto: new Cesium.Cartographic(this.lonRad, this.latRad, this.feetHeight + dUp),
-        nextForward: Cesium.Cartesian3.clone(forward),
+        carto: this._cartoScratch,
+        nextForward: forward,
       };
     }
 
-    const moveDir = new Cesium.Cartesian3(
-      (forward.x * dForward + right.x * dRight) / stepDist,
-      (forward.y * dForward + right.y * dRight) / stepDist,
-      (forward.z * dForward + right.z * dRight) / stepDist
-    );
+    const moveDir = this._moveDirScratch;
+    moveDir.x = (forward.x * dForward + right.x * dRight) / stepDist;
+    moveDir.y = (forward.y * dForward + right.y * dRight) / stepDist;
+    moveDir.z = (forward.z * dForward + right.z * dRight) / stepDist;
 
     // Axis perpendicular to both up and moveDir; positive rotation moves up -> moveDir
-    const rotAxis = Cesium.Cartesian3.cross(up, moveDir, new Cesium.Cartesian3());
+    const rotAxis = Cesium.Cartesian3.cross(up, moveDir, this._rotAxisScratch);
     Cesium.Cartesian3.normalize(rotAxis, rotAxis);
 
     const radius = Cesium.Cartesian3.magnitude(origin);
     const theta = stepDist / Math.max(radius, 1);
 
-    const q = Cesium.Quaternion.fromAxisAngle(rotAxis, theta);
-    const rotMat = Cesium.Matrix3.fromQuaternion(q);
+    const q = Cesium.Quaternion.fromAxisAngle(rotAxis, theta, this._quatScratch);
+    const rotMat = Cesium.Matrix3.fromQuaternion(q, this._rotMatScratch);
 
-    const nextOrigin = Cesium.Matrix3.multiplyByVector(rotMat, origin, new Cesium.Cartesian3());
+    const nextOrigin = Cesium.Matrix3.multiplyByVector(rotMat, origin, this._nextOriginScratch);
     const nextForward = Cesium.Matrix3.multiplyByVector(rotMat, forward, new Cesium.Cartesian3());
 
     // Re-project nextForward onto the new surface tangent plane to prevent float drift
-    const nextUp = Cesium.Ellipsoid.WGS84.geodeticSurfaceNormal(nextOrigin, new Cesium.Cartesian3());
+    const nextUp = Cesium.Ellipsoid.WGS84.geodeticSurfaceNormal(nextOrigin, this._nextUpScratch);
     const dotFU = Cesium.Cartesian3.dot(nextForward, nextUp);
     nextForward.x -= nextUp.x * dotFU;
     nextForward.y -= nextUp.y * dotFU;
     nextForward.z -= nextUp.z * dotFU;
     Cesium.Cartesian3.normalize(nextForward, nextForward);
 
-    const carto = Cesium.Cartographic.fromCartesian(nextOrigin) ||
-      new Cesium.Cartographic(this.lonRad, this.latRad, this.feetHeight + dUp);
+    const carto = Cesium.Cartographic.fromCartesian(nextOrigin, undefined, this._cartoScratch) ||
+      this._cartoScratch;
     carto.height = this.feetHeight + dUp;
 
     return { carto, nextForward };
@@ -773,9 +807,10 @@ export class PlayerController {
     // cleanly, whereas large near values clip Cesium's SkyBox cube faces at km scales!)
     const frustum = this.viewer.camera.frustum;
     frustum.near = Math.min(0.5, Math.max(0.1, eyeHeight * 0.05));
-    frustum.far = Math.max(150000, eyeHeight * 400);
+    frustum.far = Math.max(180000, eyeHeight * 400);
     if (this.viewer.scene.fog) {
-      this.viewer.scene.fog.density = 0.00014 / Math.max(1, Math.pow(s, 0.85));
+      // Very light, crisp natural aerial perspective (no milky ground-level fog!)
+      this.viewer.scene.fog.density = 0.000024 / Math.max(1, Math.pow(s, 0.85));
     }
     this.world.updateRealWorldSun(this.latRad, this.lonRad, s);
 
@@ -795,39 +830,27 @@ export class PlayerController {
       offUp = eyeHeight + HUMAN.THIRD_PERSON_LIFT * s + Math.max(-0.9 * s, vertBack);
     }
 
-    const camPos = new Cesium.Cartesian3(
-      origin.x + right.x * offRight + forward.x * offForward + up.x * offUp,
-      origin.y + right.y * offRight + forward.y * offForward + up.y * offUp,
-      origin.z + right.z * offRight + forward.z * offForward + up.z * offUp
-    );
+    const camPos = this._camPosScratch;
+    camPos.x = origin.x + right.x * offRight + forward.x * offForward + up.x * offUp;
+    camPos.y = origin.y + right.y * offRight + forward.y * offForward + up.y * offUp;
+    camPos.z = origin.z + right.z * offRight + forward.z * offForward + up.z * offUp;
 
     // Pitch camera directly in ECEF (direction + up) — zero Euler heading singularity at poles!
     const cosP = Math.cos(this.pitchRad);
     const sinP = Math.sin(this.pitchRad);
-    const camDir = Cesium.Cartesian3.normalize(
-      new Cesium.Cartesian3(
-        forward.x * cosP + up.x * sinP,
-        forward.y * cosP + up.y * sinP,
-        forward.z * cosP + up.z * sinP
-      ),
-      new Cesium.Cartesian3()
-    );
-    const camUp = Cesium.Cartesian3.normalize(
-      new Cesium.Cartesian3(
-        up.x * cosP - forward.x * sinP,
-        up.y * cosP - forward.y * sinP,
-        up.z * cosP - forward.z * sinP
-      ),
-      new Cesium.Cartesian3()
-    );
+    const camDir = this._camDirScratch;
+    camDir.x = forward.x * cosP + up.x * sinP;
+    camDir.y = forward.y * cosP + up.y * sinP;
+    camDir.z = forward.z * cosP + up.z * sinP;
+    Cesium.Cartesian3.normalize(camDir, camDir);
 
-    this.viewer.camera.setView({
-      destination: camPos,
-      orientation: {
-        direction: camDir,
-        up: camUp,
-      },
-    });
+    const camUp = this._camUpScratch;
+    camUp.x = up.x * cosP - forward.x * sinP;
+    camUp.y = up.y * cosP - forward.y * sinP;
+    camUp.z = up.z * cosP - forward.z * sinP;
+    Cesium.Cartesian3.normalize(camUp, camUp);
+
+    this.viewer.camera.setView(this._viewDestOptions);
   }
 
   getTelemetry() {
