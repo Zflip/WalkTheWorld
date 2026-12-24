@@ -295,189 +295,85 @@ html, body {
   color: #ffffff;
 }
 
-.hud-size-btn,
-.hud-time-btn {
-  height: 42px;
-  padding: 0 11px;
-  gap: 6px;
-  font-variant-numeric: tabular-nums;
-}
-
-.hud-size-btn strong,
-.hud-time-btn strong {
-  font-size: 13px;
-  font-weight: 700;
-  white-space: nowrap;
-}
-
-.hud-size-btn.giant {
-  background: rgba(16, 185, 129, 0.25);
-  border-color: rgba(52, 211, 153, 0.65);
-  color: #ecfdf5;
-}
-
-.hud-time-btn.night {
-  background: rgba(99, 102, 241, 0.28);
-  border-color: rgba(129, 140, 248, 0.65);
-  color: #eef2ff;
-}
-
-.time-toggles-row {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
-}
-
-.time-toggle-chip {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 7px;
-  padding: 6px 8px;
-  border-radius: 9px;
-  background: rgba(255, 255, 255, 0.06);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  font-size: 12px;
-  font-weight: 600;
-  color: #dbe3f0;
-  cursor: pointer;
-}
-
-.time-toggle-chip input[type="checkbox"] {
-  width: 15px;
-  height: 15px;
-  accent-color: #38bdf8;
-  margin: 0;
-}
-
-.time-cycle-btn.active {
-  background: rgba(245, 158, 11, 0.28);
-  border-color: rgba(251, 191, 36, 0.65);
-  color: #fef3c7;
-}
-
-/* Floating Non-Blocking Size Control Panel */
-.size-panel {
+/* Compact FPS Indicator + Expandable Info Toggle */
+.hud-subbar {
   position: fixed;
   top: calc(64px + var(--safe-top));
-  right: calc(12px + var(--safe-right));
-  z-index: 35;
-  width: min(360px, calc(100vw - 24px - var(--safe-left) - var(--safe-right)));
-  background: var(--glass-bg-strong);
-  border: 1px solid var(--glass-border);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
-  border-radius: var(--radius-md);
-  padding: 12px 14px;
-  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45);
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  pointer-events: auto;
-  touch-action: pan-x;
-}
-
-.size-panel-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.size-panel-title {
-  display: flex;
-  flex-direction: column;
-  line-height: 1.2;
-}
-
-.size-panel-title strong {
-  font-size: 13.5px;
-  font-variant-numeric: tabular-nums;
-}
-
-.size-panel-title small {
-  font-size: 11px;
-  color: #60a5fa;
-  font-variant-numeric: tabular-nums;
-}
-
-.size-step-btns {
+  left: calc(12px + var(--safe-left));
+  z-index: 28;
   display: flex;
   align-items: center;
   gap: 6px;
+  pointer-events: auto;
 }
 
-.size-mini-btn,
-.size-reset-btn {
-  height: 30px;
-  border-radius: 8px;
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  background: rgba(255, 255, 255, 0.08);
-  color: var(--text-primary);
-  font-weight: 700;
-  cursor: pointer;
-  padding: 0 10px;
-  font-size: 13px;
-}
-
-.size-mini-btn:hover,
-.size-reset-btn:hover {
-  background: rgba(59, 130, 246, 0.3);
-  border-color: rgba(96, 165, 250, 0.65);
-}
-
-.size-reset-btn {
-  background: rgba(16, 185, 129, 0.22);
-  border-color: rgba(52, 211, 153, 0.5);
-  color: #d1fae5;
+.fps-badge {
+  padding: 5px 9px;
+  border-radius: 999px;
+  background: var(--glass-bg);
+  border: 1px solid var(--glass-border);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
   font-size: 11.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: #34d399;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25);
+  pointer-events: none;
 }
 
-.size-slider {
-  width: 100%;
-  accent-color: #38bdf8;
-  cursor: pointer;
-  margin: 2px 0;
+.fps-badge.fps-med {
+  color: #fbbf24;
 }
 
-.size-presets-row {
-  display: flex;
-  flex-wrap: wrap;
+.fps-badge.fps-low {
+  color: #f87171;
+}
+
+.info-toggle-btn {
+  display: inline-flex;
+  align-items: center;
   gap: 5px;
-}
-
-.size-preset-chip {
-  flex: 1 1 auto;
-  min-width: 58px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  background: rgba(255, 255, 255, 0.06);
-  color: #dbe3f0;
-  border-radius: 8px;
-  padding: 5px 6px;
-  font-size: 11px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: var(--glass-bg);
+  border: 1px solid var(--glass-border);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  color: var(--text-primary);
+  font-size: 11.5px;
   font-weight: 650;
   cursor: pointer;
-  text-align: center;
-  transition: background 0.14s, border-color 0.14s;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25);
+  transition: background 0.15s, border-color 0.15s;
 }
 
-.size-preset-chip:hover {
-  background: rgba(59, 130, 246, 0.22);
+.info-toggle-btn:hover {
+  background: rgba(25, 36, 56, 0.85);
 }
 
-.size-preset-chip.active {
-  background: rgba(59, 130, 246, 0.42);
-  border-color: #93c5fd;
-  color: #ffffff;
+.info-toggle-btn.active {
+  background: rgba(59, 130, 246, 0.32);
+  border-color: rgba(96, 165, 250, 0.7);
 }
 
-/* Telemetry Card */
+.info-chevron {
+  font-size: 10px;
+  transition: transform 0.16s ease;
+}
+
+.info-toggle-btn.active .info-chevron {
+  transform: rotate(180deg);
+}
+
+/* Expandable Info Card */
 .telemetry-card {
   position: fixed;
-  top: calc(68px + var(--safe-top));
+  top: calc(98px + var(--safe-top));
   left: calc(12px + var(--safe-left));
-  z-index: 25;
-  width: 158px;
+  z-index: 26;
+  min-width: 190px;
+  max-width: min(260px, calc(100vw - 24px));
   background: var(--glass-bg);
   border: 1px solid var(--glass-border);
   backdrop-filter: blur(14px);
@@ -486,7 +382,7 @@ html, body {
   padding: 10px 12px;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 6px;
   pointer-events: none;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
 }
@@ -495,17 +391,23 @@ html, body {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 10px;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 
 .telemetry-label {
   color: var(--text-muted);
+  flex-shrink: 0;
 }
 
 .telemetry-value {
   font-weight: 600;
   color: var(--text-primary);
+  text-align: right;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* Desktop Controls Hint */
@@ -1132,15 +1034,15 @@ html, body {
     gap: 5px;
   }
 
-  .hud-size-btn,
-  .hud-time-btn {
-    height: 36px;
-    padding: 0 8px;
+  .hud-subbar {
+    top: calc(56px + var(--safe-top));
   }
 
-  .hud-size-btn strong,
-  .hud-time-btn strong {
-    font-size: 11.5px;
+  .telemetry-card {
+    top: calc(88px + var(--safe-top));
+    min-width: 170px;
+    padding: 8px 10px;
+    gap: 4px;
   }
 
   .hud-icon-btn {
@@ -1163,10 +1065,6 @@ html, body {
 }
 
 @media (max-height: 500px) and (orientation: landscape) {
-  .telemetry-card {
-    display: none;
-  }
-
   .joystick-base {
     width: 108px;
     height: 108px;

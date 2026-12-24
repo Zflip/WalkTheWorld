@@ -12,7 +12,7 @@
 
   <!-- CesiumJS 1.128.0 CDN (Official Google Photorealistic 3D Tiles support) -->
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/cesium@1.128.0/Build/Cesium/Widgets/widgets.css" />
-  <link rel="stylesheet" href="./styles.css?v=19" />
+  <link rel="stylesheet" href="./styles.css?v=20" />
 </head>
 <body>
   <!-- 3D Viewport -->
@@ -50,10 +50,6 @@
     </div>
 
     <div class="hud-group hud-right">
-      <button id="btnSizePanel" class="hud-pill hud-size-btn" type="button" title="Change player size ([ / ] or Mouse Wheel, R to reset 180 cm)">
-        <span aria-hidden="true">📏</span>
-        <strong id="hudSizeBadge">180 cm</strong>
-      </button>
       <button id="btnViewMode" class="hud-icon-btn" type="button" title="Toggle 1st / 3rd Person (V)">
         <span id="viewModeLabel">1P</span>
       </button>
@@ -66,42 +62,24 @@
     </div>
   </header>
 
-  <!-- Floating Non-Blocking Player Size Panel (works live while walking on PC & Phone) -->
-  <section id="sizePanel" class="size-panel hidden" aria-label="Player size scaling controls">
-    <div class="size-panel-header">
-      <div class="size-panel-title">
-        <strong>Player Height: <span id="sizePanelHeight">180 cm</span></strong>
-        <small id="sizePanelScale">1× scale</small>
-      </div>
-      <div class="size-step-btns">
-        <button id="btnSizeShrink" class="size-mini-btn" type="button" title="Shrink ([)">−</button>
-        <button id="btnSizeGrow" class="size-mini-btn" type="button" title="Grow (])">+</button>
-        <button id="btnSizeReset" class="size-reset-btn" type="button" title="Reset to 180 cm & land here (R)">180 cm</button>
-      </div>
-    </div>
-    <input
-      id="rangePlayerSize"
-      class="size-slider"
-      type="range"
-      min="0"
-      max="1000"
-      step="1"
-      value="0"
-      aria-label="Player height slider from 180 cm to 1,500 km"
-    />
-    <div id="sizePresetsRow" class="size-presets-row"></div>
-  </section>
+  <!-- Compact FPS Indicator + Expandable Info Toggle -->
+  <div id="hudSubbar" class="hud-subbar hidden">
+    <div id="hudFps" class="fps-badge" aria-label="Frames per second">-- FPS</div>
+    <button
+      id="btnTelemetryToggle"
+      class="info-toggle-btn"
+      type="button"
+      aria-expanded="false"
+      aria-controls="telemetryCard"
+      title="Expand or hide movement & weather info"
+    >
+      <span>Info</span>
+      <span id="infoToggleChevron" class="info-chevron">▾</span>
+    </button>
+  </div>
 
-  <!-- Telemetry Pill (Biometrics) -->
-  <aside id="telemetryCard" class="telemetry-card hidden" aria-label="Character scale and movement stats">
-    <div class="telemetry-row">
-      <span class="telemetry-label">Height</span>
-      <span id="hudPlayerHeight" class="telemetry-value">180 cm</span>
-    </div>
-    <div class="telemetry-row">
-      <span class="telemetry-label">Eye Level</span>
-      <span id="hudEyeHeight" class="telemetry-value">168 cm</span>
-    </div>
+  <!-- Expandable Info Box (collapsed by default) -->
+  <aside id="telemetryCard" class="telemetry-card hidden" aria-label="Movement and live weather stats">
     <div class="telemetry-row">
       <span class="telemetry-label">Speed</span>
       <span id="hudSpeed" class="telemetry-value">0.0 km/h</span>
@@ -113,6 +91,10 @@
     <div class="telemetry-row">
       <span class="telemetry-label">Elevation</span>
       <span id="hudElevation" class="telemetry-value">0 m</span>
+    </div>
+    <div class="telemetry-row">
+      <span class="telemetry-label">Weather</span>
+      <span id="hudWeather" class="telemetry-value">Syncing...</span>
     </div>
   </aside>
 
@@ -311,6 +293,6 @@
   <!-- CesiumJS Global Script -->
   <script src="https://cdn.jsdelivr.net/npm/cesium@1.128.0/Build/Cesium/Cesium.js"></script>
   <!-- App Entry Module -->
-  <script type="module" src="./js/app.js?v=19"></script>
+  <script type="module" src="./js/app.js?v=20"></script>
 </body>
 </html>
