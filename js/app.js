@@ -9,15 +9,15 @@ import {
   DEMO_ORIGIN,
   PRESET_LOCATIONS,
   STORAGE_KEYS,
-} from './config.js?v=40';
-import { WorldManager } from './world.js?v=40';
-import { HumanAvatar } from './avatar.js?v=40';
-import { PlayerController } from './player.js?v=40';
-import { InputController } from './controls.js?v=40';
-import { WeatherManager } from './weather.js?v=40';
-import { MultiplayerManager, PLAYER_COLORS } from './multiplayer.js?v=40';
-import { CountryBordersManager } from './borders.js?v=40';
-import { VehicleManager } from './vehicles.js?v=40';
+} from './config.js?v=41';
+import { WorldManager } from './world.js?v=41';
+import { HumanAvatar } from './avatar.js?v=41';
+import { PlayerController } from './player.js?v=41';
+import { InputController } from './controls.js?v=41';
+import { WeatherManager } from './weather.js?v=41';
+import { MultiplayerManager, PLAYER_COLORS } from './multiplayer.js?v=41';
+import { CountryBordersManager } from './borders.js?v=41';
+import { VehicleManager } from './vehicles.js?v=41';
 
 class WalkTheWorldApp {
   constructor() {
@@ -116,20 +116,10 @@ class WalkTheWorldApp {
     this.elMpFeedback = document.getElementById('mpFeedback');
     this.elMpPlayerList = document.getElementById('mpPlayerList');
 
-    // Setup modal
+    // Settings modal
     this.elSetupModal = document.getElementById('setupModal');
     this.btnCloseSetup = document.getElementById('btnCloseSetup');
-    this.tabGoogle = document.getElementById('tabGoogle');
-    this.tabIon = document.getElementById('tabIon');
-    this.panelGoogle = document.getElementById('panelGoogle');
-    this.panelIon = document.getElementById('panelIon');
-    this.inputGoogleKey = document.getElementById('inputGoogleKey');
-    this.inputIonToken = document.getElementById('inputIonToken');
-    this.btnToggleGoogleKey = document.getElementById('btnToggleGoogleKey');
-    this.btnToggleIonToken = document.getElementById('btnToggleIonToken');
     this.elSetupError = document.getElementById('setupError');
-    this.btnLaunchGoogle = document.getElementById('btnLaunchGoogle');
-    this.btnLaunchDemo = document.getElementById('btnLaunchDemo');
     this.elInAppSettings = document.getElementById('inAppSettings');
 
     // Settings controls
@@ -137,6 +127,8 @@ class WalkTheWorldApp {
     this.selectQuality = document.getElementById('selectQuality');
     this.sliderFov = document.getElementById('sliderFov');
     this.elFovValue = document.getElementById('fovValueLabel');
+    this.sliderCloudTransparency = document.getElementById('sliderCloudTransparency');
+    this.elCloudTransparencyValue = document.getElementById('cloudTransparencyValueLabel');
     this.checkCountryBorders = document.getElementById('checkCountryBorders');
     this.checkHeadBob = document.getElementById('checkHeadBob');
     this.checkForceTouch = document.getElementById('checkForceTouch');
@@ -152,19 +144,7 @@ class WalkTheWorldApp {
     this.btnSnapGroundModal = document.getElementById('btnSnapGroundModal');
     this.elPresetGrid = document.getElementById('presetGrid');
 
-    // Events: Setup Modal
-    this.tabGoogle.addEventListener('click', () => this._switchTab('google'));
-    this.tabIon.addEventListener('click', () => this._switchTab('ion'));
-
-    this.btnToggleGoogleKey.addEventListener('click', () => {
-      this.inputGoogleKey.type = this.inputGoogleKey.type === 'password' ? 'text' : 'password';
-    });
-    this.btnToggleIonToken.addEventListener('click', () => {
-      this.inputIonToken.type = this.inputIonToken.type === 'password' ? 'text' : 'password';
-    });
-
-    this.btnLaunchGoogle.addEventListener('click', () => this._launchGoogleWorld());
-    this.btnLaunchDemo.addEventListener('click', () => this._launchDemoWorld());
+    // Events: Settings Modal
     this.btnCloseSetup.addEventListener('click', () => this.closeModals());
 
     // Events: HUD buttons
@@ -201,6 +181,12 @@ class WalkTheWorldApp {
       this.world.setFov(deg);
       try { localStorage.setItem(STORAGE_KEYS.FOV, String(deg)); } catch {}
     });
+    this.sliderCloudTransparency.addEventListener('input', () => {
+      const pct = Math.max(0, Math.min(100, parseInt(this.sliderCloudTransparency.value, 10) || 0));
+      this.elCloudTransparencyValue.textContent = `${pct}%`;
+      this.weather.setCloudTransparency(pct);
+      try { localStorage.setItem(STORAGE_KEYS.CLOUD_TRANSPARENCY, String(pct)); } catch {}
+    });
     this.checkCountryBorders.addEventListener('change', () => {
       const on = this.checkCountryBorders.checked;
       this.borders.setEnabled(on);
@@ -213,13 +199,20 @@ class WalkTheWorldApp {
       this.input.setForceTouch(this.checkForceTouch.checked);
     });
 
-    // Hydrate saved FOV & Country Borders preferences
+    // Hydrate saved FOV, Cloud Transparency & Country Borders preferences
     try {
       const savedFov = parseInt(localStorage.getItem(STORAGE_KEYS.FOV), 10);
       const initFov = Number.isFinite(savedFov) ? Math.max(45, Math.min(115, savedFov)) : this.world.getFovDeg();
       this.sliderFov.value = String(initFov);
       this.elFovValue.textContent = `${initFov}°`;
       if (Number.isFinite(savedFov)) this.world.setFov(initFov);
+
+      const savedTransRaw = localStorage.getItem(STORAGE_KEYS.CLOUD_TRANSPARENCY);
+      const savedTrans = savedTransRaw !== null ? parseInt(savedTransRaw, 10) : 60;
+      const initTrans = Number.isFinite(savedTrans) ? Math.max(0, Math.min(100, savedTrans)) : 60;
+      this.sliderCloudTransparency.value = String(initTrans);
+      this.elCloudTransparencyValue.textContent = `${initTrans}%`;
+      this.weather.setCloudTransparency(initTrans);
 
       const savedBorders = localStorage.getItem(STORAGE_KEYS.COUNTRY_BORDERS) === '1';
       this.checkCountryBorders.checked = savedBorders;
@@ -273,48 +266,29 @@ class WalkTheWorldApp {
     });
   }
 
-  _switchTab(tab) {
-    this.activeTab = tab;
-    const isGoogle = tab === 'google';
-    this.tabGoogle.classList.toggle('active', isGoogle);
-    this.tabGoogle.setAttribute('aria-selected', String(isGoogle));
-    this.tabIon.classList.toggle('active', !isGoogle);
-    this.tabIon.setAttribute('aria-selected', String(!isGoogle));
-    this.panelGoogle.classList.toggle('hidden', !isGoogle);
-    this.panelIon.classList.toggle('hidden', isGoogle);
-    this.btnLaunchGoogle.textContent = isGoogle
-      ? '🌍 Launch Google 3D Maps'
-      : '🌍 Launch Google 3D Maps (via Ion)';
-    this._showSetupError('');
-  }
-
   _hydrateSavedCredentials() {
     const params = new URLSearchParams(window.location.search);
     const urlKey = params.get('key') || params.get('googleKey');
     const urlIon = params.get('ion') || params.get('ionToken');
 
-    const savedKey = urlKey || localStorage.getItem(STORAGE_KEYS.GOOGLE_API_KEY) || '';
-    const savedIon =
+    this._resolvedGoogleKey = urlKey || localStorage.getItem(STORAGE_KEYS.GOOGLE_API_KEY) || '';
+    this._resolvedIonToken =
       urlIon ||
       localStorage.getItem(STORAGE_KEYS.CESIUM_ION_TOKEN) ||
       DEFAULT_CESIUM_ION_TOKEN ||
       '';
 
-    if (savedKey) this.inputGoogleKey.value = savedKey;
-    if (savedIon) this.inputIonToken.value = savedIon;
-
-    // Auto-launch straight into Google 3D Maps without showing the setup page
     if (urlKey) {
-      this._switchTab('google');
+      this.activeTab = 'google';
       this._launchGoogleWorld();
-    } else if (savedIon) {
-      this._switchTab('ion');
+    } else if (this._resolvedIonToken) {
+      this.activeTab = 'ion';
       this._launchGoogleWorld();
-    } else if (savedKey) {
-      this._switchTab('google');
+    } else if (this._resolvedGoogleKey) {
+      this.activeTab = 'google';
       this._launchGoogleWorld();
     } else {
-      this.elSetupModal.classList.remove('hidden');
+      this._launchDemoWorld();
     }
   }
 
@@ -436,12 +410,9 @@ class WalkTheWorldApp {
 
   async _launchGoogleWorld() {
     this._showSetupError('');
-    this.btnLaunchGoogle.disabled = true;
-    const origText = this.btnLaunchGoogle.textContent;
-    this.btnLaunchGoogle.textContent = 'Connecting to Google 3D Maps...';
     this._setStatusToast('Allow location to spawn at your spot...', false);
 
-    // Ask for the user's location immediately in parallel with loading Google 3D Tiles
+    // Ask for the user's location immediately in parallel with loading 3D world tiles
     const locationPromise = this._requestInitialLocation((lateLoc) => {
       if (this.hasStarted && !this.userManuallyTeleported && this.world.mode !== 'demo') {
         this.currentPlaceName = lateLoc.name;
@@ -454,40 +425,33 @@ class WalkTheWorldApp {
     });
 
     try {
-      if (this.activeTab === 'google') {
-        const key = this.inputGoogleKey.value.trim();
+      if (this.activeTab === 'google' && this._resolvedGoogleKey) {
+        const key = this._resolvedGoogleKey.trim();
         await this.world.loadGoogle3DTiles(key);
         localStorage.setItem(STORAGE_KEYS.GOOGLE_API_KEY, key);
       } else {
-        const token = this.inputIonToken.value.trim();
+        const token = (this._resolvedIonToken || DEFAULT_CESIUM_ION_TOKEN).trim();
         await this.world.loadGoogleViaCesiumIon(token);
         localStorage.setItem(STORAGE_KEYS.CESIUM_ION_TOKEN, token);
       }
 
       const userLoc = await locationPromise;
-      const startLoc = userLoc || PRESET_LOCATIONS[0]; // Spawn at user's GPS location or fallback to Times Square
-      this._enterWorld(startLoc, 'Google 3D Maps');
+      const startLoc = userLoc || PRESET_LOCATIONS[0];
+      this._enterWorld(startLoc, '3D World');
       if (userLoc) {
         this._resolvePlaceLabel(userLoc.lat, userLoc.lon);
       }
     } catch (err) {
       console.error(err);
       this._setStatusToast(null);
-      this.elSetupModal.classList.remove('hidden');
-      const rawMsg = err?.message || 'Failed to load Google Photorealistic 3D Tiles.';
-      this._showSetupError(
-        `${rawMsg} Check your token/key in Settings, or try Demo Plaza below.`
-      );
-    } finally {
-      this.btnLaunchGoogle.disabled = false;
-      this.btnLaunchGoogle.textContent = origText;
+      await this._launchDemoWorld();
     }
   }
 
   async _launchDemoWorld() {
     this._showSetupError('');
     await this.world.loadDemoPlaza();
-    this._enterWorld(DEMO_ORIGIN, 'Demo Plaza • Connect Google Key in ⚙️');
+    this._enterWorld(DEMO_ORIGIN, 'Demo Plaza');
   }
 
   _enterWorld(loc, badgeText) {

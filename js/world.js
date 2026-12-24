@@ -4,9 +4,9 @@
  * 1:1 Metric Demo Calibration Plaza, Sun/Lighting, Quality presets, and Geocoding.
  */
 
-import { DEMO_ORIGIN, HUMAN } from './config.js?v=40';
-import { CelestialBodies } from './celestial.js?v=40';
-import { createRealStarfieldSkyBox } from './starfield.js?v=40';
+import { DEMO_ORIGIN, HUMAN } from './config.js?v=41';
+import { CelestialBodies } from './celestial.js?v=41';
+import { createRealStarfieldSkyBox } from './starfield.js?v=41';
 
 const Cesium = window.Cesium;
 

@@ -231,8 +231,8 @@ czm_material czm_getMaterial(czm_materialInput materialInput) {
   }
 
   material.diffuse = clamp(col, 0.0, 1.0);
-  // Target ~40% combined opacity (60% transparent) across stacked strata so world shows clearly through clouds
-  material.alpha = clamp(alpha * u_opacityScale, 0.0, 0.40);
+  // Controlled live by Settings -> Cloud Transparency slider (0-100%)
+  material.alpha = clamp(alpha * u_opacityScale, 0.0, 1.0);
   return material;
 }
 `;
@@ -348,8 +348,8 @@ czm_material czm_getMaterial(czm_materialInput materialInput) {
     globalClear = smoothstep(u_globalClearRad * 0.45, u_globalClearRad * 1.15, noisyAng);
   }
 
-  // 40% max opacity (60% transparent) so continents, oceans & borders shine clearly through clouds!
-  float finalAlpha = clamp(pow(cloudDensity, 0.78) * u_globalAlpha * globalClear * 0.40, 0.0, 0.40);
+  // Controlled live by Settings -> Cloud Transparency slider (0% = opaque, 100% = invisible)
+  float finalAlpha = clamp(pow(cloudDensity, 0.78) * u_globalAlpha * globalClear * u_maxOpacity, 0.0, u_maxOpacity);
   // Output via emission with diffuse=0 so MaterialAppearance(flat:false) passes real normals with exact unlit color
   material.diffuse = vec3(0.0);
   material.specular = 0.0;
@@ -404,10 +404,47 @@ export class WeatherManager {
     this._timeSec = 0;
     this._lastSunElev = 0.5;
     this._lastImmersion = -1;
+
+    // User-configurable cloud transparency (0% = opaque, 60% = default, 100% = invisible)
+    this.cloudTransparencyPct = 60;
+    this.cloudMaxOpacity = 0.40;
   }
 
   getSummary() {
     return this.summaryText;
+  }
+
+  _computeStratumOpacityScale(isCirrus) {
+    const target = Math.max(0, Math.min(1, this.cloudMaxOpacity));
+    if (target <= 0.002) return 0;
+    if (isCirrus) return target;
+    const strataCount = this.isMobile ? 2 : 3;
+    return 1 - Math.pow(1 - Math.min(0.98, target), 1 / strataCount);
+  }
+
+  /**
+   * Set cloud transparency from Settings slider (0..100%).
+   * 0% = fully opaque clouds, 60% = balanced default, 100% = completely transparent / hidden.
+   */
+  setCloudTransparency(pct) {
+    const clamped = Cesium.Math.clamp(Number(pct) || 0, 0, 100);
+    this.cloudTransparencyPct = clamped;
+    this.cloudMaxOpacity = 1 - clamped / 100;
+
+    for (const item of this.deckPrimitives) {
+      if (item.material?.uniforms) {
+        item.material.uniforms.u_opacityScale = this._computeStratumOpacityScale(item.isCirrus);
+      }
+      if (this.cloudMaxOpacity <= 0.002 && item.primitive) {
+        item.primitive.show = false;
+      }
+    }
+    if (this.globalMaterial?.uniforms) {
+      this.globalMaterial.uniforms.u_maxOpacity = this.cloudMaxOpacity;
+    }
+    if (this.cloudMaxOpacity <= 0.002 && this.globalPrimitive) {
+      this.globalPrimitive.show = false;
+    }
   }
 
   /**
@@ -1173,7 +1210,7 @@ export class WeatherManager {
           u_clearRadiusM: 0.0,
           u_cameraAbove: 0.0,
           u_globalFade: 1.0,
-          u_opacityScale: isCirrus ? 0.40 : (this.isMobile ? 0.23 : 0.16),
+          u_opacityScale: this._computeStratumOpacityScale(isCirrus),
           u_isCirrus: isCirrus ? 1.0 : 0.0,
         },
         source: CLOUD_DECK_SHADER,
@@ -1344,6 +1381,7 @@ export class WeatherManager {
             u_noiseTex: this.noiseCanvas,
             u_time: this._timeSec,
             u_globalAlpha: 0.0,
+            u_maxOpacity: this.cloudMaxOpacity,
             u_sunX: sunFixed.x,
             u_sunY: sunFixed.y,
             u_sunZ: sunFixed.z,
@@ -1804,7 +1842,7 @@ export class WeatherManager {
 
     // Tight, complementary crossfade (no double-layer ghosting between local deck & 18 km global sphere!)
     const localFade = 1.0 - Cesium.Math.clamp((camAltM - 18000) / 26000, 0, 1);
-    const showLocal = localFade > 0.01;
+    const showLocal = localFade > 0.01 && this.cloudMaxOpacity > 0.002;
 
     const midDeckAlt = (this.baseAltM + this.topAltM) * 0.5;
     const deckSpan = Math.max(300, (this.topAltM - this.baseAltM) * 0.55);
@@ -1862,7 +1900,7 @@ export class WeatherManager {
     // Update global worldwide planetary cloud sphere (single ultra-fast draw call!)
     if (this.globalPrimitive && this.globalMaterial) {
       const globalAlpha = Cesium.Math.clamp((camAltM - 24000) / 30000, 0, 1);
-      const showGlobal = globalAlpha > 0.008;
+      const showGlobal = globalAlpha > 0.008 && this.cloudMaxOpacity > 0.002;
       this.globalPrimitive.show = showGlobal;
       if (showGlobal) {
         // Dynamically lift the cloud sphere smoothly from 20 km -> 82 km at orbital altitude so
@@ -1875,6 +1913,7 @@ export class WeatherManager {
         const sf = this.world?.sunFixedDir || { x: 1, y: 0, z: 0 };
         gu.u_time = this._timeSec;
         gu.u_globalAlpha = globalAlpha;
+        gu.u_maxOpacity = this.cloudMaxOpacity;
         gu.u_sunX = sf.x;
         gu.u_sunY = sf.y;
         gu.u_sunZ = sf.z;
@@ -1904,7 +1943,7 @@ export class WeatherManager {
       const exit = Cesium.Math.clamp((this.topAltM + pad - camAltM) / (pad * 2.2), 0, 1);
       const coverScale = Cesium.Math.clamp((this.centerTotalCover - 0.25) / 0.75, 0, 1);
       const elevRamp = Cesium.Math.clamp((heightAboveFeetM - 180) / 140, 0, 1);
-      inCloud = Math.min(enter, exit) * coverScale * elevRamp * 0.22;
+      inCloud = Math.min(enter, exit) * coverScale * elevRamp * 0.22 * this.cloudMaxOpacity;
     }
 
     this._applyCloudImmersionVisual(inCloud, sunElev);

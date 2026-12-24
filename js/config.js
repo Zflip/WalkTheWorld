@@ -71,6 +71,7 @@ export const STORAGE_KEYS = {
   LAST_PLACE: 'walktheworld_last_place',
   FOV: 'walktheworld_fov_deg',
   COUNTRY_BORDERS: 'walktheworld_country_borders',
+  CLOUD_TRANSPARENCY: 'walktheworld_cloud_transparency_pct',
 };
 
 export const DEMO_ORIGIN = {
