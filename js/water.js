@@ -42,8 +42,8 @@ vec3 wtwWaveOctave(vec2 posM, vec2 dir, float wavelength, float amp, float speed
   float phase = dot(posM, dir) * k - c * k * t;
   float s = sin(phase);
   float cs = cos(phase);
-  // Sharpen wave crests gently at higher wind speeds (Gerstner-like profile)
-  float crest = pow(0.5 + 0.5 * s, 1.0 + 0.55 * steep);
+  // Sharpen wave crests gently at higher wind speeds (clamped >= 0.001 so pow() never hits NaN at troughs!)
+  float crest = pow(max(0.001, 0.5 + 0.5 * s), 1.0 + 0.55 * steep);
   float dh = amp * k * cs * (1.0 + 0.45 * steep * crest);
   return vec3(dir.x * dh, dir.y * dh, crest * amp);
 }
@@ -104,19 +104,21 @@ czm_material czm_getMaterial(czm_materialInput materialInput) {
   vec2 d5 = normalize(wDir * 0.978 - wPerp * 0.208);  // -12°
 
   vec3 wSum = vec3(0.0);
-  wSum += wtwWaveOctave(posM, d1, 18.0 * swellLenScale, 0.42 * beaufort, spdScale, u_time, steep);
-  wSum += wtwWaveOctave(posM, d2, 11.5 * swellLenScale, 0.28 * beaufort, spdScale * 1.04, u_time, steep);
-  wSum += wtwWaveOctave(posM, d3,  6.2 * swellLenScale, 0.19 * beaufort * midDetail, spdScale * 1.08, u_time, steep);
-  wSum += wtwWaveOctave(posM, d4,  3.1 * swellLenScale, 0.11 * beaufort * midDetail, spdScale * 1.12, u_time, steep * 0.8);
-  wSum += wtwWaveOctave(posM, d5,  1.25, 0.055 * (0.35 + 0.65 * beaufort) * nearDetail, spdScale * 1.18, u_time, 0.2);
+  wSum += wtwWaveOctave(posM, d1, 13.0 * swellLenScale, 0.34 * beaufort, spdScale, u_time, steep);
+  wSum += wtwWaveOctave(posM, d2,  8.2 * swellLenScale, 0.23 * beaufort, spdScale * 1.04, u_time, steep);
+  wSum += wtwWaveOctave(posM, d3,  4.4 * swellLenScale, 0.16 * beaufort * midDetail, spdScale * 1.08, u_time, steep);
+  wSum += wtwWaveOctave(posM, d4,  2.2 * swellLenScale, 0.095 * beaufort * midDetail, spdScale * 1.12, u_time, steep * 0.8);
+  wSum += wtwWaveOctave(posM, d5,  0.95, 0.045 * (0.35 + 0.65 * beaufort) * nearDetail, spdScale * 1.18, u_time, 0.2);
 
   // Extra subtle capillary shimmer right up close (human walking / beach scale)
-  float capPhase = dot(posM, normalize(wDir + wPerp * 0.55)) * 10.5 - u_time * 3.8 * spdScale;
-  float capDh = 0.022 * (0.3 + 0.7 * beaufort) * nearDetail * cos(capPhase);
+  float capPhase = dot(posM, normalize(wDir + wPerp * 0.55)) * 11.5 - u_time * 3.8 * spdScale;
+  float capDh = 0.018 * (0.3 + 0.7 * beaufort) * nearDetail * cos(capPhase);
   wSum.x += wDir.x * capDh;
   wSum.y += wDir.y * capDh;
 
-  vec3 N = normalize(vec3(-wSum.x, -wSum.y, 1.0));
+  // Soft-compress extreme storm slopes so wave faces stay luminous & never flip dark
+  vec2 softSlope = wSum.xy / (1.0 + 0.55 * length(wSum.xy));
+  vec3 N = normalize(vec3(-softSlope.x, -softSlope.y, 1.0));
   float crestHeight = wSum.z;
 
   // Real astronomical day / sunset / night lighting
@@ -141,13 +143,13 @@ czm_material czm_getMaterial(czm_materialInput materialInput) {
   vec3 moonDir = normalize(vec3(u_moonEast, u_moonNorth, u_moonUp));
 
   // Subsurface scattering turquoise glow through backlit sunlit wave crests
-  float sssDot = pow(clamp(dot(V, -sunDir) * 0.5 + 0.5, 0.0, 1.0), 2.5);
+  float sssDot = pow(max(0.001, clamp(dot(V, -sunDir) * 0.5 + 0.5, 0.0, 1.0)), 2.5);
   float crestGlow = clamp(crestHeight * 0.95, 0.0, 1.0) * dayF * (0.35 + 0.65 * sssDot);
   waterBody += vec3(0.04, 0.30, 0.34) * crestGlow * 0.65;
 
   // Schlick Fresnel sky reflection (reflects azure day sky, golden sunset, or dark starry night)
   float ndv = clamp(dot(N, V), 0.0, 1.0);
-  float fresnel = 0.03 + 0.97 * pow(1.0 - ndv, 4.5);
+  float fresnel = 0.03 + 0.97 * pow(max(0.0001, 1.0 - ndv), 4.5);
 
   vec3 skyDay = vec3(0.42, 0.68, 0.96);
   vec3 skyTwi = vec3(0.95, 0.54, 0.32);
@@ -160,7 +162,7 @@ czm_material czm_getMaterial(czm_materialInput materialInput) {
   // Blazing dual-lobe GGX-like Sun specular glitter path dancing along downwind wave facets
   if (u_sunUp > -0.04) {
     vec3 H = normalize(sunDir + V);
-    float ndh = max(0.0, dot(N, H));
+    float ndh = max(0.0001, dot(N, H));
     float specTight = pow(ndh, mix(260.0, 95.0, clamp(beaufort * 0.6, 0.0, 1.0)));
     float specBroad = pow(ndh, 24.0) * 0.22;
     vec3 sunSpecCol = mix(vec3(1.0, 0.97, 0.90), vec3(1.0, 0.62, 0.30), twiF * 0.85);
@@ -171,7 +173,7 @@ czm_material czm_getMaterial(czm_materialInput materialInput) {
   // Shimmering silver Moon specular path at night
   if (u_moonUp > 0.02 && nightF > 0.15) {
     vec3 Hm = normalize(moonDir + V);
-    float ndhm = max(0.0, dot(N, Hm));
+    float ndhm = max(0.0001, dot(N, Hm));
     float mSpec = pow(ndhm, 90.0) * 0.65 + pow(ndhm, 18.0) * 0.10;
     float moonVis = smoothstep(0.02, 0.18, u_moonUp) * nightF;
     col += vec3(0.72, 0.82, 0.98) * mSpec * moonVis;
@@ -295,7 +297,7 @@ czm_material czm_getMaterial(czm_materialInput materialInput) {
 
   // Fresnel limb sheen
   float ndv = clamp(dot(waveN, viewDir), 0.0, 1.0);
-  float fresnel = 0.04 + 0.96 * pow(1.0 - ndv, 4.0);
+  float fresnel = 0.04 + 0.96 * pow(max(0.0001, 1.0 - ndv), 4.0);
   vec3 atmRefl = mix(vec3(0.03, 0.06, 0.13), vec3(0.32, 0.58, 0.92), dayF);
   atmRefl = mix(atmRefl, vec3(0.92, 0.52, 0.30), twiF * 0.72);
   col = mix(col, atmRefl, clamp(fresnel * 0.58, 0.0, 0.65));
@@ -303,7 +305,7 @@ czm_material czm_getMaterial(czm_materialInput materialInput) {
   // Blazing realistic orbital Sun Glint dancing across downwind ocean waves!
   if (sunDot > -0.05) {
     vec3 H = normalize(sunDir + viewDir);
-    float ndh = max(0.0, dot(waveN, H));
+    float ndh = max(0.0001, dot(waveN, H));
     float glintTight = pow(ndh, mix(140.0, 38.0, clamp(beaufort * 0.65, 0.0, 1.0)));
     float glintBroad = pow(ndh, 14.0) * 0.24;
     vec3 glintCol = mix(vec3(1.0, 0.96, 0.88), vec3(1.0, 0.64, 0.34), twiF * 0.8);
@@ -314,7 +316,7 @@ czm_material czm_getMaterial(czm_materialInput materialInput) {
   float moonDot = dot(surfN, moonDir);
   if (moonDot > 0.02 && nightF > 0.2) {
     vec3 Hm = normalize(moonDir + viewDir);
-    float mGlint = pow(max(0.0, dot(waveN, Hm)), 42.0) * 0.42;
+    float mGlint = pow(max(0.0001, dot(waveN, Hm)), 42.0) * 0.42;
     col += vec3(0.68, 0.80, 0.96) * mGlint * smoothstep(0.02, 0.2, moonDot) * nightF;
   }
 
@@ -575,7 +577,7 @@ export class WaterManager {
           samplePts.push({ lon, lat });
         }
         const seaLevelH = this._sampleWaterSurfaceHeight(samplePts, approxGroundH);
-        this._createLocalWaterSheet(centerLat, centerLon, seaLevelH + 0.22, spanM, maskCanvas, true, samplePts);
+        this._createLocalWaterSheet(centerLat, centerLon, seaLevelH + 0.72, spanM, maskCanvas, true, samplePts);
       }
     }
 
@@ -593,8 +595,8 @@ export class WaterManager {
         const waterH = this._sampleWaterSurfaceHeight(interiorPts, approxGroundH);
         // Only add inland sheet if it's distinct from coastal sheet OR there is no coastal sheet
         const coastalSheet = this.localSheets.find((s) => s.isCoastal);
-        if (!coastalSheet || Math.abs(waterH - (coastalSheet.baseH - 0.22)) > 1.2 || pureInland.length > 0) {
-          this._createLocalWaterSheet(centerLat, centerLon, waterH + 0.18, spanM, maskCanvas, false, interiorPts);
+        if (!coastalSheet || Math.abs(waterH - (coastalSheet.baseH - 0.72)) > 1.2 || pureInland.length > 0) {
+          this._createLocalWaterSheet(centerLat, centerLon, waterH + 0.52, spanM, maskCanvas, false, interiorPts);
         }
       }
     }
@@ -603,8 +605,10 @@ export class WaterManager {
   }
 
   /**
-   * Sample multiple water-interior points against Google 3D Tiles and take the
-   * 20th-percentile lowest valid height so bridges, boats & piers are automatically ignored!
+   * Sample multiple water-interior points against Google 3D Tiles, filter out high outliers
+   * (bridges, ships, piers > lowest + 2.2 m), and return the upper-quartile water-surface
+   * elevation so our animated waves sit cleanly ABOVE Google's bumpy +-0.5 m photogrammetry
+   * harbor ripples without poking through!
    */
   _sampleWaterSurfaceHeight(samplePts, fallbackH) {
     const heights = [];
@@ -621,8 +625,13 @@ export class WaterManager {
     }
     if (heights.length === 0) return fallbackH - 0.4;
     heights.sort((a, b) => a - b);
-    const idx = Math.min(heights.length - 1, Math.floor(heights.length * 0.2));
-    return heights[idx];
+    // Reject bridges/ships/buildings (> lowest water cluster + 2.2 m)
+    const lowAnchor = heights[Math.min(heights.length - 1, Math.floor(heights.length * 0.15))];
+    const waterCluster = heights.filter((h) => h <= lowAnchor + 2.2);
+    if (waterCluster.length === 0) return lowAnchor;
+    // Pick 75th percentile of the true water cluster so photogrammetry water bumps stay cleanly submerged
+    const idx = Math.min(waterCluster.length - 1, Math.floor(waterCluster.length * 0.75));
+    return waterCluster[idx];
   }
 
   /**
@@ -1262,7 +1271,7 @@ export class WaterManager {
       if (shouldSettleNow && sheet.settleRemaining > 0 && camAltM < 1500) {
         sheet.settleRemaining--;
         const refinedH = this._sampleWaterSurfaceHeight(sheet.samplePoints, sheet.baseH);
-        const targetH = refinedH + (sheet.isCoastal ? 0.22 : 0.18);
+        const targetH = refinedH + (sheet.isCoastal ? 0.72 : 0.52);
         const deltaH = targetH - sheet.baseH;
         if (Math.abs(deltaH) < 40 && Math.abs(deltaH - sheet.currentOffsetH) > 0.12) {
           sheet.currentOffsetH = deltaH;
