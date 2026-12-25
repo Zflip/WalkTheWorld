@@ -380,6 +380,10 @@ export class WeatherManager {
     this._globalFetchStarted = false;
     this._globalLastFetchMs = 0;
 
+    // Worldwide live wind vector map (256x128 equirectangular: R=downwindEast, G=downwindNorth, B=speed)
+    this.globalWindCanvas = this._createDefaultWindCanvas();
+    this.globalWindVersion = 0;
+
     this.lastFetchLat = null;
     this.lastFetchLon = null;
     this.lastFetchTime = 0;
@@ -416,6 +420,38 @@ export class WeatherManager {
 
   getSummary() {
     return this.summaryText;
+  }
+
+  /**
+   * Live local & worldwide wind state for realistic downwind wave flow and Beaufort wave sizing.
+   * Converts meteorological wind_direction_10m ("FROM") -> true downwind wave travel vector ("TOWARD").
+   */
+  getWindState() {
+    const speedMs = Number.isFinite(this.windSpeedMs) ? Math.max(0.2, this.windSpeedMs) : 4.0;
+    const fromRad = Number.isFinite(this.windDirRad) ? this.windDirRad : 0;
+    return {
+      speedMs,
+      downwindEast: -Math.sin(fromRad),
+      downwindNorth: -Math.cos(fromRad),
+      windFromDeg: ((fromRad * 180) / Math.PI + 360) % 360,
+      globalWindCanvas: this.globalWindCanvas,
+      globalWindVersion: this.globalWindVersion,
+    };
+  }
+
+  ensureGlobalWindData() {
+    this._ensureGlobalWeatherSphere();
+  }
+
+  _createDefaultWindCanvas() {
+    const c = document.createElement('canvas');
+    c.width = 16;
+    c.height = 8;
+    const ctx = c.getContext('2d');
+    // Default gentle westerly breeze (~5 m/s eastward: R=149, G=128, B=51, A=255)
+    ctx.fillStyle = 'rgb(149, 128, 51)';
+    ctx.fillRect(0, 0, c.width, c.height);
+    return c;
   }
 
   _computeStratumOpacityScale(isCirrus) {
@@ -1437,6 +1473,10 @@ export class WeatherManager {
 
       this._lastGlobalGrid = globalGrid;
       this._lastGlobalRadar = globalRadar;
+      if (globalGrid) {
+        this.globalWindCanvas = this._buildGlobalWindTexture(globalGrid);
+        this.globalWindVersion++;
+      }
       const texCanvas = this._buildGlobalEquirectTexture(globalGrid, globalRadar);
 
       if (this.globalMaterial) {
@@ -1649,7 +1689,7 @@ export class WeatherManager {
       const lons = pts.map((p) => p.lon.toFixed(2)).join(',');
       const url =
         `${OPEN_METEO_API}?latitude=${lats}&longitude=${lons}` +
-        `&current=cloud_cover,precipitation,rain,snowfall,temperature_2m,weather_code`;
+        `&current=cloud_cover,precipitation,rain,snowfall,temperature_2m,weather_code,wind_speed_10m,wind_direction_10m`;
       const res = await fetch(url);
       if (!res.ok) return null;
       const raw = await res.json();
@@ -1674,6 +1714,12 @@ export class WeatherManager {
       const precipMm = cur.precipitation ?? 0;
       const tC = Number.isFinite(cur.temperature_2m) ? cur.temperature_2m : 12;
 
+      const windMs = Number.isFinite(cur.wind_speed_10m) ? Math.max(0, cur.wind_speed_10m / 3.6) : 4.5;
+      const windFromRad = ((Number.isFinite(cur.wind_direction_10m) ? cur.wind_direction_10m : 270) * Math.PI) / 180;
+      // Downwind travel velocity (m/s): wind blows FROM windFromRad -> waves flow opposite
+      const windE = -Math.sin(windFromRad) * windMs;
+      const windN = -Math.cos(windFromRad) * windMs;
+
       const sVal = Math.min(
         1,
         Math.max(snowCm / 0.50, isSnowCode ? 0.65 : 0, (precipMm > 0.05 && tC <= 1.8) ? precipMm / 2.0 : 0)
@@ -1694,6 +1740,9 @@ export class WeatherManager {
         rain: rVal,
         snow: sVal,
         temp: tC,
+        windE,
+        windN,
+        windSpd: windMs,
       };
     };
 
@@ -1702,6 +1751,9 @@ export class WeatherManager {
     const rain = new Float32Array(count);
     const snow = new Float32Array(count);
     const temp = new Float32Array(count);
+    const windE = new Float32Array(count);
+    const windN = new Float32Array(count);
+    const windSpd = new Float32Array(count);
 
     for (let i = 0; i < count; i++) {
       const s = parseStation(list[i]);
@@ -1709,11 +1761,89 @@ export class WeatherManager {
       rain[i] = s.rain;
       snow[i] = s.snow;
       temp[i] = s.temp;
+      windE[i] = s.windE;
+      windN[i] = s.windN;
+      windSpd[i] = s.windSpd;
     }
 
     const northPole = parseStation(list[count]);
     const southPole = parseStation(list[count + 1]);
-    return { rows, cols, lonStart, lonStep, latMin, latMax, cover, rain, snow, temp, northPole, southPole };
+    return {
+      rows, cols, lonStart, lonStep, latMin, latMax,
+      cover, rain, snow, temp, windE, windN, windSpd,
+      northPole, southPole,
+    };
+  }
+
+  /**
+   * Build a seamless 256x128 equirectangular global downwind vector & speed texture:
+   *   R = downwind East velocity [-30..+30 m/s] -> [0..255]
+   *   G = downwind North velocity [-30..+30 m/s] -> [0..255]
+   *   B = normalized Beaufort wind speed [0..25 m/s] -> [0..255]
+   *   A = 255
+   */
+  _buildGlobalWindTexture(grid) {
+    const w = this.isMobile ? 128 : 256;
+    const h = this.isMobile ? 64 : 128;
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    const img = ctx.createImageData(w, h);
+    const px = img.data;
+
+    const sampleField = (arr, poleN, poleS, latDeg, lonDeg) => {
+      let lonNorm = ((lonDeg - grid.lonStart) % 360 + 360) % 360;
+      const fxTotal = lonNorm / grid.lonStep;
+      const c0 = Math.floor(fxTotal) % grid.cols;
+      const c1 = (c0 + 1) % grid.cols;
+      const fx = fxTotal - Math.floor(fxTotal);
+
+      const latClamped = Math.max(grid.latMin, Math.min(grid.latMax, latDeg));
+      const fyTotal = ((latClamped - grid.latMin) / (grid.latMax - grid.latMin)) * (grid.rows - 1);
+      const r0 = Math.min(grid.rows - 2, Math.floor(fyTotal));
+      const r1 = r0 + 1;
+      const fy = fyTotal - r0;
+
+      const sx = fx * fx * (3 - 2 * fx);
+      const sy = fy * fy * (3 - 2 * fy);
+      const a = arr[r0 * grid.cols + c0];
+      const b = arr[r0 * grid.cols + c1];
+      const c = arr[r1 * grid.cols + c0];
+      const d = arr[r1 * grid.cols + c1];
+      let val = (a * (1 - sx) + b * sx) * (1 - sy) + (c * (1 - sx) + d * sx) * sy;
+
+      if (latDeg > 74) {
+        const t = Math.min(1, (latDeg - 74) / 16);
+        const s = t * t * (3 - 2 * t);
+        val = val * (1 - s) + poleN * s;
+      } else if (latDeg < -74) {
+        const t = Math.min(1, (-74 - latDeg) / 16);
+        const s = t * t * (3 - 2 * t);
+        val = val * (1 - s) + poleS * s;
+      }
+      return val;
+    };
+
+    let idx = 0;
+    for (let y = 0; y < h; y++) {
+      const latDeg = 90 - (y / (h - 1)) * 180;
+      for (let x = 0; x < w; x++) {
+        const lonDeg = -180 + (x / (w - 1)) * 360;
+        const uE = sampleField(grid.windE, grid.northPole.windE, grid.southPole.windE, latDeg, lonDeg);
+        const uN = sampleField(grid.windN, grid.northPole.windN, grid.southPole.windN, latDeg, lonDeg);
+        const spd = sampleField(grid.windSpd, grid.northPole.windSpd, grid.southPole.windSpd, latDeg, lonDeg);
+
+        px[idx++] = Math.min(255, Math.max(0, Math.round(128 + (uE / 30) * 127)));
+        px[idx++] = Math.min(255, Math.max(0, Math.round(128 + (uN / 30) * 127)));
+        px[idx++] = Math.min(255, Math.max(0, Math.round((spd / 25) * 255)));
+        px[idx++] = 255;
+      }
+    }
+
+    this._blurRgbaBuffer(px, w, h, 2, true, 2, true);
+    ctx.putImageData(img, 0, 0);
+    return canvas;
   }
 
   /**

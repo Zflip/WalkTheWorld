@@ -9,15 +9,16 @@ import {
   DEMO_ORIGIN,
   PRESET_LOCATIONS,
   STORAGE_KEYS,
-} from './config.js?v=44';
-import { WorldManager } from './world.js?v=44';
-import { HumanAvatar } from './avatar.js?v=44';
-import { PlayerController } from './player.js?v=44';
-import { InputController } from './controls.js?v=44';
-import { WeatherManager } from './weather.js?v=44';
-import { MultiplayerManager, PLAYER_COLORS } from './multiplayer.js?v=44';
-import { CountryBordersManager } from './borders.js?v=44';
-import { VehicleManager } from './vehicles.js?v=44';
+} from './config.js?v=45';
+import { WorldManager } from './world.js?v=45';
+import { HumanAvatar } from './avatar.js?v=45';
+import { PlayerController } from './player.js?v=45';
+import { InputController } from './controls.js?v=45';
+import { WeatherManager } from './weather.js?v=45';
+import { WaterManager } from './water.js?v=45';
+import { MultiplayerManager, PLAYER_COLORS } from './multiplayer.js?v=45';
+import { CountryBordersManager } from './borders.js?v=45';
+import { VehicleManager } from './vehicles.js?v=45';
 
 class WalkTheWorldApp {
   constructor() {
@@ -25,6 +26,7 @@ class WalkTheWorldApp {
     this.avatar = new HumanAvatar(this.world.viewer);
     this.player = new PlayerController(this.world, this.avatar);
     this.weather = new WeatherManager(this.world.viewer, this.world);
+    this.water = new WaterManager(this.world.viewer, this.world, this.weather);
     this.borders = new CountryBordersManager(this.world.viewer, this.world);
     this.vehicles = new VehicleManager(this.world.viewer, this.world, {
       onStateChange: (state, car) => this._handleVehicleStateChange(state, car),
@@ -430,6 +432,7 @@ class WalkTheWorldApp {
         this.elPlaceName.textContent = lateLoc.name;
         this.player.teleport(lateLoc.lat, lateLoc.lon, 0, lateLoc.approxHeight);
         this.weather.maybeUpdateForLocation(lateLoc.lat, lateLoc.lon, lateLoc.approxHeight, true);
+        this.water.maybeUpdateForLocation(lateLoc.lat, lateLoc.lon, lateLoc.approxHeight, true);
         this.vehicles.maybeSpawnNear(lateLoc.lat, lateLoc.lon, lateLoc.approxHeight, true);
         this._resolvePlaceLabel(lateLoc.lat, lateLoc.lon);
       }
@@ -480,6 +483,7 @@ class WalkTheWorldApp {
     this.closeModals();
     this.player.teleport(loc.lat, loc.lon, loc.headingDeg || 0, loc.approxHeight ?? 15);
     this.weather.maybeUpdateForLocation(loc.lat, loc.lon, loc.approxHeight ?? 15, true);
+    this.water.maybeUpdateForLocation(loc.lat, loc.lon, loc.approxHeight ?? 15, true);
     this.vehicles.maybeSpawnNear(loc.lat, loc.lon, loc.approxHeight ?? 15, true);
   }
 
@@ -660,6 +664,7 @@ class WalkTheWorldApp {
     }
     this.player.teleport(loc.lat, loc.lon, loc.headingDeg || 0, loc.approxHeight ?? 20);
     this.weather.maybeUpdateForLocation(loc.lat, loc.lon, loc.approxHeight ?? 20, true);
+    this.water.maybeUpdateForLocation(loc.lat, loc.lon, loc.approxHeight ?? 20, true);
     this.vehicles.maybeSpawnNear(loc.lat, loc.lon, loc.approxHeight ?? 20, true);
   }
 
@@ -803,6 +808,13 @@ class WalkTheWorldApp {
         this.world.sunEnu,
         this.player.feetHeight
       );
+      this.water.update(
+        dt,
+        this.world.lastSunElev,
+        this.player.scale,
+        this.world.sunEnu,
+        this.world.moonEnu
+      );
       this.borders.update();
       this.multiplayer.update(dt, this.player);
 
@@ -860,11 +872,12 @@ class WalkTheWorldApp {
           this.btnVehiclePrompt.classList.add('hidden');
         }
 
-        // Re-sync real-time radar clouds & roadside cars as player travels across the map
+        // Re-sync real-time radar clouds, wind-driven water & roadside cars as player travels
         weatherCheckTimer += 0.08;
         if (weatherCheckTimer >= 3.0) {
           weatherCheckTimer = 0;
           this.weather.maybeUpdateForLocation(t.latDeg, t.lonDeg, Math.max(0, t.elevationM));
+          this.water.maybeUpdateForLocation(t.latDeg, t.lonDeg, this.player.feetHeight);
           if (this.player.scale <= 3.0) {
             this.vehicles.maybeSpawnNear(t.latDeg, t.lonDeg, Math.max(0, t.elevationM));
           }

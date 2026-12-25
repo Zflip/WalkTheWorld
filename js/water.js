@@ -1,0 +1,1334 @@
+/**
+ * WalkTheWorld — Realistic Worldwide Water & Wind-Driven Wave Engine
+ *
+ * Renders physically inspired, animated 3D water and waves everywhere on Earth:
+ *   1. Local High-Res Water (Street / Coastal / Lake / River Scale):
+ *      - Queries live OpenStreetMap Overpass water bodies (lakes, rivers, canals,
+ *        harbors, bays, and ocean coastlines) around the player.
+ *      - Uses signed-side coastline masking (right of OSM coastline = ocean) and
+ *        exact multi-polygon island cutouts, calibrated to the true local WGS84
+ *        water surface elevation (automatically handling EGM96 geoid undulation!).
+ *      - Depth-tested against Google Photorealistic 3D Tiles so piers, beaches,
+ *        bridges, boats, and seawalls slice crisply out of the animated waves.
+ *      - 5-octave downwind Gerstner-inspired wave normals, Beaufort wind-strength
+ *        amplitude/steepness/whitecap foam, Schlick Fresnel sky reflections,
+ *        subsurface crest scattering, and live Sun & Moon specular glitter paths.
+ *
+ *   2. Worldwide Planetary Ocean & Major Lakes Shell (Regional to Orbital Scale):
+ *      - Rasterizes Natural Earth 50m ocean & lakes polygons onto a pole-free
+ *        6-face equal-area WGS84 Cube-Sphere (zero polar pinching, zero +/-180° seam).
+ *      - Reads live worldwide Open-Meteo wind speed & downwind vectors across the
+ *        entire planet so every ocean, sea, and Great Lake flows accurately downwind
+ *        with wave size & whitecaps matching real-time wind strength!
+ */
+
+const Cesium = window.Cesium;
+
+const OVERPASS_URL = 'https://overpass-api.de/api/interpreter';
+const OCEAN_50M_URL =
+  'https://cdn.jsdelivr.net/gh/nvkelso/natural-earth-vector@master/geojson/ne_50m_ocean.geojson';
+const LAKES_50M_URL =
+  'https://cdn.jsdelivr.net/gh/nvkelso/natural-earth-vector@master/geojson/ne_50m_lakes.geojson';
+
+/**
+ * High-resolution local water shader (rivers, lakes, harbors, bays, coastal oceans).
+ * Exact metric East-North coordinates drive 5-octave directional waves propagating
+ * strictly DOWNWIND with Beaufort-scaled height, steepness, and whitecap foam.
+ */
+const LOCAL_WATER_SHADER = `
+vec3 wtwWaveOctave(vec2 posM, vec2 dir, float wavelength, float amp, float speedMult, float t, float steep) {
+  float k = 6.28318530 / max(wavelength, 0.25);
+  float c = sqrt(9.81 / k) * speedMult;
+  float phase = dot(posM, dir) * k - c * k * t;
+  float s = sin(phase);
+  float cs = cos(phase);
+  // Sharpen wave crests gently at higher wind speeds (Gerstner-like profile)
+  float crest = pow(0.5 + 0.5 * s, 1.0 + 0.55 * steep);
+  float dh = amp * k * cs * (1.0 + 0.45 * steep * crest);
+  return vec3(dir.x * dh, dir.y * dh, crest * amp);
+}
+
+czm_material czm_getMaterial(czm_materialInput materialInput) {
+  czm_material material = czm_getDefaultMaterial(materialInput);
+
+  if (u_opacity <= 0.005) {
+    material.alpha = 0.0;
+    return material;
+  }
+
+  vec2 st = materialInput.st;
+  vec2 centered = (st - 0.5) * 2.0;
+  float radial = length(centered);
+  float borderFade = smoothstep(1.0, 0.84, radial);
+  if (borderFade <= 0.002) {
+    material.alpha = 0.0;
+    return material;
+  }
+
+  vec4 maskSample = texture(u_maskTex, clamp(st, 0.004, 0.996));
+  float waterMask = smoothstep(0.16, 0.62, maskSample.r);
+  if (waterMask <= 0.004) {
+    material.alpha = 0.0;
+    return material;
+  }
+  float shoreProx = clamp(maskSample.g, 0.0, 1.0);
+
+  // Exact metric East-North position relative to sheet center
+  vec2 posM = (st - 0.5) * u_spanM;
+
+  // View vector in local East-North-Up meters
+  vec3 toCam = vec3(u_camEast - posM.x, u_camNorth - posM.y, max(0.35, u_camUp));
+  float distM = length(toCam);
+  vec3 V = toCam / max(distM, 0.001);
+
+  // Downwind unit vector (waves flow strictly WITH the wind) + crosswind perpendicular
+  vec2 wDir = normalize(vec2(u_windEast, u_windNorth) + vec2(1e-5, 0.0));
+  vec2 wPerp = vec2(-wDir.y, wDir.x);
+
+  // Beaufort wind-strength scaling (0.2 m/s glassy -> 6 m/s choppy -> 14+ m/s heavy swells & whitecaps)
+  float spd = clamp(u_windSpeedMs, 0.2, 32.0);
+  float beaufort = clamp(spd / 14.0, 0.08, 1.85);
+  float swellLenScale = mix(0.65, 1.85, clamp(spd / 20.0, 0.0, 1.0));
+  float spdScale = mix(0.75, 1.35, clamp(spd / 18.0, 0.0, 1.0));
+  float steep = clamp((spd - 2.5) / 14.0, 0.0, 1.0);
+
+  // Distance anti-aliasing damps tiny ripples far away so horizon stays silky smooth
+  float nearDetail = 1.0 - smoothstep(120.0, 950.0, distM);
+  float midDetail = 1.0 - smoothstep(450.0, 2600.0, distM);
+
+  // 5-octave downwind directional wave train (realistic +-22° directional spread)
+  vec2 d1 = wDir;
+  vec2 d2 = normalize(wDir * 0.956 + wPerp * 0.292);  // +17°
+  vec2 d3 = normalize(wDir * 0.934 - wPerp * 0.358);  // -21°
+  vec2 d4 = normalize(wDir * 0.883 + wPerp * 0.469);  // +28°
+  vec2 d5 = normalize(wDir * 0.978 - wPerp * 0.208);  // -12°
+
+  vec3 wSum = vec3(0.0);
+  wSum += wtwWaveOctave(posM, d1, 18.0 * swellLenScale, 0.42 * beaufort, spdScale, u_time, steep);
+  wSum += wtwWaveOctave(posM, d2, 11.5 * swellLenScale, 0.28 * beaufort, spdScale * 1.04, u_time, steep);
+  wSum += wtwWaveOctave(posM, d3,  6.2 * swellLenScale, 0.19 * beaufort * midDetail, spdScale * 1.08, u_time, steep);
+  wSum += wtwWaveOctave(posM, d4,  3.1 * swellLenScale, 0.11 * beaufort * midDetail, spdScale * 1.12, u_time, steep * 0.8);
+  wSum += wtwWaveOctave(posM, d5,  1.25, 0.055 * (0.35 + 0.65 * beaufort) * nearDetail, spdScale * 1.18, u_time, 0.2);
+
+  // Extra subtle capillary shimmer right up close (human walking / beach scale)
+  float capPhase = dot(posM, normalize(wDir + wPerp * 0.55)) * 10.5 - u_time * 3.8 * spdScale;
+  float capDh = 0.022 * (0.3 + 0.7 * beaufort) * nearDetail * cos(capPhase);
+  wSum.x += wDir.x * capDh;
+  wSum.y += wDir.y * capDh;
+
+  vec3 N = normalize(vec3(-wSum.x, -wSum.y, 1.0));
+  float crestHeight = wSum.z;
+
+  // Real astronomical day / sunset / night lighting
+  float dayF = clamp((u_sunElev + 0.06) / 0.34, 0.0, 1.0);
+  float twiF = exp(-pow((u_sunElev - 0.02) / 0.15, 2.0));
+  float nightF = 1.0 - dayF;
+
+  // Deep ocean sapphire-teal transitioning to luminous shallow turquoise near shorelines
+  vec3 deepDay = vec3(0.015, 0.10, 0.20);
+  vec3 shallowDay = vec3(0.04, 0.26, 0.34);
+  vec3 deepNight = vec3(0.008, 0.024, 0.055);
+  vec3 shallowNight = vec3(0.015, 0.055, 0.09);
+
+  vec3 waterBody = mix(
+    mix(deepNight, shallowNight, shoreProx * 0.7),
+    mix(deepDay, shallowDay, shoreProx * 0.75),
+    dayF
+  );
+
+  // Sun & Moon directions in local ENU
+  vec3 sunDir = normalize(vec3(u_sunEast, u_sunNorth, u_sunUp));
+  vec3 moonDir = normalize(vec3(u_moonEast, u_moonNorth, u_moonUp));
+
+  // Subsurface scattering turquoise glow through backlit sunlit wave crests
+  float sssDot = pow(clamp(dot(V, -sunDir) * 0.5 + 0.5, 0.0, 1.0), 2.5);
+  float crestGlow = clamp(crestHeight * 0.95, 0.0, 1.0) * dayF * (0.35 + 0.65 * sssDot);
+  waterBody += vec3(0.04, 0.30, 0.34) * crestGlow * 0.65;
+
+  // Schlick Fresnel sky reflection (reflects azure day sky, golden sunset, or dark starry night)
+  float ndv = clamp(dot(N, V), 0.0, 1.0);
+  float fresnel = 0.03 + 0.97 * pow(1.0 - ndv, 4.5);
+
+  vec3 skyDay = vec3(0.42, 0.68, 0.96);
+  vec3 skyTwi = vec3(0.95, 0.54, 0.32);
+  vec3 skyNight = vec3(0.04, 0.07, 0.14);
+  vec3 skyRefl = mix(skyNight, skyDay, dayF);
+  skyRefl = mix(skyRefl, skyTwi, twiF * 0.78);
+
+  vec3 col = mix(waterBody, skyRefl, clamp(fresnel * 0.85, 0.0, 0.88));
+
+  // Blazing dual-lobe GGX-like Sun specular glitter path dancing along downwind wave facets
+  if (u_sunUp > -0.04) {
+    vec3 H = normalize(sunDir + V);
+    float ndh = max(0.0, dot(N, H));
+    float specTight = pow(ndh, mix(260.0, 95.0, clamp(beaufort * 0.6, 0.0, 1.0)));
+    float specBroad = pow(ndh, 24.0) * 0.22;
+    vec3 sunSpecCol = mix(vec3(1.0, 0.97, 0.90), vec3(1.0, 0.62, 0.30), twiF * 0.85);
+    float sunVis = smoothstep(-0.04, 0.12, u_sunUp);
+    col += sunSpecCol * (specTight * 1.85 + specBroad) * sunVis;
+  }
+
+  // Shimmering silver Moon specular path at night
+  if (u_moonUp > 0.02 && nightF > 0.15) {
+    vec3 Hm = normalize(moonDir + V);
+    float ndhm = max(0.0, dot(N, Hm));
+    float mSpec = pow(ndhm, 90.0) * 0.65 + pow(ndhm, 18.0) * 0.10;
+    float moonVis = smoothstep(0.02, 0.18, u_moonUp) * nightF;
+    col += vec3(0.72, 0.82, 0.98) * mSpec * moonVis;
+  }
+
+  // Beaufort wind-driven whitecap foam on steep wave crests + delicate shoreline surf foam
+  float whitecapWind = smoothstep(4.5, 16.0, spd);
+  float crestFoam = smoothstep(0.42, 0.86, crestHeight / max(0.28, 0.45 * beaufort)) * whitecapWind;
+  float shoreWave = 0.5 + 0.5 * sin(shoreProx * 22.0 - u_time * (1.8 + 0.12 * spd) + crestHeight * 5.0);
+  float shoreFoam = smoothstep(0.55, 0.96, shoreProx) * (0.35 + 0.65 * shoreWave) * (0.28 + 0.45 * clamp(beaufort, 0.0, 1.0));
+  float foam = clamp(crestFoam * 0.78 + shoreFoam * 0.55, 0.0, 0.92);
+
+  vec3 foamCol = mix(vec3(0.28, 0.34, 0.44), vec3(0.96, 0.98, 1.0), dayF);
+  foamCol = mix(foamCol, vec3(1.0, 0.82, 0.68), twiF * 0.45);
+  col = mix(col, foamCol, foam);
+
+  // Subtle transparency near shallow edges, rich solid ocean sheen over deep water
+  float baseAlpha = mix(0.76, 0.90, clamp(fresnel * 0.6 + foam * 0.5 + (1.0 - shoreProx) * 0.4, 0.0, 1.0));
+  material.diffuse = clamp(col, 0.0, 1.0);
+  material.alpha = clamp(baseAlpha * waterMask * borderFade * u_opacity, 0.0, 0.94);
+  return material;
+}
+`;
+
+/**
+ * Single-draw-call planetary Cube-Sphere Ocean & Major Lakes Shader (regional -> orbital scale).
+ * Reads Natural Earth 50m water mask + live worldwide Open-Meteo wind vectors (u_globalWindTex)
+ * so every ocean, sea, and Great Lake on Earth displays realistic wind-aligned wave trains,
+ * Beaufort-scaled whitecap swells, Fresnel sheen, and live Sun/Moon specular glint!
+ */
+const GLOBAL_WATER_SHADER = `
+float wtwOceanField(vec3 p3, vec3 w, float lod) {
+  float x = textureLod(u_noiseTex, fract(p3.yz), lod).g;
+  float y = textureLod(u_noiseTex, fract(p3.xz), lod).g;
+  float z = textureLod(u_noiseTex, fract(p3.xy), lod).g;
+  return x * w.x + y * w.y + z * w.z;
+}
+
+czm_material czm_getMaterial(czm_materialInput materialInput) {
+  czm_material material = czm_getDefaultMaterial(materialInput);
+
+  if (u_globalAlpha <= 0.005) {
+    material.alpha = 0.0;
+    return material;
+  }
+
+  // Exact ECEF unit normal & view direction from our pole-free Cube-Sphere mesh
+  vec3 surfN = normalize((czm_inverseView * vec4(materialInput.normalEC, 0.0)).xyz);
+  vec3 viewDir = normalize((czm_inverseView * vec4(materialInput.positionToEyeEC, 0.0)).xyz);
+  // Compute derivative scale unconditionally BEFORE land early-out (zero coastline quad glitch!)
+  float surfGrad = length(fwidth(surfN));
+
+  float lat = asin(clamp(surfN.z, -1.0, 1.0));
+  float lon = atan(surfN.y, surfN.x);
+  vec2 eqUv = vec2(fract(lon / 6.28318530 + 0.5), clamp(lat / 3.14159265 + 0.5, 0.001, 0.999));
+
+  // Crisp Natural Earth 50m ocean + major lakes mask (textureLod 0.0 -> zero +/-180° seam!)
+  float waterMask = textureLod(u_waterMaskTex, eqUv, 0.0).r;
+  if (waterMask < 0.08) {
+    material.alpha = 0.0;
+    return material;
+  }
+  waterMask = smoothstep(0.08, 0.65, waterMask);
+
+  // Sample live worldwide Open-Meteo downwind vector & Beaufort wind strength
+  vec3 windSample = textureLod(u_globalWindTex, eqUv, 0.0).rgb;
+  vec2 windVel = (windSample.rg - 0.5) * 60.0; // m/s downwind (East, North)
+  float windSpd = windSample.b * 25.0;         // m/s magnitude
+  float beaufort = clamp(windSpd / 14.0, 0.12, 1.80);
+
+  // Pole-safe local tangent basis (east, north) for true 3D downwind advection
+  vec3 upRef = abs(surfN.z) < 0.96 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0);
+  vec3 eastDir = normalize(cross(upRef, surfN));
+  vec3 northDir = normalize(cross(surfN, eastDir));
+
+  vec2 wDir = length(windVel) > 0.25 ? normalize(windVel) : vec2(1.0, 0.0);
+  vec2 wPerp = vec2(-wDir.y, wDir.x);
+
+  vec3 flow3D = normalize(eastDir * wDir.x + northDir * wDir.y);
+  vec3 perp3D = normalize(eastDir * wPerp.x + northDir * wPerp.y);
+
+  // Seamless 3D triplanar wave trains advected strictly DOWNWIND along flow3D
+  // Zero +/-180° seam AND zero polar pinching! Stronger wind = larger swells & faster chop!
+  vec3 triW = pow(abs(surfN), vec3(4.0));
+  triW /= max(triW.x + triW.y + triW.z, 0.0001);
+
+  float lenScale = mix(1.25, 0.68, clamp(windSpd / 20.0, 0.0, 1.0));
+  float f1 = 18.0 * lenScale;
+  float f2 = 38.0 * lenScale;
+  float lod1 = clamp(log2(max(surfGrad * f1 * 180.0, 1.0)), 0.0, 4.0);
+  float lod2 = clamp(log2(max(surfGrad * f2 * 180.0, 1.0)), 0.0, 4.5);
+  float drift1 = u_time * (0.045 + 0.0085 * windSpd);
+  float drift2 = u_time * (0.085 + 0.014 * windSpd);
+
+  vec3 p1 = surfN * f1 - flow3D * drift1;
+  vec3 p2 = surfN * f2 - normalize(flow3D * 0.92 + perp3D * 0.39) * drift2;
+
+  float hC = wtwOceanField(p1, triW, lod1) * 0.62 + wtwOceanField(p2, triW, lod2) * 0.38;
+  float eps = 0.045;
+  float hF = wtwOceanField(p1 + flow3D * eps, triW, lod1) * 0.62 + wtwOceanField(p2 + flow3D * eps * 1.4, triW, lod2) * 0.38;
+  float hP = wtwOceanField(p1 + perp3D * eps, triW, lod1) * 0.62 + wtwOceanField(p2 + perp3D * eps * 1.4, triW, lod2) * 0.38;
+
+  float dFlow = (hF - hC) / eps;
+  float dPerp = (hP - hC) / eps;
+  float waveAmp = 0.04 + 0.14 * beaufort;
+  vec3 waveN = normalize(surfN - flow3D * (dFlow * waveAmp) - perp3D * (dPerp * waveAmp));
+  float crest = clamp(hC, 0.0, 1.0);
+
+  // Real astronomical planetary day / twilight / night illumination
+  vec3 sunDir = normalize(vec3(u_sunX, u_sunY, u_sunZ));
+  vec3 moonDir = normalize(vec3(u_moonX, u_moonY, u_moonZ));
+  float sunDot = dot(surfN, sunDir);
+  float dayF = clamp((sunDot + 0.12) / 0.32, 0.0, 1.0);
+  float twiF = exp(-pow((sunDot + 0.01) / 0.14, 2.0));
+  float nightF = 1.0 - dayF;
+
+  // Deep ocean sapphire with wind-lit wave ridges & bright sunlit sheen
+  vec3 oceanDay = mix(vec3(0.018, 0.105, 0.24), vec3(0.045, 0.22, 0.39), crest * (0.35 + 0.55 * beaufort));
+  vec3 oceanNight = mix(vec3(0.008, 0.025, 0.065), vec3(0.018, 0.05, 0.11), crest * 0.5);
+  vec3 col = mix(oceanNight, oceanDay, dayF);
+
+  // Fresnel limb sheen
+  float ndv = clamp(dot(waveN, viewDir), 0.0, 1.0);
+  float fresnel = 0.04 + 0.96 * pow(1.0 - ndv, 4.0);
+  vec3 atmRefl = mix(vec3(0.03, 0.06, 0.13), vec3(0.32, 0.58, 0.92), dayF);
+  atmRefl = mix(atmRefl, vec3(0.92, 0.52, 0.30), twiF * 0.72);
+  col = mix(col, atmRefl, clamp(fresnel * 0.58, 0.0, 0.65));
+
+  // Blazing realistic orbital Sun Glint dancing across downwind ocean waves!
+  if (sunDot > -0.05) {
+    vec3 H = normalize(sunDir + viewDir);
+    float ndh = max(0.0, dot(waveN, H));
+    float glintTight = pow(ndh, mix(140.0, 38.0, clamp(beaufort * 0.65, 0.0, 1.0)));
+    float glintBroad = pow(ndh, 14.0) * 0.24;
+    vec3 glintCol = mix(vec3(1.0, 0.96, 0.88), vec3(1.0, 0.64, 0.34), twiF * 0.8);
+    col += glintCol * (glintTight * 1.45 + glintBroad) * smoothstep(-0.05, 0.14, sunDot);
+  }
+
+  // Subtle Moon Glint on night oceans
+  float moonDot = dot(surfN, moonDir);
+  if (moonDot > 0.02 && nightF > 0.2) {
+    vec3 Hm = normalize(moonDir + viewDir);
+    float mGlint = pow(max(0.0, dot(waveN, Hm)), 42.0) * 0.42;
+    col += vec3(0.68, 0.80, 0.96) * mGlint * smoothstep(0.02, 0.2, moonDot) * nightF;
+  }
+
+  // Whitecap swell streaks in high-wind storm belts (Beaufort 5+, e.g., North Atlantic & Southern Ocean)
+  float stormWind = smoothstep(7.5, 19.0, windSpd);
+  float whitecap = smoothstep(0.66, 0.94, crest) * stormWind * (0.35 + 0.55 * dayF);
+  col = mix(col, vec3(0.92, 0.96, 1.0), whitecap * 0.65);
+
+  float finalAlpha = clamp(waterMask * u_globalAlpha * 0.78, 0.0, 0.82);
+  material.diffuse = vec3(0.0);
+  material.specular = 0.0;
+  material.emission = clamp(col, 0.0, 1.0);
+  material.alpha = finalAlpha;
+  return material;
+}
+`;
+
+export class WaterManager {
+  constructor(viewer, world, weather) {
+    this.viewer = viewer;
+    this.world = world;
+    this.weather = weather;
+    this.isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || window.innerWidth <= 768;
+
+    this._timeSec = 0;
+
+    // Local high-res OSM water sheets (coastal ocean + inland lakes/rivers)
+    this.localSheets = []; // { primitive, material, centerLat, centerLon, baseH, spanM, isCoastal, samplePoints, settleCount }
+    this._localFetchSeq = 0;
+    this._lastLocalLat = null;
+    this._lastLocalLon = null;
+    this._lastLocalFetchMs = 0;
+    this._settleTimer = 0;
+
+    // Global planetary Cube-Sphere water shell (Natural Earth 50m oceans + major lakes + live wind)
+    this.globalPrimitive = null;
+    this.globalMaterial = null;
+    this._globalWaterStarted = false;
+    this._boundWindVersion = -1;
+  }
+
+  /**
+   * Refresh nearby OSM rivers, lakes, harbors & ocean coastlines when player spawns,
+   * teleports, or moves > 1.6 km from the last fetched water center.
+   */
+  maybeUpdateForLocation(latDeg, lonDeg, groundHeightM = 0, force = false) {
+    if (!Number.isFinite(latDeg) || !Number.isFinite(lonDeg)) return;
+    if (this.world.mode === 'demo') {
+      this._clearLocalSheets();
+      return;
+    }
+
+    const now = Date.now();
+    let distKm = Infinity;
+    if (this._lastLocalLat !== null && this._lastLocalLon !== null) {
+      const dLat = (latDeg - this._lastLocalLat) * 111.32;
+      const dLon = (lonDeg - this._lastLocalLon) * 111.32 * Math.cos((latDeg * Math.PI) / 180);
+      distKm = Math.hypot(dLat, dLon);
+    }
+
+    if (!force && distKm < 1.6 && now - this._lastLocalFetchMs < 8 * 60 * 1000) {
+      return;
+    }
+
+    this._lastLocalLat = latDeg;
+    this._lastLocalLon = lonDeg;
+    this._lastLocalFetchMs = now;
+    this._fetchAndBuildLocalWater(latDeg, lonDeg, groundHeightM);
+  }
+
+  _clearLocalSheets() {
+    for (const sheet of this.localSheets) {
+      if (sheet.primitive && !sheet.primitive.isDestroyed()) {
+        this.viewer.scene.primitives.remove(sheet.primitive);
+      }
+    }
+    this.localSheets = [];
+    this._syncWorldExclusions();
+  }
+
+  _syncWorldExclusions() {
+    if (!this.world || typeof this.world.addExtraHeightExclusions !== 'function') return;
+    const list = [];
+    for (const s of this.localSheets) {
+      if (s.primitive) list.push(s.primitive);
+    }
+    if (this.globalPrimitive) {
+      list.push(this.globalPrimitive);
+    }
+    if (list.length > 0) {
+      this.world.addExtraHeightExclusions(list);
+    }
+  }
+
+  /**
+   * Query OpenStreetMap Overpass for all nearby lakes, rivers, canals, harbors, bays,
+   * and ocean coastlines within 2.2 km of the player.
+   */
+  async _fetchAndBuildLocalWater(centerLat, centerLon, approxGroundH) {
+    const seq = ++this._localFetchSeq;
+
+    const query =
+      `[out:json][timeout:10];(` +
+      `way(around:2200,${centerLat.toFixed(5)},${centerLon.toFixed(5)})["natural"="water"];` +
+      `relation(around:2200,${centerLat.toFixed(5)},${centerLon.toFixed(5)})["natural"="water"];` +
+      `way(around:2200,${centerLat.toFixed(5)},${centerLon.toFixed(5)})["waterway"="riverbank"];` +
+      `way(around:2200,${centerLat.toFixed(5)},${centerLon.toFixed(5)})["natural"="coastline"];` +
+      `way(around:2200,${centerLat.toFixed(5)},${centerLon.toFixed(5)})["natural"="bay"];` +
+      `relation(around:2200,${centerLat.toFixed(5)},${centerLon.toFixed(5)})["natural"="bay"];` +
+      `);out body geom 110;`;
+
+    try {
+      const res = await fetch(OVERPASS_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
+        body: `data=${encodeURIComponent(query)}`,
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (seq !== this._localFetchSeq) return;
+
+      const elements = Array.isArray(data?.elements) ? data.elements : [];
+      this._buildLocalWaterFromOsm(centerLat, centerLon, approxGroundH, elements);
+    } catch {
+      // Quietly fall back if Overpass is busy; global water shell still covers oceans & major lakes
+    }
+  }
+
+  /**
+   * Stitch open OSM way fragments (e.g. from multipolygon relations) into closed rings.
+   */
+  _stitchWayRings(ways) {
+    const chains = ways
+      .filter((w) => Array.isArray(w) && w.length >= 2)
+      .map((w) => w.map((pt) => [pt.lon, pt.lat]));
+
+    const closed = [];
+    const eps = 1e-5;
+    const samePt = (a, b) => Math.abs(a[0] - b[0]) < eps && Math.abs(a[1] - b[1]) < eps;
+
+    let guard = 0;
+    while (chains.length > 0 && guard++ < 400) {
+      const cur = chains.pop();
+      if (cur.length >= 4 && samePt(cur[0], cur[cur.length - 1])) {
+        closed.push(cur);
+        continue;
+      }
+
+      let merged = false;
+      for (let i = 0; i < chains.length; i++) {
+        const other = chains[i];
+        if (samePt(cur[cur.length - 1], other[0])) {
+          cur.push(...other.slice(1));
+          chains.splice(i, 1);
+          merged = true;
+          break;
+        } else if (samePt(cur[cur.length - 1], other[other.length - 1])) {
+          cur.push(...other.slice(0, -1).reverse());
+          chains.splice(i, 1);
+          merged = true;
+          break;
+        } else if (samePt(cur[0], other[other.length - 1])) {
+          cur.unshift(...other.slice(0, -1));
+          chains.splice(i, 1);
+          merged = true;
+          break;
+        } else if (samePt(cur[0], other[0])) {
+          cur.unshift(...other.slice(1).reverse());
+          chains.splice(i, 1);
+          merged = true;
+          break;
+        }
+      }
+
+      if (merged) {
+        chains.push(cur);
+      } else if (cur.length >= 4) {
+        // Close partial clipped ring gracefully so large rivers/lakes still fill cleanly
+        cur.push(cur[0]);
+        closed.push(cur);
+      }
+    }
+
+    return closed;
+  }
+
+  _buildLocalWaterFromOsm(centerLat, centerLon, approxGroundH, elements) {
+    this._clearLocalSheets();
+    if (!elements || elements.length === 0) return;
+
+    const cosLat = Math.max(0.15, Math.cos((centerLat * Math.PI) / 180));
+    const toLocalM = (lon, lat) => [
+      (lon - centerLon) * 111320 * cosLat,
+      (lat - centerLat) * 111320,
+    ];
+
+    const coastSegments = []; // [x1, y1, x2, y2, nxRight, nyRight] in local meters
+    const inlandPolys = [];   // { outerRings: [[[lon,lat],...]], innerRings: [[[lon,lat],...]], isBay }
+
+    for (const el of elements) {
+      const tags = el.tags || {};
+      if (el.type === 'way' && Array.isArray(el.geometry) && el.geometry.length >= 2) {
+        if (tags.natural === 'coastline') {
+          const g = el.geometry;
+          for (let i = 0; i < g.length - 1; i++) {
+            const [x1, y1] = toLocalM(g[i].lon, g[i].lat);
+            const [x2, y2] = toLocalM(g[i + 1].lon, g[i + 1].lat);
+            const dx = x2 - x1;
+            const dy = y2 - y1;
+            const len = Math.hypot(dx, dy);
+            if (len < 1.0) continue;
+            // OSM rule: RIGHT of (p1 -> p2) is OCEAN = (dy/len, -dx/len)
+            coastSegments.push([x1, y1, x2, y2, dy / len, -dx / len]);
+          }
+        } else if (el.geometry.length >= 3) {
+          const ring = el.geometry.map((p) => [p.lon, p.lat]);
+          inlandPolys.push({
+            outerRings: [ring],
+            innerRings: [],
+            isBay: tags.natural === 'bay',
+          });
+        }
+      } else if (el.type === 'relation' && Array.isArray(el.members)) {
+        const outerWays = [];
+        const innerWays = [];
+        for (const m of el.members) {
+          if (m.type === 'way' && Array.isArray(m.geometry) && m.geometry.length >= 2) {
+            if (m.role === 'inner') innerWays.push(m.geometry);
+            else outerWays.push(m.geometry);
+          }
+        }
+        const outerRings = this._stitchWayRings(outerWays);
+        const innerRings = this._stitchWayRings(innerWays);
+        if (outerRings.length > 0) {
+          inlandPolys.push({
+            outerRings,
+            innerRings,
+            isBay: tags.natural === 'bay',
+          });
+        }
+      }
+    }
+
+    // 1. Build Coastal / Harbor / Ocean Sheet whenever OSM coastlines exist nearby!
+    if (coastSegments.length > 0) {
+      const spanM = 6400;
+      const maskCanvas = this._rasterizeCoastlineMask(coastSegments, inlandPolys, centerLat, centerLon, spanM);
+      if (maskCanvas) {
+        // Sample seaward points (45..110 m to the RIGHT of coastline segments) to lock exact WGS84 sea level
+        const samplePts = [];
+        const stride = Math.max(1, Math.floor(coastSegments.length / 18));
+        for (let i = 0; i < coastSegments.length && samplePts.length < 22; i += stride) {
+          const [x1, y1, x2, y2, rx, ry] = coastSegments[i];
+          const mx = (x1 + x2) * 0.5 + rx * 65;
+          const my = (y1 + y2) * 0.5 + ry * 65;
+          const lon = centerLon + mx / (111320 * cosLat);
+          const lat = centerLat + my / 111320;
+          samplePts.push({ lon, lat });
+        }
+        const seaLevelH = this._sampleWaterSurfaceHeight(samplePts, approxGroundH);
+        this._createLocalWaterSheet(centerLat, centerLon, seaLevelH + 0.22, spanM, maskCanvas, true, samplePts);
+      }
+    }
+
+    // 2. Build Inland Rivers, Lakes, Canals & Ponds Sheet (if closed water polygons exist!)
+    const pureInland = inlandPolys.filter((p) => !p.isBay || coastSegments.length === 0);
+    if (pureInland.length > 0) {
+      const spanM = 4800;
+      const { canvas: maskCanvas, interiorPts } = this._rasterizeInlandWaterMask(
+        pureInland,
+        centerLat,
+        centerLon,
+        spanM
+      );
+      if (maskCanvas && interiorPts.length > 0) {
+        const waterH = this._sampleWaterSurfaceHeight(interiorPts, approxGroundH);
+        // Only add inland sheet if it's distinct from coastal sheet OR there is no coastal sheet
+        const coastalSheet = this.localSheets.find((s) => s.isCoastal);
+        if (!coastalSheet || Math.abs(waterH - (coastalSheet.baseH - 0.22)) > 1.2 || pureInland.length > 0) {
+          this._createLocalWaterSheet(centerLat, centerLon, waterH + 0.18, spanM, maskCanvas, false, interiorPts);
+        }
+      }
+    }
+
+    this._syncWorldExclusions();
+  }
+
+  /**
+   * Sample multiple water-interior points against Google 3D Tiles and take the
+   * 20th-percentile lowest valid height so bridges, boats & piers are automatically ignored!
+   */
+  _sampleWaterSurfaceHeight(samplePts, fallbackH) {
+    const heights = [];
+    for (const pt of samplePts) {
+      const carto = new Cesium.Cartographic(
+        Cesium.Math.toRadians(pt.lon),
+        Cesium.Math.toRadians(pt.lat),
+        0
+      );
+      const h = this.world.sampleGroundHeight(carto, [], fallbackH);
+      if (Number.isFinite(h) && h > -150 && h < 6000) {
+        heights.push(h);
+      }
+    }
+    if (heights.length === 0) return fallbackH - 0.4;
+    heights.sort((a, b) => a - b);
+    const idx = Math.min(heights.length - 1, Math.floor(heights.length * 0.2));
+    return heights[idx];
+  }
+
+  /**
+   * Build a 128x128 local coastal ocean mask using exact signed-side-of-nearest-coastline-segment:
+   * RIGHT side of OSM natural=coastline = OCEAN (R=255), LEFT side = LAND (R=0),
+   * G = shoreline proximity [0..255] for shallow turquoise & shore-lapping foam!
+   */
+  _rasterizeCoastlineMask(coastSegments, inlandPolys, centerLat, centerLon, spanM) {
+    const size = this.isMobile ? 96 : 128;
+    const halfSpan = spanM * 0.5;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    const img = ctx.createImageData(size, size);
+    const px = img.data;
+
+    // Limit segment count cleanly for ultra-fast < 4ms rasterization
+    const segStep = coastSegments.length > 260 ? Math.ceil(coastSegments.length / 260) : 1;
+    const segs = [];
+    for (let i = 0; i < coastSegments.length; i += segStep) {
+      segs.push(coastSegments[i]);
+    }
+
+    let waterCount = 0;
+    let idx = 0;
+    for (let py = 0; py < size; py++) {
+      // Canvas y=0 -> +North (v=1), y=size-1 -> -South (v=0)
+      const northM = (0.5 - py / (size - 1)) * spanM;
+      for (let pxX = 0; pxX < size; pxX++) {
+        const eastM = (pxX / (size - 1) - 0.5) * spanM;
+
+        let bestDistSq = Infinity;
+        let isSeaward = false;
+
+        for (let s = 0; s < segs.length; s++) {
+          const [x1, y1, x2, y2, rx, ry] = segs[s];
+          const dx = x2 - x1;
+          const dy = y2 - y1;
+          const lenSq = dx * dx + dy * dy;
+          let t = lenSq > 1e-4 ? ((eastM - x1) * dx + (northM - y1) * dy) / lenSq : 0;
+          if (t < 0) t = 0;
+          else if (t > 1) t = 1;
+
+          const cx = x1 + t * dx;
+          const cy = y1 + t * dy;
+          const vx = eastM - cx;
+          const vy = northM - cy;
+          const dSq = vx * vx + vy * vy;
+
+          if (dSq < bestDistSq) {
+            bestDistSq = dSq;
+            // Dot with seaward right normal (rx, ry): > 0 means ocean side!
+            isSeaward = (vx * rx + vy * ry) > 0;
+          }
+        }
+
+        const distM = Math.sqrt(bestDistSq);
+        const shoreProx = Math.max(0, Math.min(1, 1 - distM / 140));
+        if (isSeaward) waterCount++;
+
+        px[idx++] = isSeaward ? 255 : 0;
+        px[idx++] = Math.round(shoreProx * 255);
+        px[idx++] = 0;
+        px[idx++] = 255;
+      }
+    }
+
+    if (waterCount < 8) return null;
+    ctx.putImageData(img, 0, 0);
+    return canvas;
+  }
+
+  /**
+   * Rasterize all closed inland water polygons (rivers, lakes, canals, ponds) with
+   * exact island hole cutouts onto a 256x256 local RGBA mask (R=water, G=shoreProx, A=255).
+   */
+  _rasterizeInlandWaterMask(polys, centerLat, centerLon, spanM) {
+    const size = this.isMobile ? 160 : 256;
+    const cosLat = Math.max(0.15, Math.cos((centerLat * Math.PI) / 180));
+    const halfSpan = spanM * 0.5;
+
+    const toPx = (lon, lat) => {
+      const eastM = (lon - centerLon) * 111320 * cosLat;
+      const northM = (lat - centerLat) * 111320;
+      const x = ((eastM + halfSpan) / spanM) * size;
+      const y = ((halfSpan - northM) / spanM) * size;
+      return [x, y];
+    };
+
+    const maskCanvas = document.createElement('canvas');
+    maskCanvas.width = size;
+    maskCanvas.height = size;
+    const ctx = maskCanvas.getContext('2d', { willReadFrequently: true });
+    ctx.clearRect(0, 0, size, size);
+
+    for (const poly of polys) {
+      ctx.save();
+      ctx.beginPath();
+      for (const ring of poly.outerRings) {
+        if (ring.length < 3) continue;
+        const [x0, y0] = toPx(ring[0][0], ring[0][1]);
+        ctx.moveTo(x0, y0);
+        for (let i = 1; i < ring.length; i++) {
+          const [xi, yi] = toPx(ring[i][0], ring[i][1]);
+          ctx.lineTo(xi, yi);
+        }
+        ctx.closePath();
+      }
+      for (const ring of poly.innerRings) {
+        if (ring.length < 3) continue;
+        const [x0, y0] = toPx(ring[0][0], ring[0][1]);
+        ctx.moveTo(x0, y0);
+        for (let i = 1; i < ring.length; i++) {
+          const [xi, yi] = toPx(ring[i][0], ring[i][1]);
+          ctx.lineTo(xi, yi);
+        }
+        ctx.closePath();
+      }
+      ctx.fillStyle = '#ffffff';
+      ctx.fill('evenodd');
+      ctx.restore();
+    }
+
+    const rawData = ctx.getImageData(0, 0, size, size).data;
+    const outCanvas = document.createElement('canvas');
+    outCanvas.width = size;
+    outCanvas.height = size;
+    const outCtx = outCanvas.getContext('2d');
+    const outImg = outCtx.createImageData(size, size);
+    const outPx = outImg.data;
+
+    // Collect interior water sample coordinates (for accurate 3D Tiles water height sampling!)
+    // + estimate shoreline proximity by checking 4-neighborhood water density
+    const interiorPts = [];
+    const sampleStride = Math.max(4, Math.floor(size / 22));
+    let waterPixels = 0;
+
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        const i4 = (y * size + x) * 4;
+        const wAlpha = rawData[i4 + 3];
+        const isW = wAlpha > 90;
+        if (isW) waterPixels++;
+
+        // Quick 3-ring shoreline proximity detector
+        let shore = 0;
+        if (isW) {
+          let landNeighbors = 0;
+          const offsets = [[-3, 0], [3, 0], [0, -3], [0, 3], [-6, 0], [6, 0], [0, -6], [0, 6]];
+          for (const [ox, oy] of offsets) {
+            const nx = Math.max(0, Math.min(size - 1, x + ox));
+            const ny = Math.max(0, Math.min(size - 1, y + oy));
+            if (rawData[(ny * size + nx) * 4 + 3] < 90) landNeighbors++;
+          }
+          shore = Math.min(1, landNeighbors / 5);
+
+          if (x % sampleStride === 0 && y % sampleStride === 0 && interiorPts.length < 24) {
+            const eastM = (x / (size - 1) - 0.5) * spanM;
+            const northM = (0.5 - y / (size - 1)) * spanM;
+            // Prioritize water near the player
+            if (Math.hypot(eastM, northM) < spanM * 0.44) {
+              interiorPts.push({
+                lon: centerLon + eastM / (111320 * cosLat),
+                lat: centerLat + northM / 111320,
+              });
+            }
+          }
+        }
+
+        outPx[i4] = wAlpha;
+        outPx[i4 + 1] = Math.round(shore * 255);
+        outPx[i4 + 2] = 0;
+        outPx[i4 + 3] = 255;
+      }
+    }
+
+    if (waterPixels < 10) return { canvas: null, interiorPts: [] };
+    outCtx.putImageData(outImg, 0, 0);
+    return { canvas: outCanvas, interiorPts };
+  }
+
+  /**
+   * Build an Earth-curved geodesic local water sheet mesh at exact height altM.
+   */
+  _createCurvedLocalWaterGeometry(centerLatDeg, centerLonDeg, altM, spanM) {
+    const segs = this.isMobile ? 20 : 28;
+    const vertsPerSide = segs + 1;
+    const vertCount = vertsPerSide * vertsPerSide;
+    const halfSpanM = spanM * 0.5;
+
+    const positions = new Float64Array(vertCount * 3);
+    const normals = new Float32Array(vertCount * 3);
+    const sts = new Float32Array(vertCount * 2);
+
+    const centerSurface = Cesium.Cartesian3.fromDegrees(centerLonDeg, centerLatDeg, 0);
+    const enu = Cesium.Transforms.eastNorthUpToFixedFrame(centerSurface);
+    const east = new Cesium.Cartesian3(enu[0], enu[1], enu[2]);
+    const north = new Cesium.Cartesian3(enu[4], enu[5], enu[6]);
+
+    const ellipsoid = Cesium.Ellipsoid.WGS84;
+    const pt = new Cesium.Cartesian3();
+    const surf = new Cesium.Cartesian3();
+    const nrm = new Cesium.Cartesian3();
+
+    let pIdx = 0;
+    let nIdx = 0;
+    let stIdx = 0;
+
+    for (let j = 0; j <= segs; j++) {
+      const v = j / segs;
+      const yN = (v - 0.5) * spanM;
+      for (let i = 0; i <= segs; i++) {
+        const u = i / segs;
+        const xE = (u - 0.5) * spanM;
+
+        pt.x = centerSurface.x + east.x * xE + north.x * yN;
+        pt.y = centerSurface.y + east.y * xE + north.y * yN;
+        pt.z = centerSurface.z + east.z * xE + north.z * yN;
+
+        ellipsoid.scaleToGeodeticSurface(pt, surf);
+        ellipsoid.geodeticSurfaceNormal(surf, nrm);
+
+        positions[pIdx++] = surf.x + nrm.x * altM;
+        positions[pIdx++] = surf.y + nrm.y * altM;
+        positions[pIdx++] = surf.z + nrm.z * altM;
+
+        normals[nIdx++] = nrm.x;
+        normals[nIdx++] = nrm.y;
+        normals[nIdx++] = nrm.z;
+
+        sts[stIdx++] = u;
+        sts[stIdx++] = v;
+      }
+    }
+
+    const indices = new Uint16Array(segs * segs * 6);
+    let idx = 0;
+    for (let j = 0; j < segs; j++) {
+      for (let i = 0; i < segs; i++) {
+        const a = j * vertsPerSide + i;
+        const b = a + 1;
+        const c = a + vertsPerSide;
+        const d = c + 1;
+        indices[idx++] = a;
+        indices[idx++] = b;
+        indices[idx++] = d;
+        indices[idx++] = a;
+        indices[idx++] = d;
+        indices[idx++] = c;
+      }
+    }
+
+    return new Cesium.Geometry({
+      attributes: {
+        position: new Cesium.GeometryAttribute({
+          componentDatatype: Cesium.ComponentDatatype.DOUBLE,
+          componentsPerAttribute: 3,
+          values: positions,
+        }),
+        normal: new Cesium.GeometryAttribute({
+          componentDatatype: Cesium.ComponentDatatype.FLOAT,
+          componentsPerAttribute: 3,
+          values: normals,
+        }),
+        st: new Cesium.GeometryAttribute({
+          componentDatatype: Cesium.ComponentDatatype.FLOAT,
+          componentsPerAttribute: 2,
+          values: sts,
+        }),
+      },
+      indices,
+      primitiveType: Cesium.PrimitiveType.TRIANGLES,
+      boundingSphere: Cesium.BoundingSphere.fromVertices(positions),
+    });
+  }
+
+  _createLocalWaterSheet(centerLat, centerLon, baseH, spanM, maskCanvas, isCoastal, samplePoints) {
+    const geometry = this._createCurvedLocalWaterGeometry(centerLat, centerLon, baseH, spanM);
+    const wind = this.weather?.getWindState?.() || {
+      speedMs: 5.0,
+      downwindEast: 1,
+      downwindNorth: 0,
+    };
+
+    const material = new Cesium.Material({
+      fabric: {
+        uniforms: {
+          u_maskTex: maskCanvas,
+          u_time: this._timeSec,
+          u_spanM: spanM,
+          u_windEast: wind.downwindEast,
+          u_windNorth: wind.downwindNorth,
+          u_windSpeedMs: wind.speedMs,
+          u_sunEast: this.world?.sunEnu?.east ?? 0.5,
+          u_sunNorth: this.world?.sunEnu?.north ?? -0.5,
+          u_sunUp: this.world?.sunEnu?.up ?? 0.7,
+          u_sunElev: this.world?.lastSunElev ?? 0.5,
+          u_moonEast: this.world?.moonEnu?.east ?? -0.5,
+          u_moonNorth: this.world?.moonEnu?.north ?? 0.5,
+          u_moonUp: this.world?.moonEnu?.up ?? 0.2,
+          u_camEast: 0.0,
+          u_camNorth: 0.0,
+          u_camUp: 5.0,
+          u_opacity: 1.0,
+        },
+        source: LOCAL_WATER_SHADER,
+      },
+      translucent: true,
+    });
+
+    const centerPos = Cesium.Cartesian3.fromDegrees(centerLon, centerLat, 0);
+    const centerUp = Cesium.Ellipsoid.WGS84.geodeticSurfaceNormal(centerPos, new Cesium.Cartesian3());
+
+    const primitive = this.viewer.scene.primitives.add(
+      new Cesium.Primitive({
+        geometryInstances: new Cesium.GeometryInstance({ geometry }),
+        appearance: new Cesium.MaterialAppearance({
+          material,
+          flat: true,
+          faceForward: false,
+          closed: false,
+          translucent: true,
+          renderState: {
+            depthTest: { enabled: true },
+            depthMask: false,
+            cull: { enabled: false },
+          },
+        }),
+        modelMatrix: Cesium.Matrix4.clone(Cesium.Matrix4.IDENTITY),
+        allowPicking: false,
+        asynchronous: false,
+        releaseGeometryInstances: true,
+      })
+    );
+
+    this.localSheets.push({
+      primitive,
+      material,
+      centerLat,
+      centerLon,
+      centerUp,
+      baseH,
+      currentOffsetH: 0,
+      spanM,
+      isCoastal,
+      samplePoints,
+      settleRemaining: 3,
+    });
+  }
+
+  /**
+   * Lazily fetch Natural Earth 50m Ocean + Major Lakes polygons, rasterize a crisp
+   * worldwide water mask, and build the pole-free Cube-Sphere global water shell!
+   */
+  async _ensureGlobalWaterShell() {
+    if (this._globalWaterStarted) return;
+    this._globalWaterStarted = true;
+    this.weather?.ensureGlobalWindData?.();
+
+    try {
+      const [oceanRes, lakesRes] = await Promise.all([
+        fetch(OCEAN_50M_URL),
+        fetch(LAKES_50M_URL),
+      ]);
+      if (!oceanRes.ok) throw new Error(`Ocean mask HTTP ${oceanRes.status}`);
+      const oceanGeo = await oceanRes.json();
+      const lakesGeo = lakesRes.ok ? await lakesRes.json() : null;
+
+      const maskCanvas = this._rasterizeGlobalWaterMask(oceanGeo, lakesGeo);
+      const geometry = this._createGlobalWaterCubeSphere(250);
+      const wind = this.weather?.getWindState?.();
+      const windCanvas = wind?.globalWindCanvas;
+      this._boundWindVersion = wind?.globalWindVersion ?? -1;
+
+      const sunFixed = this.world?.sunFixedDir || { x: 1, y: 0, z: 0 };
+      const moonFixed = this.world?.moonFixedDir || { x: -1, y: 0, z: 0 };
+
+      this.globalMaterial = new Cesium.Material({
+        fabric: {
+          uniforms: {
+            u_waterMaskTex: maskCanvas,
+            u_globalWindTex: windCanvas,
+            u_noiseTex: this.weather?.noiseCanvas,
+            u_time: this._timeSec,
+            u_globalAlpha: 0.0,
+            u_sunX: sunFixed.x,
+            u_sunY: sunFixed.y,
+            u_sunZ: sunFixed.z,
+            u_moonX: moonFixed.x,
+            u_moonY: moonFixed.y,
+            u_moonZ: moonFixed.z,
+          },
+          source: GLOBAL_WATER_SHADER,
+        },
+        translucent: true,
+      });
+
+      this.globalPrimitive = this.viewer.scene.primitives.add(
+        new Cesium.Primitive({
+          geometryInstances: new Cesium.GeometryInstance({ geometry }),
+          appearance: new Cesium.MaterialAppearance({
+            material: this.globalMaterial,
+            materialSupport: Cesium.MaterialAppearance.MaterialSupport.TEXTURED,
+            flat: false,
+            faceForward: false,
+            closed: false,
+            translucent: true,
+            renderState: {
+              depthTest: { enabled: true },
+              depthMask: false,
+              cull: { enabled: true, face: Cesium.CullFace.BACK },
+            },
+          }),
+          modelMatrix: Cesium.Matrix4.clone(Cesium.Matrix4.IDENTITY),
+          allowPicking: false,
+          asynchronous: false,
+          releaseGeometryInstances: true,
+          show: false,
+        })
+      );
+
+      this._syncWorldExclusions();
+    } catch (err) {
+      console.warn('Global water shell fallback:', err);
+      this._globalWaterStarted = false;
+    }
+  }
+
+  /**
+   * Rasterize Natural Earth 50m Oceans + Major Lakes into a crisp equirectangular mask
+   * (2048x1024 desktop, 1024x512 mobile). Canvas y=0 -> +90°N, x=0 -> -180°W.
+   */
+  _rasterizeGlobalWaterMask(oceanGeo, lakesGeo) {
+    const w = this.isMobile ? 1024 : 2048;
+    const h = this.isMobile ? 512 : 1024;
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(0, 0, w, h);
+
+    const drawGeo = (geo) => {
+      if (!geo || !Array.isArray(geo.features)) return;
+      ctx.fillStyle = '#ffffff';
+      for (const feat of geo.features) {
+        const g = feat?.geometry;
+        if (!g) continue;
+        const polys =
+          g.type === 'Polygon'
+            ? [g.coordinates]
+            : g.type === 'MultiPolygon'
+              ? g.coordinates
+              : [];
+
+        for (const poly of polys) {
+          if (!Array.isArray(poly) || poly.length === 0) continue;
+          ctx.beginPath();
+          for (const ring of poly) {
+            if (!Array.isArray(ring) || ring.length < 3) continue;
+            for (let i = 0; i < ring.length; i++) {
+              const lon = ring[i][0];
+              const lat = ring[i][1];
+              const x = ((lon + 180) / 360) * w;
+              const y = ((90 - lat) / 180) * h;
+              if (i === 0) ctx.moveTo(x, y);
+              else ctx.lineTo(x, y);
+            }
+            ctx.closePath();
+          }
+          ctx.fill('evenodd');
+        }
+      }
+    };
+
+    drawGeo(oceanGeo);
+    drawGeo(lakesGeo);
+    return canvas;
+  }
+
+  /**
+   * Pole-free 6-face equal-area WGS84 Cube-Sphere for global oceans & major lakes.
+   */
+  _createGlobalWaterCubeSphere(altM = 250) {
+    const seg = this.isMobile ? 24 : 36;
+    const vertsPerSide = seg + 1;
+    const vertsPerFace = vertsPerSide * vertsPerSide;
+    const totalVerts = vertsPerFace * 6;
+    const totalIndices = seg * seg * 6 * 6;
+
+    const positions = new Float64Array(totalVerts * 3);
+    const normals = new Float32Array(totalVerts * 3);
+    const sts = new Float32Array(totalVerts * 2);
+    const indices = new Uint16Array(totalIndices);
+
+    const faces = [
+      { n: [ 1,  0,  0], u: [ 0,  1,  0], v: [ 0,  0,  1] },
+      { n: [-1,  0,  0], u: [ 0, -1,  0], v: [ 0,  0,  1] },
+      { n: [ 0,  1,  0], u: [-1,  0,  0], v: [ 0,  0,  1] },
+      { n: [ 0, -1,  0], u: [ 1,  0,  0], v: [ 0,  0,  1] },
+      { n: [ 0,  0,  1], u: [ 1,  0,  0], v: [ 0,  1,  0] },
+      { n: [ 0,  0, -1], u: [ 1,  0,  0], v: [ 0, -1,  0] },
+    ];
+
+    const posScratch = new Cesium.Cartesian3();
+    const nrmScratch = new Cesium.Cartesian3();
+    let pIdx = 0;
+    let nIdx = 0;
+    let stIdx = 0;
+    let idxPtr = 0;
+
+    for (let f = 0; f < 6; f++) {
+      const { n, u, v } = faces[f];
+      const baseVert = f * vertsPerFace;
+
+      for (let j = 0; j <= seg; j++) {
+        const vf = j / seg;
+        const tb = Math.tan((vf * 2 - 1) * Math.PI * 0.25);
+        for (let i = 0; i <= seg; i++) {
+          const uf = i / seg;
+          const ta = Math.tan((uf * 2 - 1) * Math.PI * 0.25);
+
+          const dx = n[0] + u[0] * ta + v[0] * tb;
+          const dy = n[1] + u[1] * ta + v[1] * tb;
+          const dz = n[2] + u[2] * ta + v[2] * tb;
+          const invLen = 1 / Math.hypot(dx, dy, dz);
+          const lat = Math.asin(Math.max(-1, Math.min(1, dz * invLen)));
+          const lon = Math.atan2(dy * invLen, dx * invLen);
+
+          Cesium.Cartesian3.fromRadians(lon, lat, altM, Cesium.Ellipsoid.WGS84, posScratch);
+          Cesium.Ellipsoid.WGS84.geodeticSurfaceNormal(posScratch, nrmScratch);
+
+          positions[pIdx++] = posScratch.x;
+          positions[pIdx++] = posScratch.y;
+          positions[pIdx++] = posScratch.z;
+
+          normals[nIdx++] = nrmScratch.x;
+          normals[nIdx++] = nrmScratch.y;
+          normals[nIdx++] = nrmScratch.z;
+
+          sts[stIdx++] = uf;
+          sts[stIdx++] = vf;
+        }
+      }
+
+      for (let j = 0; j < seg; j++) {
+        for (let i = 0; i < seg; i++) {
+          const a = baseVert + j * vertsPerSide + i;
+          const b = a + 1;
+          const c = a + vertsPerSide;
+          const d = c + 1;
+          indices[idxPtr++] = a;
+          indices[idxPtr++] = b;
+          indices[idxPtr++] = d;
+          indices[idxPtr++] = a;
+          indices[idxPtr++] = d;
+          indices[idxPtr++] = c;
+        }
+      }
+    }
+
+    return new Cesium.Geometry({
+      attributes: {
+        position: new Cesium.GeometryAttribute({
+          componentDatatype: Cesium.ComponentDatatype.DOUBLE,
+          componentsPerAttribute: 3,
+          values: positions,
+        }),
+        normal: new Cesium.GeometryAttribute({
+          componentDatatype: Cesium.ComponentDatatype.FLOAT,
+          componentsPerAttribute: 3,
+          values: normals,
+        }),
+        st: new Cesium.GeometryAttribute({
+          componentDatatype: Cesium.ComponentDatatype.FLOAT,
+          componentsPerAttribute: 2,
+          values: sts,
+        }),
+      },
+      indices,
+      primitiveType: Cesium.PrimitiveType.TRIANGLES,
+      boundingSphere: Cesium.BoundingSphere.fromVertices(positions),
+    });
+  }
+
+  /**
+   * Per-frame water update: animate downwind waves, sync live local & global wind,
+   * refine local water heights as 3D tiles finish streaming, and smoothly crossfade
+   * local coastal/river water -> global planetary ocean shell.
+   */
+  update(dt, sunElev, playerScale, sunEnu, moonEnu) {
+    const safeDt = Math.min(dt, 0.05);
+    this._timeSec = (this._timeSec + safeDt) % 10000;
+
+    if (this.world.mode === 'demo') return;
+
+    const camCarto = this.viewer.camera.positionCartographic;
+    const camAltM = camCarto ? camCarto.height : 5.0;
+    const camLatDeg = camCarto ? Cesium.Math.toDegrees(camCarto.latitude) : 0;
+    const camLonDeg = camCarto ? Cesium.Math.toDegrees(camCarto.longitude) : 0;
+
+    // Lazily build worldwide ocean & lakes shell once camera ascends > 4 km
+    if (camAltM > 4000) {
+      this._ensureGlobalWaterShell();
+    }
+
+    const wind = this.weather?.getWindState?.() || {
+      speedMs: 5.0,
+      downwindEast: 1,
+      downwindNorth: 0,
+      globalWindCanvas: null,
+      globalWindVersion: -1,
+    };
+
+    const sE = sunEnu?.east ?? 0.5;
+    const sN = sunEnu?.north ?? -0.5;
+    const sU = sunEnu?.up ?? 0.7;
+    const mE = moonEnu?.east ?? -0.5;
+    const mN = moonEnu?.north ?? 0.5;
+    const mU = moonEnu?.up ?? 0.2;
+
+    // Periodically settle local water heights during first few seconds after teleport as 3D tiles refine
+    this._settleTimer += safeDt;
+    const shouldSettleNow = this._settleTimer >= 2.2;
+    if (shouldSettleNow) this._settleTimer = 0;
+
+    // Smooth crossfade: local water (0..18 km) -> global planetary water (12 km..1,500 km+)
+    const localOpacity = 1.0 - Cesium.Math.clamp((camAltM - 8000) / 14000, 0, 1);
+    const showLocal = localOpacity > 0.01;
+
+    for (const sheet of this.localSheets) {
+      sheet.primitive.show = showLocal;
+      if (!showLocal) continue;
+
+      if (shouldSettleNow && sheet.settleRemaining > 0 && camAltM < 1500) {
+        sheet.settleRemaining--;
+        const refinedH = this._sampleWaterSurfaceHeight(sheet.samplePoints, sheet.baseH);
+        const targetH = refinedH + (sheet.isCoastal ? 0.22 : 0.18);
+        const deltaH = targetH - sheet.baseH;
+        if (Math.abs(deltaH) < 40 && Math.abs(deltaH - sheet.currentOffsetH) > 0.12) {
+          sheet.currentOffsetH = deltaH;
+          const up = sheet.centerUp;
+          Cesium.Matrix4.fromTranslation(
+            new Cesium.Cartesian3(up.x * deltaH, up.y * deltaH, up.z * deltaH),
+            sheet.primitive.modelMatrix
+          );
+        }
+      }
+
+      const cosLat = Math.max(0.15, Math.cos((sheet.centerLat * Math.PI) / 180));
+      let dLon = camLonDeg - sheet.centerLon;
+      if (dLon > 180) dLon -= 360;
+      if (dLon < -180) dLon += 360;
+      const camEast = dLon * 111320 * cosLat;
+      const camNorth = (camLatDeg - sheet.centerLat) * 111320;
+      const camUp = Math.max(0.35, camAltM - (sheet.baseH + sheet.currentOffsetH));
+
+      const u = sheet.material.uniforms;
+      u.u_time = this._timeSec;
+      u.u_windEast = wind.downwindEast;
+      u.u_windNorth = wind.downwindNorth;
+      u.u_windSpeedMs = wind.speedMs;
+      u.u_sunEast = sE;
+      u.u_sunNorth = sN;
+      u.u_sunUp = sU;
+      u.u_sunElev = sunElev;
+      u.u_moonEast = mE;
+      u.u_moonNorth = mN;
+      u.u_moonUp = mU;
+      u.u_camEast = camEast;
+      u.u_camNorth = camNorth;
+      u.u_camUp = camUp;
+      u.u_opacity = localOpacity;
+    }
+
+    // Update global planetary ocean & major lakes shell
+    if (this.globalPrimitive && this.globalMaterial) {
+      const globalAlpha = Cesium.Math.clamp((camAltM - 10000) / 24000, 0, 1);
+      const showGlobal = globalAlpha > 0.008;
+      this.globalPrimitive.show = showGlobal;
+
+      if (showGlobal) {
+        // Lift gently above coarse orbital Google 3D tile ocean error (250 m -> 50 km),
+        // staying safely BELOW the 82 km orbital cloud shell!
+        const liftT = Cesium.Math.clamp((camAltM - 45000) / 680000, 0, 1);
+        const radialScale = 1.0 + liftT * 0.0078;
+        Cesium.Matrix4.fromUniformScale(radialScale, this.globalPrimitive.modelMatrix);
+
+        const gu = this.globalMaterial.uniforms;
+        if (wind.globalWindCanvas && wind.globalWindVersion !== this._boundWindVersion) {
+          gu.u_globalWindTex = wind.globalWindCanvas;
+          this._boundWindVersion = wind.globalWindVersion;
+        }
+        const sf = this.world?.sunFixedDir || { x: 1, y: 0, z: 0 };
+        const mf = this.world?.moonFixedDir || { x: -1, y: 0, z: 0 };
+        gu.u_time = this._timeSec;
+        gu.u_globalAlpha = globalAlpha;
+        gu.u_sunX = sf.x;
+        gu.u_sunY = sf.y;
+        gu.u_sunZ = sf.z;
+        gu.u_moonX = mf.x;
+        gu.u_moonY = mf.y;
+        gu.u_moonZ = mf.z;
+      }
+    }
+  }
+}
