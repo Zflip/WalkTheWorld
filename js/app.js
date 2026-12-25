@@ -9,16 +9,16 @@ import {
   DEMO_ORIGIN,
   PRESET_LOCATIONS,
   STORAGE_KEYS,
-} from './config.js?v=48';
-import { WorldManager } from './world.js?v=48';
-import { HumanAvatar } from './avatar.js?v=48';
-import { PlayerController } from './player.js?v=48';
-import { InputController } from './controls.js?v=48';
-import { WeatherManager } from './weather.js?v=48';
-import { WaterManager } from './water.js?v=48';
-import { MultiplayerManager, PLAYER_COLORS } from './multiplayer.js?v=48';
-import { CountryBordersManager } from './borders.js?v=48';
-import { VehicleManager } from './vehicles.js?v=48';
+} from './config.js?v=49';
+import { WorldManager } from './world.js?v=49';
+import { HumanAvatar } from './avatar.js?v=49';
+import { PlayerController } from './player.js?v=49';
+import { InputController } from './controls.js?v=49';
+import { WeatherManager } from './weather.js?v=49';
+import { WaterManager } from './water.js?v=49';
+import { MultiplayerManager, PLAYER_COLORS } from './multiplayer.js?v=49';
+import { CountryBordersManager } from './borders.js?v=49';
+import { VehicleManager } from './vehicles.js?v=49';
 
 class WalkTheWorldApp {
   constructor() {
@@ -878,7 +878,10 @@ class WalkTheWorldApp {
         if (weatherCheckTimer >= 3.0) {
           weatherCheckTimer = 0;
           this.weather.maybeUpdateForLocation(t.latDeg, t.lonDeg, Math.max(0, t.elevationM));
-          this.water.maybeUpdateForLocation(t.latDeg, t.lonDeg, this.player.feetHeight);
+          // Fetch local human-scale water whenever at human/neighborhood scale (including right after shrinking!)
+          if (this.player.scale <= 15.0) {
+            this.water.maybeUpdateForLocation(t.latDeg, t.lonDeg, this.player.feetHeight);
+          }
           if (this.player.scale <= 3.0) {
             this.vehicles.maybeSpawnNear(t.latDeg, t.lonDeg, Math.max(0, t.elevationM));
           }
