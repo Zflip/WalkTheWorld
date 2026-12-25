@@ -73,6 +73,8 @@ export const STORAGE_KEYS = {
   COUNTRY_BORDERS: 'walktheworld_country_borders',
   CLOUD_TRANSPARENCY: 'walktheworld_cloud_transparency_pct',
   CLOUD_PRECIP_COLORS: 'walktheworld_cloud_precip_colors',
+  GRAY_ZONES: 'walktheworld_gray_zones',
+  AUDIO_MUTED: 'walktheworld_audio_muted',
 };
 
 export const DEMO_ORIGIN = {

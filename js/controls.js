@@ -15,6 +15,9 @@ export class InputController {
     this.jumpQueued = false;
     this.punchQueued = false;
     this.kickQueued = false;
+    this.reloadQueued = false;
+    this.mouseFireHeld = false;
+    this.mobileFireHeld = false;
 
     // Desktop mouse look
     this.isPointerLocked = false;
@@ -103,8 +106,11 @@ export class InputController {
       this.mobileSteerLeftHeld = false;
       this.mobileSteerRightHeld = false;
       this.mobileBlockHeld = false;
+      this.mobileFireHeld = false;
+      this.mouseFireHeld = false;
       this.punchQueued = false;
       this.kickQueued = false;
+      this.reloadQueued = false;
       this.btnMobSteerLeft?.classList.remove('active');
       this.btnMobSteerRight?.classList.remove('active');
       this.btnMobBlock?.classList.remove('active');
@@ -196,6 +202,14 @@ export class InputController {
         if (code === 'Space') this.jumpQueued = true;
         if (code === 'KeyQ' && !this.inVehicle) this.punchQueued = true;
         if (code === 'KeyK' && !this.inVehicle) this.kickQueued = true;
+        if (code === 'KeyT' && !this.inVehicle) this.reloadQueued = true;
+        if (!this.inVehicle) {
+          if (code === 'Digit1') this.callbacks.onSelectWeapon?.(0);
+          else if (code === 'Digit2') this.callbacks.onSelectWeapon?.(1);
+          else if (code === 'Digit3') this.callbacks.onSelectWeapon?.(2);
+          else if (code === 'Digit4') this.callbacks.onSelectWeapon?.(3);
+          else if (code === 'Digit5') this.callbacks.onSelectWeapon?.(4);
+        }
         if (code === 'KeyE') this.callbacks.onInteractVehicle?.();
         if (code === 'KeyV') this.callbacks.onToggleView?.();
         if (code === 'KeyF') this.callbacks.onToggleFly?.();
@@ -247,6 +261,7 @@ export class InputController {
       if (this.isPointerLocked && !this.inVehicle) {
         if (e.button === 0) {
           this.punchQueued = true;
+          this.mouseFireHeld = true;
         } else if (e.button === 2) {
           this.kickQueued = true;
         }
@@ -260,6 +275,11 @@ export class InputController {
         this.lastMouseX = e.clientX;
         this.lastMouseY = e.clientY;
       }
+    });
+
+    window.addEventListener('pointerup', (e) => {
+      if (e.button === 0) this.mouseFireHeld = false;
+      this.isMouseDragging = false;
     });
 
     this.canvas.addEventListener('contextmenu', (e) => {
@@ -528,17 +548,25 @@ export class InputController {
     bindHoldScale(this.btnMobGrow, 1.7, 1.24, true);
     bindHoldScale(this.btnMobShrink, 1 / 1.7, 1 / 1.24, false);
 
-    // --- Mobile Combat Buttons (Punch, Heavy Kick, Hold Block) ---
+    // --- Mobile Combat Buttons (Punch / Hold Full-Auto Fire, Heavy Kick, Hold Block) ---
     if (this.btnMobPunch) {
-      this.btnMobPunch.addEventListener('pointerdown', (e) => {
+      const startFire = (e) => {
         e.preventDefault();
         e.stopPropagation();
         if (!this.paused && !this.inVehicle) {
           this.punchQueued = true;
+          this.mobileFireHeld = true;
           this.btnMobPunch.classList.add('active');
-          setTimeout(() => this.btnMobPunch?.classList.remove('active'), 160);
         }
-      });
+      };
+      const endFire = () => {
+        this.mobileFireHeld = false;
+        this.btnMobPunch.classList.remove('active');
+      };
+      this.btnMobPunch.addEventListener('pointerdown', startFire);
+      this.btnMobPunch.addEventListener('pointerup', endFire);
+      this.btnMobPunch.addEventListener('pointercancel', endFire);
+      this.btnMobPunch.addEventListener('pointerleave', endFire);
     }
     if (this.btnMobKick) {
       this.btnMobKick.addEventListener('pointerdown', (e) => {
@@ -622,6 +650,7 @@ export class InputController {
       this.jumpQueued = false;
       this.punchQueued = false;
       this.kickQueued = false;
+      this.reloadQueued = false;
       return {
         forward: 0,
         right: 0,
@@ -633,6 +662,8 @@ export class InputController {
         driveBrake: 0,
         attackPunchPressed: false,
         attackKickPressed: false,
+        fireHeld: false,
+        reloadPressed: false,
         blockHeld: false,
       };
     }
@@ -678,6 +709,9 @@ export class InputController {
     this.punchQueued = false;
     const attackKickPressed = this.kickQueued;
     this.kickQueued = false;
+    const reloadPressed = this.reloadQueued;
+    this.reloadQueued = false;
+    const fireHeld = this.mouseFireHeld || this.mobileFireHeld || this.keys.has('KeyQ');
     const blockHeld = this.keys.has('KeyB') || this.mobileBlockHeld;
 
     return {
@@ -691,6 +725,8 @@ export class InputController {
       driveBrake,
       attackPunchPressed,
       attackKickPressed,
+      fireHeld,
+      reloadPressed,
       blockHeld,
     };
   }

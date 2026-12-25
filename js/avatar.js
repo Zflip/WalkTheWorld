@@ -25,7 +25,11 @@ export class HumanAvatar {
     this.firstPersonMode = false;
     this.hideFeet = false;
     this.hideShins = false;
+    this.equippedWeapon = 'fists';
+    this.muzzleFlashActive = false;
     this.limbs = {};
+    this.weapons = {};
+    this.muzzlePrim = null;
     this.primitives = [];
     this._idleTime = 0;
 
@@ -232,6 +236,96 @@ export class HumanAvatar {
     ];
     this._createLimb('footL', footParts);
     this._createLimb('footR', footParts);
+
+    // 8. 3D SCULPTED FIREARMS (attached to right hand when equipped; +Y = barrel forward, +Z = up)
+    const box = (sx, sy, sz, tx, ty, tz, col) =>
+      new Cesium.GeometryInstance({
+        geometry: new Cesium.BoxGeometry.fromDimensions({
+          dimensions: new Cesium.Cartesian3(sx, sy, sz),
+          vertexFormat: Cesium.PerInstanceColorAppearance.VERTEX_FORMAT,
+        }),
+        modelMatrix: Cesium.Matrix4.fromTranslation(new Cesium.Cartesian3(tx, ty, tz)),
+        attributes: {
+          color: Cesium.ColorGeometryInstanceAttribute.fromColor(Cesium.Color.fromCssColorString(col)),
+        },
+      });
+
+    const addWeapon = (id, instances) => {
+      const safeOrigin = Cesium.Cartesian3.fromDegrees(0, 0, 0);
+      const p = new Cesium.Primitive({
+        geometryInstances: instances,
+        appearance: new Cesium.PerInstanceColorAppearance({ translucent: false, closed: true }),
+        modelMatrix: Cesium.Transforms.eastNorthUpToFixedFrame(safeOrigin),
+        shadows: this.enableShadows ? Cesium.ShadowMode.ENABLED : Cesium.ShadowMode.DISABLED,
+        allowPicking: false,
+        asynchronous: false,
+        show: false,
+      });
+      this.viewer.scene.primitives.add(p);
+      this.weapons[id] = p;
+      this.primitives.push(p);
+    };
+
+    // Pistol (9mm compact slide + grip)
+    addWeapon('pistol', [
+      box(0.036, 0.22, 0.044, 0, 0.08, 0.04, '#1f2937'),
+      box(0.034, 0.055, 0.115, 0, -0.005, -0.02, '#111827'),
+      box(0.022, 0.04, 0.022, 0, 0.19, 0.045, '#475569'),
+    ]);
+
+    // SMG (compact receiver + curved extended mag + folded stock + suppressor/barrel)
+    addWeapon('smg', [
+      box(0.050, 0.34, 0.072, 0, 0.10, 0.04, '#1e242c'),
+      box(0.026, 0.14, 0.026, 0, 0.32, 0.045, '#334155'),
+      box(0.034, 0.055, 0.12, 0, -0.01, -0.03, '#111827'),
+      box(0.030, 0.048, 0.19, 0, 0.14, -0.07, '#0f172a'),
+      box(0.038, 0.18, 0.035, 0, -0.14, 0.035, '#2b333d'),
+    ]);
+
+    // Semi-Automatic Rifle (long barrel + upper receiver + rail/optic + stock + mag)
+    addWeapon('rifle', [
+      box(0.052, 0.44, 0.078, 0, 0.16, 0.04, '#272c33'),
+      box(0.024, 0.34, 0.024, 0, 0.52, 0.05, '#3b424c'),
+      box(0.046, 0.26, 0.055, 0, 0.34, 0.038, '#3f362c'),
+      box(0.042, 0.28, 0.092, 0, -0.18, 0.02, '#4a3728'),
+      box(0.034, 0.055, 0.12, 0, -0.01, -0.03, '#18181b'),
+      box(0.034, 0.068, 0.15, 0, 0.16, -0.055, '#1e242c'),
+      box(0.034, 0.14, 0.036, 0, 0.12, 0.105, '#111827'),
+    ]);
+
+    // Pump-Action Shotgun (heavy wood stock + matte receiver + twin barrel/tube + wood pump)
+    addWeapon('shotgun', [
+      box(0.054, 0.30, 0.076, 0, 0.10, 0.04, '#22262c'),
+      box(0.028, 0.52, 0.028, 0, 0.48, 0.062, '#374151'),
+      box(0.024, 0.42, 0.024, 0, 0.43, 0.028, '#1f2937'),
+      box(0.056, 0.22, 0.054, 0, 0.38, 0.022, '#6b4226'),
+      box(0.048, 0.34, 0.105, 0, -0.20, 0.00, '#6b4226'),
+    ]);
+
+    // Bright yellow-orange 3D muzzle flash burst
+    const flashOrigin = Cesium.Cartesian3.fromDegrees(0, 0, 0);
+    this.muzzlePrim = new Cesium.Primitive({
+      geometryInstances: [
+        this._ellipsoid(0.055, 0.16, 0.055, 0, 0.08, 0, '#fef08a'),
+        this._ellipsoid(0.11, 0.05, 0.04, 0, 0.03, 0, '#fb923c'),
+        this._ellipsoid(0.04, 0.05, 0.11, 0, 0.03, 0, '#fb923c'),
+      ],
+      appearance: new Cesium.PerInstanceColorAppearance({ translucent: false, closed: true }),
+      modelMatrix: Cesium.Transforms.eastNorthUpToFixedFrame(flashOrigin),
+      shadows: Cesium.ShadowMode.DISABLED,
+      allowPicking: false,
+      asynchronous: false,
+      show: false,
+    });
+    this.viewer.scene.primitives.add(this.muzzlePrim);
+    this.primitives.push(this.muzzlePrim);
+  }
+
+  setWeapon(weaponId) {
+    const id = weaponId || 'fists';
+    if (this.equippedWeapon === id) return;
+    this.equippedWeapon = id;
+    this._syncLimbVisibility();
   }
 
   setVisible(visible) {
@@ -273,6 +367,12 @@ export class HumanAvatar {
       } else {
         p.show = this.visible;
       }
+    }
+    for (const [id, p] of Object.entries(this.weapons)) {
+      if (p) p.show = this.visible && this.equippedWeapon === id;
+    }
+    if (this.muzzlePrim && (!this.visible || this.equippedWeapon === 'fists')) {
+      this.muzzlePrim.show = false;
     }
   }
 
@@ -421,32 +521,32 @@ export class HumanAvatar {
       const trShinL = trThighL - 0.90;
       const trShinR = trThighR - 0.90;
 
-      // 2. Breaststroke (normal swim: symmetric glide, wide arm sweep & frog kick)
+      // 2. Breaststroke (normal forward swim: narrow reach forward -> wide backward sweep + frog kick)
       const sBr = Math.sin(ph);
       const cBr = Math.cos(ph);
       const brPelvisZ = 1.38 + sBr * 0.035;
       const brTorsoLean = -1.24 + sBr * 0.08;
       const brHeadPitch = 1.02 - sBr * 0.06;
-      const brArm = 1.08 + 0.68 * cBr;
-      const brFore = brArm + 0.42 + 0.44 * Math.max(0, -cBr);
-      const brRoll = 0.54 + 0.62 * Math.max(0, sBr);
-      const brThigh = -0.95 + 0.62 * Math.max(0, -cBr);
-      const brShin = brThigh - (0.26 + 0.94 * Math.max(0, -cBr));
+      const brArm = 0.98 + 0.72 * cBr;
+      const brFore = brArm + 0.35 + 0.45 * Math.max(0, sBr);
+      const brRoll = 0.22 + 0.88 * Math.max(0, sBr);
+      const brThigh = -1.04 + 0.56 * Math.max(0, -cBr);
+      const brShin = brThigh - (0.20 + 0.96 * Math.max(0, -cBr));
 
-      // 3. Freestyle front crawl (sprint swim: alternating overhand strokes + fast flutter kick)
+      // 3. Freestyle front crawl (sprint FORWARD swim: overhand reach forward -> pull DOWN & BACK underwater!)
+      // NOTE: Decreasing pitchX (-ph) rotates hand UP -> FORWARD (+Y) -> DOWN (-Z) -> BACK (-Y) = true forward crawl!
       const frPelvisZ = 1.43 + Math.sin(ph * 2.0) * 0.025;
       const frTorsoLean = -1.36;
-      const frTorsoRoll = Math.sin(ph) * 0.22;
+      const frTorsoRoll = -Math.sin(ph) * 0.22;
       const frHeadPitch = 1.12;
-      // Normalize stroke phase smoothly into full continuous overhand windmill (-PI..+PI)
-      const frArmL = ph;
-      const frArmR = ph + Math.PI;
-      const frForeL = frArmL + 0.30 + Math.max(0, -Math.cos(frArmL)) * 0.76;
-      const frForeR = frArmR + 0.30 + Math.max(0, -Math.cos(frArmR)) * 0.76;
-      const frThighL = -1.32 + Math.sin(ph * 3.0) * 0.28;
-      const frThighR = -1.32 - Math.sin(ph * 3.0) * 0.28;
-      const frShinL = frThighL - (0.16 + Math.max(0, Math.cos(ph * 3.0)) * 0.24);
-      const frShinR = frThighR - (0.16 + Math.max(0, -Math.cos(ph * 3.0)) * 0.24);
+      const frArmL = -ph;
+      const frArmR = -ph + Math.PI;
+      const frForeL = frArmL + 0.26 + Math.max(0, -Math.cos(frArmL)) * 0.62;
+      const frForeR = frArmR + 0.26 + Math.max(0, -Math.cos(frArmR)) * 0.62;
+      const frThighL = -1.32 + Math.sin(ph * 3.0) * 0.26;
+      const frThighR = -1.32 - Math.sin(ph * 3.0) * 0.26;
+      const frShinL = frThighL - (0.14 + Math.max(0, Math.cos(ph * 3.0)) * 0.22);
+      const frShinR = frThighR - (0.14 + Math.max(0, -Math.cos(ph * 3.0)) * 0.22);
 
       // Blend Breaststroke -> Freestyle by sprintBlend
       const activePelvisZ = lerp(brPelvisZ, frPelvisZ, sp);
@@ -498,32 +598,72 @@ export class HumanAvatar {
       armRollR = lerp(armRollR, swRollR, sb);
     }
 
-    // ── Physics-Based Combat Animations (Jab, Cross, Push-Kick, Guard Block, Hit Stagger, KO Collapse) ──
+    // Sync equipped weapon visibility
+    const activeWep = (combatPose && combatPose.weaponId) ? combatPose.weaponId : this.equippedWeapon;
+    if (activeWep !== this.equippedWeapon) {
+      this.setWeapon(activeWep);
+    }
+    const aimPitch = (combatPose && Number.isFinite(combatPose.aimPitch)) ? combatPose.aimPitch : 0;
+    const recoilKick = (combatPose && Number.isFinite(combatPose.recoil)) ? combatPose.recoil : 0;
+    const isFlash = Boolean(combatPose && combatPose.muzzleFlash);
+
+    // ── Equipped Firearm Aiming & Recoil Stance (when holding pistol, smg, rifle, or shotgun) ──
+    const holdingGun = activeWep && activeWep !== 'fists' && sbRaw < 0.35 && (!combatPose || (combatPose.type !== 'ko' && combatPose.type !== 'hit'));
+    if (holdingGun) {
+      const isTwoHand = activeWep !== 'pistol';
+      const aimX = Cesium.Math.clamp(1.48 + aimPitch * 0.85 + recoilKick * 0.34, 0.55, 2.35);
+      torsoTwist = isTwoHand ? -0.22 : -0.10;
+      armPitchR = aimX;
+      forearmPitchR = aimX + 0.05 + recoilKick * 0.14;
+      armRollR = -0.06;
+      if (isTwoHand) {
+        // Left hand supports the barrel/foregrip cleanly
+        armPitchL = aimX - 0.18;
+        forearmPitchL = aimX + 0.12;
+        armRollL = -0.34;
+      } else {
+        // One-handed pistol stance: left arm stays naturally relaxed at side/chest
+        armPitchL = 0.22;
+        forearmPitchL = 0.72;
+        armRollL = 0.08;
+      }
+    }
+
+    // ── Physics-Based Combat Animations (Realistic ONE-HANDED Jab/Cross, Push-Kick, Guard, Hit, KO) ──
     if (combatPose && combatPose.type && sbRaw < 0.35) {
       const cu = Cesium.Math.clamp(combatPose.u ?? 0.5, 0, 1);
-      const snap = Math.sin(cu * Math.PI); // Smooth 0 -> 1 -> 0 strike arc
+      const snap = Math.sin(cu * Math.PI);
       const lerp = Cesium.Math.lerp;
 
+      // Realistic 3-phase punch curve: brief coil back (0..0.18) -> explosive straight thrust (0.18..0.52) -> smooth retract
+      const punchCurve = cu < 0.18
+        ? -0.28 * Math.sin((cu / 0.18) * Math.PI)
+        : cu < 0.55
+          ? Math.sin(((cu - 0.18) / 0.37) * Math.PI * 0.5)
+          : Math.cos(((cu - 0.55) / 0.45) * Math.PI * 0.5);
+
       if (combatPose.type === 'jabL') {
-        // Snappy left jab + counter-twisted torso + right chin guard
-        torsoTwist = lerp(torsoTwist, 0.44, snap);
-        torsoLean = lerp(torsoLean, -0.14, snap);
-        armPitchL = lerp(armPitchL, 1.56, snap);
-        forearmPitchL = lerp(forearmPitchL, 1.62, snap);
-        armRollL = lerp(armRollL, -0.12, snap);
-        armPitchR = lerp(armPitchR, 0.72, snap);
-        forearmPitchR = lerp(forearmPitchR, 2.25, snap);
-        armRollR = lerp(armRollR, 0.18, snap);
+        // Realistic ONE-HANDED Left Jab: ONLY left arm snaps straight forward; right arm stays low by ribs!
+        torsoTwist = lerp(torsoTwist, 0.48, Math.max(0, punchCurve));
+        torsoLean = lerp(torsoLean, -0.14, Math.max(0, punchCurve));
+        armPitchL = lerp(0.15, 1.54, punchCurve);
+        forearmPitchL = lerp(0.85, 1.57, Math.max(0, punchCurve));
+        armRollL = lerp(0.08, -0.06, Math.max(0, punchCurve));
+        // Non-punching right arm stays tucked DOWN at ribs (NEVER raised up!)
+        armPitchR = lerp(armPitchR, 0.14, snap);
+        forearmPitchR = lerp(forearmPitchR, 0.88, snap);
+        armRollR = lerp(armRollR, -0.10, snap);
       } else if (combatPose.type === 'crossR') {
-        // Heavy right cross haymaker driving right shoulder forward
-        torsoTwist = lerp(torsoTwist, -0.58, snap);
-        torsoLean = lerp(torsoLean, -0.22, snap);
-        armPitchR = lerp(armPitchR, 1.62, snap);
-        forearmPitchR = lerp(forearmPitchR, 1.68, snap);
-        armRollR = lerp(armRollR, 0.14, snap);
-        armPitchL = lerp(armPitchL, 0.65, snap);
-        forearmPitchL = lerp(forearmPitchL, 2.20, snap);
-        armRollL = lerp(armRollL, -0.16, snap);
+        // Realistic ONE-HANDED Right Cross: ONLY right arm drives straight forward; left arm stays low at side!
+        torsoTwist = lerp(torsoTwist, -0.58, Math.max(0, punchCurve));
+        torsoLean = lerp(torsoLean, -0.18, Math.max(0, punchCurve));
+        armPitchR = lerp(0.15, 1.58, punchCurve);
+        forearmPitchR = lerp(0.85, 1.60, Math.max(0, punchCurve));
+        armRollR = lerp(-0.08, 0.06, Math.max(0, punchCurve));
+        // Non-punching left arm stays tucked DOWN at ribs (NEVER raised up!)
+        armPitchL = lerp(armPitchL, 0.14, snap);
+        forearmPitchL = lerp(forearmPitchL, 0.86, snap);
+        armRollL = lerp(armRollL, 0.10, snap);
       } else if (combatPose.type === 'kick') {
         // High-impulse front push-kick with dynamic back-lean & counter-balanced arms
         const kickArc = Math.sin(Math.pow(cu, 0.75) * Math.PI);
@@ -533,20 +673,20 @@ export class HumanAvatar {
         shinPitchR = lerp(shinPitchR, 1.44, kickArc);
         thighPitchL = lerp(thighPitchL, -0.14, kickArc);
         shinPitchL = lerp(shinPitchL, -0.28, kickArc);
-        armPitchL = lerp(armPitchL, 0.85, kickArc);
-        forearmPitchL = lerp(forearmPitchL, 1.95, kickArc);
-        armPitchR = lerp(armPitchR, -0.35, kickArc);
+        armPitchL = lerp(armPitchL, 0.35, kickArc);
+        forearmPitchL = lerp(forearmPitchL, 1.05, kickArc);
+        armPitchR = lerp(armPitchR, -0.30, kickArc);
         forearmPitchR = lerp(forearmPitchR, 0.45, kickArc);
       } else if (combatPose.type === 'block') {
-        // Tight defensive boxing guard
+        // Tight defensive boxing guard (forearms compact in front of chest/chin)
         pelvisZ -= 0.08 * cu;
-        torsoLean = lerp(torsoLean, -0.16, cu);
-        armPitchL = lerp(armPitchL, 0.96, cu);
-        armPitchR = lerp(armPitchR, 0.96, cu);
-        forearmPitchL = lerp(forearmPitchL, 2.38, cu);
-        forearmPitchR = lerp(forearmPitchR, 2.38, cu);
-        armRollL = lerp(armRollL, -0.26, cu);
-        armRollR = lerp(armRollR, 0.26, cu);
+        torsoLean = lerp(torsoLean, -0.14, cu);
+        armPitchL = lerp(armPitchL, 0.68, cu);
+        armPitchR = lerp(armPitchR, 0.68, cu);
+        forearmPitchL = lerp(forearmPitchL, 1.72, cu);
+        forearmPitchR = lerp(forearmPitchR, 1.72, cu);
+        armRollL = lerp(armRollL, -0.22, cu);
+        armRollR = lerp(armRollR, 0.22, cu);
       } else if (combatPose.type === 'hit') {
         // Physical hit stagger recoil
         torsoLean = lerp(torsoLean, 0.36, snap);
@@ -627,7 +767,41 @@ export class HumanAvatar {
     this._setLimbTransform('upperArmR', wf, shoulderX, shoulderYBase + shTwistY, shoulderZ, armPitchR, 0, armRollR, s);
     const elbowRY = (shoulderYBase + shTwistY) + Math.sin(armPitchR) * upperArmLen;
     const elbowRZ = shoulderZ - Math.cos(armPitchR) * upperArmLen;
-    this._setLimbTransform('forearmR', wf, shoulderX + 0.02 - Math.sin(armRollR) * 0.14, elbowRY, elbowRZ, forearmPitchR, 0, armRollR * 0.45, s);
+    const forearmRX = shoulderX + 0.02 - Math.sin(armRollR) * 0.14;
+    this._setLimbTransform('forearmR', wf, forearmRX, elbowRY, elbowRZ, forearmPitchR, 0, armRollR * 0.45, s);
+
+    // 5. Attached 3D Weapon & Muzzle Flash in Right Hand
+    if (this.equippedWeapon !== 'fists' && this.weapons[this.equippedWeapon]) {
+      const wepPrim = this.weapons[this.equippedWeapon];
+      const foreLen = 0.28;
+      const handX = forearmRX;
+      const handY = elbowRY + Math.sin(forearmPitchR) * foreLen - recoilKick * 0.06;
+      const handZ = elbowRZ - Math.cos(forearmPitchR) * foreLen;
+      const gunPitch = Cesium.Math.clamp(aimPitch + recoilKick * 0.28, -1.1, 1.1);
+
+      const gRot = Cesium.Matrix3.fromRotationX(gunPitch);
+      const gm = this._scratchLocal;
+      gm[0]  = gRot[0] * s; gm[1]  = gRot[1] * s; gm[2]  = gRot[2] * s; gm[3]  = 0;
+      gm[4]  = gRot[3] * s; gm[5]  = gRot[4] * s; gm[6]  = gRot[5] * s; gm[7]  = 0;
+      gm[8]  = gRot[6] * s; gm[9]  = gRot[7] * s; gm[10] = gRot[8] * s; gm[11] = 0;
+      gm[12] = handX * s;   gm[13] = handY * s;   gm[14] = handZ * s;   gm[15] = 1;
+      Cesium.Matrix4.multiply(wf, gm, wepPrim.modelMatrix);
+
+      if (this.muzzlePrim) {
+        this.muzzlePrim.show = this.visible && isFlash;
+        if (isFlash) {
+          const barrelLen = this.equippedWeapon === 'pistol' ? 0.24 : this.equippedWeapon === 'smg' ? 0.42 : 0.74;
+          const mY = handY + Math.cos(gunPitch) * barrelLen;
+          const mZ = handZ + 0.05 + Math.sin(gunPitch) * barrelLen;
+          gm[12] = handX * s;
+          gm[13] = mY * s;
+          gm[14] = mZ * s;
+          Cesium.Matrix4.multiply(wf, gm, this.muzzlePrim.modelMatrix);
+        }
+      }
+    } else if (this.muzzlePrim) {
+      this.muzzlePrim.show = false;
+    }
   }
 
   /**

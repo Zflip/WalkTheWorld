@@ -4,15 +4,16 @@
  * realistic jump gravity, crouch, stride head-bob, step counter, and landing flow.
  */
 
-import { HUMAN, SIZE_LIMITS, formatLength, formatSpeedKmh } from './config.js?v=50';
+import { HUMAN, SIZE_LIMITS, formatLength, formatSpeedKmh } from './config.js?v=51';
 
 const Cesium = window.Cesium;
 
 export class PlayerController {
-  constructor(world, avatar, water = null) {
+  constructor(world, avatar, water = null, audio = null) {
     this.world = world;
     this.avatar = avatar;
     this.water = water;
+    this.audio = audio;
     this.viewer = world.viewer;
 
     // Geographic position (radians) & feet elevation (meters above WGS84 ellipsoid)
@@ -672,6 +673,7 @@ export class PlayerController {
           this.verticalVelocity *= 0.28;
           this.waterSplash = 1.0;
           this.postLandingRefineUntil = 0;
+          this.audio?.playWaterSplash(1.0);
         } else if (this.isGrounded && submerge >= -0.35 * s) {
           // Wading at shoreline: smoothly transition to swimming as soon as past the dry bank
           this.waterSplash = Math.max(this.waterSplash, 0.36 + 0.36 * mag);
@@ -682,6 +684,7 @@ export class PlayerController {
             this.isGrounded = false;
             this.waterSplash = Math.max(this.waterSplash, 0.82);
             this.postLandingRefineUntil = 0;
+            this.audio?.playWaterSplash(0.72);
           }
         }
       }
@@ -725,6 +728,9 @@ export class PlayerController {
         ? Cesium.Math.lerp(3.8, 6.4, this.swimSprintBlend)
         : 2.5;
       this.swimPhase = (this.swimPhase + safeDt * strokeRate) % (Math.PI * 200);
+      if (this.isSwimming && this.swimMoveBlend > 0.22) {
+        this.audio?.playSwimStroke(this.swimSprintBlend > 0.45);
+      }
       const minWake = 0.28 + 0.45 * this.swimMoveBlend + 0.25 * this.swimSprintBlend;
       this.waterSplash = Math.max(minWake, this.waterSplash - safeDt * 0.75);
     } else {
@@ -789,10 +795,13 @@ export class PlayerController {
     // 1. Spacebar / Jump: automatically climb out onto nearby pier/seawall/shore, OR surface hop!
     if (input.jumpPressed) {
       if (this._tryClimbOutOfWater(surfH)) {
+        this.audio?.playWaterSplash(0.75);
+        this.audio?.playVault();
         return;
       }
       this.verticalVelocity = 2.6 * s;
       this.waterSplash = 1.0;
+      this.audio?.playWaterSplash(0.65);
     }
 
     // 2. Smooth buoyant vertical spring keeps head & shoulders riding naturally on the waves
@@ -1065,14 +1074,17 @@ export class PlayerController {
     // Jump impulse OR automatic ledge vault/pull-up when facing a higher climbable ledge
     if (input.jumpPressed && this.isGrounded) {
       if (this._tryStartVault(false)) {
-        return;
+        this.audio?.playVault();
+        return 0;
       }
       this.verticalVelocity = HUMAN.JUMP_VELOCITY * s;
       this.isGrounded = false;
+      this.audio?.playJump(s);
     } else if (!this.isGrounded && movingHorizontally && actualStepMeters === 0 && (input.forward || 0) > 0.15) {
       // Running jump into a taller ledge: automatically catch the ledge mid-air and pull up!
       if (this._tryStartVault(true)) {
-        return;
+        this.audio?.playVault();
+        return 0;
       }
     }
 
@@ -1082,9 +1094,13 @@ export class PlayerController {
       this.feetHeight += this.verticalVelocity * dt;
 
       if (this.hasGroundLock && this.feetHeight <= this.targetGroundHeight) {
+        const impactSpd = Math.abs(this.verticalVelocity) / Math.max(1, s);
         this.feetHeight = this.targetGroundHeight;
         this.verticalVelocity = 0;
         this.isGrounded = true;
+        if (impactSpd > 2.0) {
+          this.audio?.playLand(impactSpd);
+        }
       }
     } else if (this.hasGroundLock) {
       const diff = this.targetGroundHeight - this.feetHeight;
@@ -1098,13 +1114,17 @@ export class PlayerController {
       }
     }
 
-    // Speed & Stride counter
+    // Speed & Stride counter + realistic footstep audio!
     const strideLen = HUMAN.STRIDE_LENGTH * s;
     this.currentSpeedMs = actualStepMeters / Math.max(dt, 0.001);
     if (this.isGrounded && actualStepMeters > 0.0005 * s && inputMag > 0.05) {
       this.distanceWalked += actualStepMeters;
       this.walkPhase += (actualStepMeters / strideLen) * Math.PI;
-      this.steps = Math.floor(this.walkPhase / Math.PI);
+      const nextSteps = Math.floor(this.walkPhase / Math.PI);
+      if (nextSteps > this.steps) {
+        this.audio?.playFootstep(s, Boolean(input.sprint), this.crouchAmount > 0.5);
+      }
+      this.steps = nextSteps;
     }
     return actualStepMeters;
   }

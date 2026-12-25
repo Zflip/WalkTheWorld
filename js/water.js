@@ -119,7 +119,7 @@ czm_material czm_getMaterial(czm_materialInput materialInput) {
   float hY = wtwWaterHeight(wPos + vec2(0.0, eps), lenScale, tFlow, beaufort, midDetail, nearDetail);
 
   vec4 maskSample = texture(u_maskTex, clamp(st, 0.004, 0.996));
-  float waterMask = smoothstep(0.16, 0.62, maskSample.r);
+  float waterMask = smoothstep(0.14, 0.72, maskSample.r);
   if (borderFade <= 0.002 || waterMask <= 0.004) {
     material.alpha = 0.0;
     return material;
@@ -565,7 +565,7 @@ export class WaterManager {
       const py = Math.max(0, Math.min(sheet.maskSize - 1, Math.round(v * (sheet.maskSize - 1))));
       const i4 = (py * sheet.maskSize + px) * 4;
       const wVal = sheet.maskData[i4];
-      if (wVal > 110) {
+      if (wVal > 85) {
         const shoreProx = (sheet.maskData[i4 + 1] || 0) / 255;
         // Subtle wind-driven buoyancy wave bob at the player's position
         const beaufort = Math.min(1.5, Math.max(0.15, wind.speedMs / 13.0));
@@ -625,7 +625,7 @@ export class WaterManager {
       distKm = Math.hypot(dLat, dLon);
     }
 
-    if (!force && distKm < 1.6 && now - this._lastLocalFetchMs < 8 * 60 * 1000) {
+    if (!force && distKm < 0.9 && now - this._lastLocalFetchMs < 8 * 60 * 1000) {
       return;
     }
 
@@ -907,7 +907,7 @@ export class WaterManager {
     // Warm up the global 50m ocean/lakes mask quietly in the background
     this._ensureGlobalWaterShell();
 
-    const zoom = 14;
+    const zoom = 15;
     const n = 1 << zoom;
     const latClamped = Math.max(-85.0511, Math.min(85.0511, centerLat));
     const latRad = (latClamped * Math.PI) / 180;
@@ -916,7 +916,7 @@ export class WaterManager {
     const cx = Math.floor(xf);
     const cy = Math.floor(yf);
 
-    // Fetch 3x3 Zoom-14 tiles around player (~5-7 km span, ~90 KB total, < 200 ms!)
+    // Fetch 3x3 Zoom-15 tiles around player (~2.6-3.4 km span, ~3 m/px native -> catches even narrow creeks & streams!)
     const gridR = 1;
     const gridW = gridR * 2 + 1;
     const tilePx = 256;
@@ -981,16 +981,16 @@ export class WaterManager {
   }
 
   /**
-   * Reproject the stitched 3x3 Zoom-14 Dark Gray Base tiles into a crisp local East-North
-   * water mask (R=water, G=shoreProx, A=255), sample real 3D Tiles water height near the player,
-   * and create the animated wind-driven local water sheet!
+   * Reproject the stitched 3x3 Zoom-15 Dark Gray Base tiles into an ultra-crisp, anti-aliased
+   * East-North water mask (R=water, G=shoreProx, A=255) using 2x2 sub-pixel supersampling so
+   * shorelines are silky-smooth and even tiny 3-5 m rivers & mountain streams are swimmable!
    */
   _buildLocalWaterFromTileGrid(centerLat, centerLon, approxGroundH, tileData, tileW, tileH, originTx, originTy, zoom) {
     this._clearLocalSheets();
 
-    const spanM = 4600;
+    const spanM = 2800;
     const halfSpan = spanM * 0.5;
-    const size = this.isMobile ? 192 : 256;
+    const size = this.isMobile ? 240 : 320;
     const cosLat = Math.max(0.15, Math.cos((centerLat * Math.PI) / 180));
     const nTiles = 1 << zoom;
 
@@ -999,55 +999,83 @@ export class WaterManager {
     const fallbackPts = [];
     let waterCount = 0;
 
+    const isEsriWaterPx = (sx, sy) => {
+      if (sx < 0 || sx >= tileW || sy < 0 || sy >= tileH) return false;
+      const i4 = (sy * tileW + sx) * 4;
+      const r = tileData[i4];
+      const g = tileData[i4 + 1];
+      const b = tileData[i4 + 2];
+      // Esri World_Dark_Gray_Base Z15 water (oceans, lakes, narrow creeks/rivers): rgb(26..56, 25..56, 30..62)
+      return r < 58 && g < 58 && b < 64 && b >= r - 2;
+    };
+
     for (let py = 0; py < size; py++) {
       const northM = (0.5 - py / (size - 1)) * spanM;
       const latDeg = Math.max(-85, Math.min(85, centerLat + northM / 111320));
       const latRad = (latDeg * Math.PI) / 180;
       const tyF = ((1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2) * nTiles;
-      const sy = Math.floor((tyF - originTy) * 256);
+      const syF = (tyF - originTy) * 256;
+      const sy0 = Math.floor(syF);
 
       for (let px = 0; px < size; px++) {
         const eastM = (px / (size - 1) - 0.5) * spanM;
-        let lonDeg = centerLon + eastM / (111320 * cosLat);
+        const lonDeg = centerLon + eastM / (111320 * cosLat);
         const txF = (((lonDeg + 180) % 360 + 360) % 360) / 360 * nTiles;
         let dtx = txF - originTx;
         if (dtx > nTiles * 0.5) dtx -= nTiles;
         if (dtx < -nTiles * 0.5) dtx += nTiles;
-        const sx = Math.floor(dtx * 256);
+        const sxF = dtx * 256;
+        const sx0 = Math.floor(sxF);
 
-        if (sx >= 0 && sx < tileW && sy >= 0 && sy < tileH) {
-          const i4 = (sy * tileW + sx) * 4;
-          const r = tileData[i4];
-          const g = tileData[i4 + 1];
-          const b = tileData[i4 + 2];
-          // On Esri World_Dark_Gray_Base, ALL water (oceans, lakes, rivers, canals) is rgb(35,34,39)
-          // while ALL dry land, roads, parks & buildings are >= 68!
-          if (r < 54 && g < 54 && b < 60 && b >= r - 2) {
-            rawWater[py * size + px] = 255;
-            waterCount++;
+        // 2x2 sub-pixel supersampling preserves even 3 m narrow rivers AND smooths jagged coastlines!
+        let hits = 0;
+        if (isEsriWaterPx(sx0, sy0)) hits++;
+        if (isEsriWaterPx(sx0 + 1, sy0)) hits++;
+        if (isEsriWaterPx(sx0, sy0 + 1)) hits++;
+        if (isEsriWaterPx(sx0 + 1, sy0 + 1)) hits++;
 
-            if (px % 6 === 0 && py % 6 === 0) {
-              const distM = Math.hypot(eastM, northM);
-              if (distM < halfSpan * 0.88) {
-                candidatePts.push({ lon: lonDeg, lat: latDeg, distM });
-              }
-            } else if (fallbackPts.length < 48 && px % 2 === 0 && py % 2 === 0) {
-              const distM = Math.hypot(eastM, northM);
-              if (distM < halfSpan * 0.88) {
-                fallbackPts.push({ lon: lonDeg, lat: latDeg, distM });
-              }
+        if (hits > 0) {
+          // Boost even 1-subpixel tiny streams (>= 165) so narrow rivers remain solid & swimmable!
+          const val = hits === 4 ? 255 : hits === 3 ? 232 : hits === 2 ? 202 : 168;
+          rawWater[py * size + px] = val;
+          waterCount++;
+
+          if (px % 6 === 0 && py % 6 === 0) {
+            const distM = Math.hypot(eastM, northM);
+            if (distM < halfSpan * 0.88) {
+              candidatePts.push({ lon: lonDeg, lat: latDeg, distM });
+            }
+          } else if (fallbackPts.length < 64) {
+            const distM = Math.hypot(eastM, northM);
+            if (distM < halfSpan * 0.88) {
+              fallbackPts.push({ lon: lonDeg, lat: latDeg, distM });
             }
           }
         }
       }
     }
 
-    if (waterCount < 6) return;
+    if (waterCount < 2) return;
 
     const ptsPool = candidatePts.length >= 6 ? candidatePts : candidatePts.concat(fallbackPts);
-    // Sort sample points closest-to-player first so we always lock to the water body right beside you!
     ptsPool.sort((a, b) => a.distM - b.distM);
     const samplePts = ptsPool.slice(0, 28);
+
+    // Smooth anti-aliased edge refinement pass (preserves narrow streams while softening blocky corners)
+    const smoothWater = new Uint8Array(size * size);
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        const idx = y * size + x;
+        const c = rawWater[idx];
+        const l = rawWater[y * size + Math.max(0, x - 1)];
+        const r = rawWater[y * size + Math.min(size - 1, x + 1)];
+        const u = rawWater[Math.max(0, y - 1) * size + x];
+        const d = rawWater[Math.min(size - 1, y + 1) * size + x];
+        const avg = (c * 4 + l + r + u + d) >> 3;
+        // Keep genuine stream centerlines solid so small creeks never thin out
+        smoothWater[idx] = c >= 160 ? Math.max(c, avg) : avg;
+      }
+    }
 
     const outCanvas = document.createElement('canvas');
     outCanvas.width = size;
@@ -1060,19 +1088,20 @@ export class WaterManager {
     for (let y = 0; y < size; y++) {
       for (let x = 0; x < size; x++) {
         const idx1 = y * size + x;
-        const isW = rawWater[idx1] > 120;
+        const wVal = smoothWater[idx1];
+        const isW = wVal > 90;
         let shore = 0;
         if (isW) {
           let landN = 0;
           for (let k = 0; k < offsets.length; k++) {
             const nx = Math.max(0, Math.min(size - 1, x + offsets[k][0]));
             const ny = Math.max(0, Math.min(size - 1, y + offsets[k][1]));
-            if (rawWater[ny * size + nx] < 120) landN++;
+            if (rawWater[ny * size + nx] < 90) landN++;
           }
           shore = Math.min(1, landN / 5);
         }
         const i4 = idx1 * 4;
-        outPx[i4] = isW ? 255 : 0;
+        outPx[i4] = wVal;
         outPx[i4 + 1] = Math.round(shore * 255);
         outPx[i4 + 2] = 0;
         outPx[i4 + 3] = 255;
@@ -1577,9 +1606,13 @@ export class WaterManager {
     if (camAltM > 4000) {
       this._ensureGlobalWaterShell();
     }
-    // Keep regional Z10 water centered under camera during mid-altitude transitions (1.2 km .. 130 km)
-    if (camAltM > 1200 && camAltM < 140000) {
+    // Proactively keep regional Z10 water pre-warmed across mid altitudes (400 m .. 150 km)
+    if (camAltM > 400 && camAltM < 150000) {
       this._maybeUpdateRegionalWater(camLatDeg, camLonDeg, false);
+    }
+    // Proactively pre-fetch local Z15 water IMMEDIATELY as camera descends below 7 km (zero waiting!)
+    if (camAltM < 7000 && playerScale <= 60) {
+      this.maybeUpdateForLocation(camLatDeg, camLonDeg, Math.max(0, camAltM - 2), false);
     }
 
     const wind = this.weather?.getWindState?.() || {
@@ -1603,17 +1636,21 @@ export class WaterManager {
       return t * t * (3 - 2 * t);
     };
 
-    // Periodically settle local water heights as high-LOD 3D tiles stream in (works at ANY altitude:
-    // -32 m NYC harbor, +22 m Sydney Harbour, or +798 m Alpine Lake Zell!)
+    // Ultra-fast height-locking: retry every 0.22 s while waiting for initial lock, 0.85 s after!
+    const anyUnlocked = this.localSheets.some((s) => !s.hasHeightLock);
     this._settleTimer += safeDt;
-    const shouldSettleNow = this._settleTimer >= 0.9;
+    const settleInterval = anyUnlocked ? 0.22 : 0.85;
+    const shouldSettleNow = this._settleTimer >= settleInterval;
     if (shouldSettleNow) this._settleTimer = 0;
 
-    // 3-Tier Seamless Crossfade:
-    //  Tier 1 (Local Z14, 4.6 km):  full 0..2.2 km -> smooth fade out 2.2..8.5 km
-    //  Tier 2 (Regional Z10, 68 km): smooth fade in 1.6..6.5 km -> smooth fade out 42..125 km
-    //  Tier 3 (Global Cube-Sphere): smooth fade in 38..118 km -> full to orbit
-    const localOpacity = 1.0 - smoothstep(2200, 8500, camAltM);
+    const hasLockedLocal = this.localSheets.some((s) => s.hasHeightLock);
+
+    // 3-Tier Instant Zero-Wait Crossfade:
+    //  Tier 1 (Local Z15, 2.8 km):  full 0..1.5 km -> smooth fade out 1.5..6.5 km
+    //  Tier 2 (Regional Z10, 68 km): stays visible all the way down if local isn't locked yet,
+    //                                otherwise fades in cleanly 1.1..4.5 km -> out 40..120 km!
+    //  Tier 3 (Global Cube-Sphere): smooth fade in 35..110 km -> full to orbit
+    const localOpacity = 1.0 - smoothstep(1500, 6500, camAltM);
     const showLocal = localOpacity > 0.008;
 
     for (const sheet of this.localSheets) {
@@ -1679,10 +1716,10 @@ export class WaterManager {
       u.u_opacity = localOpacity;
     }
 
-    // Update Tier 2 Regional Z10 sheet (bridges human <-> planetary water with zero clipping!)
+    // Update Tier 2 Regional Z10 sheet (bridges human <-> planetary water with ZERO waiting gap!)
     if (this.regionalSheet) {
-      const regIn = smoothstep(1600, 6500, camAltM);
-      const regOut = 1.0 - smoothstep(42000, 125000, camAltM);
+      const regIn = hasLockedLocal ? smoothstep(1100, 4800, camAltM) : smoothstep(140, 800, camAltM);
+      const regOut = 1.0 - smoothstep(40000, 120000, camAltM);
       const regOpacity = regIn * regOut;
       const showReg = regOpacity > 0.008;
       this.regionalSheet.primitive.show = showReg;

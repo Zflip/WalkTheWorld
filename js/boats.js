@@ -27,7 +27,7 @@ const PROGRESS_PRESETS = [
     rust: '#74391f',
     motorCowl: '#a6382e',    // Classic faded red Vikhr-30 cowling
     wood: '#7c5a38',
-    maxSpeedMs: 13.8,        // ~50 km/h (27 knots)
+    maxSpeedMs: 27.8,        // ~100 km/h!
   },
   {
     label: "'71 Progress-2 (Soviet Grey)",
@@ -39,7 +39,7 @@ const PROGRESS_PRESETS = [
     rust: '#6e371d',
     motorCowl: '#355c7d',    // Vintage blue-grey Vikhr cowling
     wood: '#85623d',
-    maxSpeedMs: 13.5,
+    maxSpeedMs: 27.8,        // ~100 km/h!
   },
   {
     label: "'69 Progress-2 (Sky Blue)",
@@ -51,7 +51,7 @@ const PROGRESS_PRESETS = [
     rust: '#7a3c20',
     motorCowl: '#c2b99b',    // Sun-yellowed cream Vikhr cowling
     wood: '#765434',
-    maxSpeedMs: 14.0,
+    maxSpeedMs: 27.8,        // ~100 km/h!
   },
   {
     label: "'74 Progress-2 (Olive)",
@@ -63,7 +63,7 @@ const PROGRESS_PRESETS = [
     rust: '#73381e',
     motorCowl: '#9e3b2e',
     wood: '#735334',
-    maxSpeedMs: 13.2,
+    maxSpeedMs: 27.8,        // ~100 km/h!
   },
 ];
 
@@ -488,39 +488,39 @@ class SovietProgressBoat {
     // Smooth Vikhr-30 outboard steering swivel
     this.steerAngle = Cesium.Math.lerp(this.steerAngle, steerIn, Math.min(1, safeDt * 7.5));
 
-    // Outboard propulsion & realistic hydrodynamic hull drag (linear + quadratic)
+    // Outboard propulsion & realistic hydrodynamic hull drag tuned for 100 km/h top speed!
     const maxFwd = this.preset.maxSpeedMs;
-    const maxRev = 4.2;
+    const maxRev = 6.5;
     let thrustAccel = 0;
     if (throttle > 0.02) {
-      thrustAccel = 5.4 * throttle * (1 - Math.max(0, this.vFwd / maxFwd) * 0.72);
+      thrustAccel = 12.2 * throttle * (1 - Math.max(0, this.vFwd / maxFwd) * 0.56);
       this.gear = 'F';
     } else if (reverse > 0.02) {
-      if (this.vFwd > 0.6) {
+      if (this.vFwd > 0.8) {
         // Reverse thrust acts as strong water brake first
-        thrustAccel = -7.8 * reverse;
+        thrustAccel = -13.5 * reverse;
         this.gear = 'F';
       } else {
-        thrustAccel = -3.4 * reverse * (1 - Math.max(0, -this.vFwd / maxRev) * 0.75);
+        thrustAccel = -5.2 * reverse * (1 - Math.max(0, -this.vFwd / maxRev) * 0.72);
         this.gear = 'R';
       }
     } else {
       this.gear = Math.abs(this.vFwd) < 0.35 ? 'N' : (this.vFwd > 0 ? 'F' : 'R');
     }
 
-    const waterDrag = -this.vFwd * (0.42 + 0.045 * Math.abs(this.vFwd));
+    const waterDrag = -this.vFwd * (0.28 + 0.0058 * Math.abs(this.vFwd));
     this.vFwd += (thrustAccel + waterDrag) * safeDt;
     this.vFwd = Cesium.Math.clamp(this.vFwd, -maxRev, maxFwd);
     if (Math.abs(this.vFwd) < 0.03 && throttle < 0.02 && reverse < 0.02) {
       this.vFwd = 0;
     }
 
-    // Realistic outboard yaw rate: active steering even at low throttle + crisp planing carve
-    const speedFactor = Math.min(1.0, Math.abs(this.vFwd) / 3.2);
+    // Realistic outboard yaw rate: active steering even at low throttle + stable 100 km/h high-speed carving
+    const speedFactor = Math.min(1.0, Math.abs(this.vFwd) / 3.8);
     const thrustTurn = (throttle > 0.05 || reverse > 0.05) ? 0.42 : 0.0;
     const turnAuthority = Math.max(speedFactor, thrustTurn);
     const turnSign = this.vFwd < -0.25 ? -1 : 1;
-    const yawRate = this.steerAngle * turnSign * turnAuthority * (1.28 - 0.35 * Math.min(1, Math.abs(this.vFwd) / maxFwd));
+    const yawRate = this.steerAngle * turnSign * turnAuthority * (1.35 - 0.52 * Math.min(1, Math.abs(this.vFwd) / maxFwd));
 
     if (Math.abs(yawRate) > 1e-4) {
       const { up, forward, right } = this._getFrame();

@@ -12,8 +12,8 @@
  *   - Automatic Last Will & Testament (LWT) disconnect cleanup + stale timeout
  */
 
-import { HumanAvatar } from './avatar.js?v=50';
-import { formatLength } from './config.js?v=50';
+import { HumanAvatar } from './avatar.js?v=51';
+import { formatLength } from './config.js?v=51';
 
 const Cesium = window.Cesium;
 
@@ -457,6 +457,8 @@ export class MultiplayerManager {
     const hp = Number.isFinite(data.hp) ? Math.max(0, Math.min(100, data.hp)) : 100;
     const combatAnim = typeof data.ca === 'string' ? data.ca : '';
     const combatU = Number.isFinite(data.cu) ? Math.max(0, Math.min(1, data.cu)) : 0;
+    const weaponId = typeof data.w === 'string' ? data.w : 'fists';
+    const muzzleFlash = Boolean(data.mf);
     const swimBlend = Number.isFinite(data.sw) ? Math.max(0, Math.min(1, data.sw)) : 0;
     const name = typeof data.n === 'string' && data.n.trim() ? data.n.trim().slice(0, 20) : 'Explorer';
     const color = typeof data.c === 'string' && /^#[0-9a-f]{6}$/i.test(data.c) ? data.c : '#2563eb';
@@ -507,6 +509,8 @@ export class MultiplayerManager {
         hp,
         combatAnim,
         combatU,
+        weaponId,
+        muzzleFlash,
         swimBlend,
         swimPhase: 0,
         walkPhase: 0,
@@ -561,6 +565,8 @@ export class MultiplayerManager {
       remote.hp = hp;
       remote.combatAnim = combatAnim;
       remote.combatU = combatU;
+      remote.weaponId = weaponId;
+      remote.muzzleFlash = muzzleFlash;
       remote.tSwimBlend = swimBlend;
 
       if (metaChanged) this._notifyChange();
@@ -607,10 +613,12 @@ export class MultiplayerManager {
       const hp = combatState ? Math.round(combatState.hp) : 100;
       const ca = combatState?.animType || '';
       const cu = combatState ? Number((combatState.animU || 0).toFixed(2)) : 0;
+      const w = combatState?.weaponId || 'fists';
+      const mf = combatState?.muzzleFlash ? 1 : 0;
       const sw = Number((player.swimBlend || 0).toFixed(2));
-      const sig = `${latDeg.toFixed(6)},${lonDeg.toFixed(6)},${Math.round(player.feetHeight * 10)},${fwd.x.toFixed(2)},${fwd.y.toFixed(2)},${player.scale.toFixed(2)},${player.crouchAmount.toFixed(2)},${hp},${ca},${sw}`;
+      const sig = `${latDeg.toFixed(6)},${lonDeg.toFixed(6)},${Math.round(player.feetHeight * 10)},${fwd.x.toFixed(2)},${fwd.y.toFixed(2)},${player.scale.toFixed(2)},${player.crouchAmount.toFixed(2)},${hp},${ca},${w},${mf},${sw}`;
       const moved = sig !== this._lastSentSig;
-      const interval = ca ? 0.08 : moved ? 0.125 : 1.0;
+      const interval = (ca || mf) ? 0.08 : moved ? 0.125 : 1.0;
 
       if (this._sendTimer >= interval) {
         this._sendTimer = 0;
@@ -632,6 +640,8 @@ export class MultiplayerManager {
           hp,
           ca,
           cu,
+          w,
+          mf,
           sw,
         });
         this.client.publish(topic, msg);
@@ -719,9 +729,14 @@ export class MultiplayerManager {
         const remoteSwim = remote.swimBlend > 0.02
           ? { blend: remote.swimBlend, phase: remote.swimPhase, moveBlend: Math.min(1, remote.speedRatio), sprintBlend: Math.max(0, Math.min(1, remote.speedRatio - 0.8)) }
           : null;
-        const remoteCombat = remote.combatAnim
-          ? { type: remote.combatAnim, u: remote.combatU }
-          : null;
+        const remoteCombat = (remote.combatAnim || (remote.weaponId && remote.weaponId !== 'fists'))
+          ? {
+              type: remote.combatAnim || null,
+              u: remote.combatU,
+              weaponId: remote.weaponId || 'fists',
+              muzzleFlash: Boolean(remote.muzzleFlash),
+            }
+          : { weaponId: 'fists' };
 
         remote.avatar.update(
           remote.lonRad,
