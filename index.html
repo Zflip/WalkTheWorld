@@ -12,7 +12,7 @@
 
   <!-- CesiumJS 1.128.0 CDN (Official Google Photorealistic 3D Tiles support) -->
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/cesium@1.128.0/Build/Cesium/Widgets/widgets.css" />
-  <link rel="stylesheet" href="./styles.css?v=50" />
+  <link rel="stylesheet" href="./styles.css?v=51" />
 </head>
 <body>
   <!-- 3D Viewport -->
@@ -36,12 +36,22 @@
     <div id="combatFeedback" class="combat-feedback hidden"></div>
   </div>
 
-  <!-- Knocked Out Overlay (shown briefly before respawning at a random house on Earth) -->
+  <!-- Knocked Out Overlay (shown briefly before respawning on land next to water in a 3D zone) -->
   <div id="koOverlay" class="ko-overlay hidden" role="status" aria-live="assertive">
     <div class="ko-card">
       <div class="ko-title">💥 KNOCKED OUT</div>
-      <div id="koSubtitle" class="ko-subtitle">Respawning in a random house anywhere in the world...</div>
+      <div id="koSubtitle" class="ko-subtitle">Respawning on land next to water in a random 3D location...</div>
     </div>
+  </div>
+
+  <!-- Weapon Loadout Selector Bar (Fists, Pistol, SMG, Semi Rifle, Shotgun + Ammo/Reload) -->
+  <div id="weaponBar" class="weapon-bar hidden" aria-label="Weapon loadout">
+    <button class="wep-slot active" data-slot="0" type="button" title="Fists (1)"><span>👊</span><small>1</small></button>
+    <button class="wep-slot" data-slot="1" type="button" title="9mm Pistol (2)"><span>🔫</span><small>2</small></button>
+    <button class="wep-slot" data-slot="2" type="button" title="Full-Auto SMG (3)"><span>💨</span><small>3</small></button>
+    <button class="wep-slot" data-slot="3" type="button" title="Semi-Auto Rifle (4)"><span>🎯</span><small>4</small></button>
+    <button class="wep-slot" data-slot="4" type="button" title="Pump Shotgun (5)"><span>💥</span><small>5</small></button>
+    <button id="btnWeaponAmmo" class="wep-ammo-pill" type="button" title="Reload Weapon (T)">Fists</button>
   </div>
 
   <!-- Subtle Crosshair (1st Person Desktop Pointer Lock) -->
@@ -85,6 +95,9 @@
       </button>
       <button id="btnFlyMode" class="hud-icon-btn" type="button" title="Toggle Walk / Fly Mode (F)">
         <span id="flyModeLabel">🚶</span>
+      </button>
+      <button id="btnAudioMute" class="hud-icon-btn" type="button" title="Toggle Sound Effects">
+        <span id="audioMuteLabel">🔊</span>
       </button>
       <button id="btnApiSettings" class="hud-icon-btn" type="button" title="Settings">
         <span>⚙️</span>
@@ -139,7 +152,9 @@
     <span><kbd>Scroll</kbd> / <kbd>[ ]</kbd> Size</span>
     <span><kbd>R</kbd> 180 cm</span>
     <span><kbd>E</kbd> Car/Boat</span>
-    <span><kbd>Q</kbd>/<kbd>LMB</kbd> Punch</span>
+    <span><kbd>1-5</kbd> Weapons</span>
+    <span><kbd>Q</kbd>/<kbd>LMB</kbd> Fire/Punch</span>
+    <span><kbd>T</kbd> Reload</span>
     <span><kbd>K</kbd>/<kbd>RMB</kbd> Kick</span>
     <span><kbd>B</kbd> Block</span>
     <span><kbd>V</kbd> 1P/3P</span>
@@ -308,6 +323,11 @@
           </label>
 
           <label class="setting-item setting-toggle">
+            <span>Gray Zones (50% Overlay on 2D-Only Areas)</span>
+            <input id="checkGrayZones" type="checkbox" />
+          </label>
+
+          <label class="setting-item setting-toggle">
             <span>Walking Head Bob</span>
             <input id="checkHeadBob" type="checkbox" checked />
           </label>
@@ -401,6 +421,6 @@
   <!-- CesiumJS Global Script -->
   <script src="https://cdn.jsdelivr.net/npm/cesium@1.128.0/Build/Cesium/Cesium.js"></script>
   <!-- App Entry Module -->
-  <script type="module" src="./js/app.js?v=50"></script>
+  <script type="module" src="./js/app.js?v=51"></script>
 </body>
 </html>
