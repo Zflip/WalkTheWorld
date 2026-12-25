@@ -32,20 +32,35 @@ const LAKES_50M_URL =
 
 /**
  * High-resolution local water shader (rivers, lakes, harbors, bays, coastal oceans).
- * Exact metric East-North coordinates drive 5-octave directional waves propagating
- * strictly DOWNWIND with Beaufort-scaled height, steepness, and whitecap foam.
+ * Uses hardware-mipmapped 3-octave anisotropic scrolling noise (u_noiseTex) aligned
+ * strictly DOWNWIND so waves look 100% organic at both 1 m close-up and 3 km distance
+ * (zero sine-wave waffle/checkerboard patterns!), with Beaufort wind-scaled wave size,
+ * steepness, whitecap foam, Schlick Fresnel sky reflection, and live Sun/Moon glitter.
  */
 const LOCAL_WATER_SHADER = `
-vec3 wtwWaveOctave(vec2 posM, vec2 dir, float wavelength, float amp, float speedMult, float t, float steep) {
-  float k = 6.28318530 / max(wavelength, 0.25);
-  float c = sqrt(9.81 / k) * speedMult;
-  float phase = dot(posM, dir) * k - c * k * t;
-  float s = sin(phase);
-  float cs = cos(phase);
-  // Sharpen wave crests gently at higher wind speeds (clamped >= 0.001 so pow() never hits NaN at troughs!)
-  float crest = pow(max(0.001, 0.5 + 0.5 * s), 1.0 + 0.55 * steep);
-  float dh = amp * k * cs * (1.0 + 0.45 * steep * crest);
-  return vec3(dir.x * dh, dir.y * dh, crest * amp);
+vec3 wtwLocalWaterTex(vec2 p) {
+  vec2 dpx = clamp(dFdx(p), vec2(-0.35), vec2(0.35));
+  vec2 dpy = clamp(dFdy(p), vec2(-0.35), vec2(0.35));
+  return textureGrad(u_noiseTex, fract(p), dpx, dpy).rgb;
+}
+
+float wtwWaterHeight(vec2 wPos, float lenScale, float t, float beaufort, float midDetail, float nearDetail) {
+  // Stretch wave crests ~1.9x wider across-wind than along-wind (natural ocean swell anisotropy)
+  // Negative u_x advection makes wave crests visibly travel strictly DOWNWIND (+wPos.x)!
+  vec2 uv1 = vec2(wPos.x * 0.016, wPos.y * 0.0085) * lenScale - vec2(t * 0.095,  t * 0.012);
+  vec2 uv2 = vec2(wPos.x * 0.044, wPos.y * 0.024)  * lenScale - vec2(t * 0.195, -t * 0.022);
+  vec2 uv3 = vec2(wPos.x * 0.135, wPos.y * 0.088)             - vec2(t * 0.38,   t * 0.035);
+
+  vec3 n1 = wtwLocalWaterTex(uv1);
+  vec2 warp = (n1.rb - 0.5) * 0.16;
+  vec3 n2 = wtwLocalWaterTex(uv2 + warp);
+  vec3 n3 = wtwLocalWaterTex(uv3 + warp * 0.6);
+
+  float h1 = n1.r * 0.52 + n1.g * 0.48;
+  float h2 = n2.g * 0.65 + n2.b * 0.35;
+  float h3 = n3.g * 0.55 + n3.b * 0.45;
+
+  return (h1 * 0.56 + h2 * 0.32 * (0.35 + 0.65 * midDetail) + h3 * 0.16 * nearDetail) * (0.45 + 0.55 * beaufort);
 }
 
 czm_material czm_getMaterial(czm_materialInput materialInput) {
@@ -60,18 +75,6 @@ czm_material czm_getMaterial(czm_materialInput materialInput) {
   vec2 centered = (st - 0.5) * 2.0;
   float radial = length(centered);
   float borderFade = smoothstep(1.0, 0.84, radial);
-  if (borderFade <= 0.002) {
-    material.alpha = 0.0;
-    return material;
-  }
-
-  vec4 maskSample = texture(u_maskTex, clamp(st, 0.004, 0.996));
-  float waterMask = smoothstep(0.16, 0.62, maskSample.r);
-  if (waterMask <= 0.004) {
-    material.alpha = 0.0;
-    return material;
-  }
-  float shoreProx = clamp(maskSample.g, 0.0, 1.0);
 
   // Exact metric East-North position relative to sheet center
   vec2 posM = (st - 0.5) * u_spanM;
@@ -85,52 +88,52 @@ czm_material czm_getMaterial(czm_materialInput materialInput) {
   vec2 wDir = normalize(vec2(u_windEast, u_windNorth) + vec2(1e-5, 0.0));
   vec2 wPerp = vec2(-wDir.y, wDir.x);
 
-  // Beaufort wind-strength scaling (0.2 m/s glassy -> 6 m/s choppy -> 14+ m/s heavy swells & whitecaps)
+  // Wind-aligned metric coordinates: wPos.x = downwind distance, wPos.y = crosswind distance
+  vec2 wPos = vec2(dot(posM, wDir), dot(posM, wPerp));
+
+  // Beaufort wind-strength scaling (0.2 m/s glassy -> 6 m/s lively -> 14+ m/s big swells & whitecaps)
   float spd = clamp(u_windSpeedMs, 0.2, 32.0);
-  float beaufort = clamp(spd / 14.0, 0.08, 1.85);
-  float swellLenScale = mix(0.65, 1.85, clamp(spd / 20.0, 0.0, 1.0));
-  float spdScale = mix(0.75, 1.35, clamp(spd / 18.0, 0.0, 1.0));
-  float steep = clamp((spd - 2.5) / 14.0, 0.0, 1.0);
+  float beaufort = clamp(spd / 13.0, 0.10, 1.75);
+  float lenScale = mix(1.35, 0.62, clamp(spd / 20.0, 0.0, 1.0)); // Stronger wind = larger longer swells
+  float tFlow = u_time * mix(0.65, 1.85, clamp(spd / 18.0, 0.0, 1.0));
 
-  // Distance anti-aliasing damps tiny ripples far away so horizon stays silky smooth
-  float nearDetail = 1.0 - smoothstep(120.0, 950.0, distM);
-  float midDetail = 1.0 - smoothstep(450.0, 2600.0, distM);
+  float nearDetail = 1.0 - smoothstep(90.0, 650.0, distM);
+  float midDetail = 1.0 - smoothstep(380.0, 2200.0, distM);
 
-  // 5-octave downwind directional wave train (realistic +-22° directional spread)
-  vec2 d1 = wDir;
-  vec2 d2 = normalize(wDir * 0.956 + wPerp * 0.292);  // +17°
-  vec2 d3 = normalize(wDir * 0.934 - wPerp * 0.358);  // -21°
-  vec2 d4 = normalize(wDir * 0.883 + wPerp * 0.469);  // +28°
-  vec2 d5 = normalize(wDir * 0.978 - wPerp * 0.208);  // -12°
+  // Compute organic multi-octave wave height & central-difference normal UNCONDITIONALLY
+  // before mask early-out so hardware textureGrad derivatives stay 100% glitch-free!
+  float eps = mix(0.65, 2.2, clamp(distM / 450.0, 0.0, 1.0));
+  float hC = wtwWaterHeight(wPos, lenScale, tFlow, beaufort, midDetail, nearDetail);
+  float hX = wtwWaterHeight(wPos + vec2(eps, 0.0), lenScale, tFlow, beaufort, midDetail, nearDetail);
+  float hY = wtwWaterHeight(wPos + vec2(0.0, eps), lenScale, tFlow, beaufort, midDetail, nearDetail);
 
-  vec3 wSum = vec3(0.0);
-  wSum += wtwWaveOctave(posM, d1, 13.0 * swellLenScale, 0.34 * beaufort, spdScale, u_time, steep);
-  wSum += wtwWaveOctave(posM, d2,  8.2 * swellLenScale, 0.23 * beaufort, spdScale * 1.04, u_time, steep);
-  wSum += wtwWaveOctave(posM, d3,  4.4 * swellLenScale, 0.16 * beaufort * midDetail, spdScale * 1.08, u_time, steep);
-  wSum += wtwWaveOctave(posM, d4,  2.2 * swellLenScale, 0.095 * beaufort * midDetail, spdScale * 1.12, u_time, steep * 0.8);
-  wSum += wtwWaveOctave(posM, d5,  0.95, 0.045 * (0.35 + 0.65 * beaufort) * nearDetail, spdScale * 1.18, u_time, 0.2);
+  vec4 maskSample = texture(u_maskTex, clamp(st, 0.004, 0.996));
+  float waterMask = smoothstep(0.16, 0.62, maskSample.r);
+  if (borderFade <= 0.002 || waterMask <= 0.004) {
+    material.alpha = 0.0;
+    return material;
+  }
+  float shoreProx = clamp(maskSample.g, 0.0, 1.0);
 
-  // Extra subtle capillary shimmer right up close (human walking / beach scale)
-  float capPhase = dot(posM, normalize(wDir + wPerp * 0.55)) * 11.5 - u_time * 3.8 * spdScale;
-  float capDh = 0.018 * (0.3 + 0.7 * beaufort) * nearDetail * cos(capPhase);
-  wSum.x += wDir.x * capDh;
-  wSum.y += wDir.y * capDh;
-
-  // Soft-compress extreme storm slopes so wave faces stay luminous & never flip dark
-  vec2 softSlope = wSum.xy / (1.0 + 0.55 * length(wSum.xy));
-  vec3 N = normalize(vec3(-softSlope.x, -softSlope.y, 1.0));
-  float crestHeight = wSum.z;
+  // Convert wind-space slope (dh/dDownwind, dh/dCrosswind) back into local East-North-Up normal
+  float normalGain = mix(1.1, 3.4, clamp(beaufort * 0.75, 0.0, 1.0));
+  float gAlong = ((hX - hC) / eps) * normalGain;
+  float gCross = ((hY - hC) / eps) * normalGain;
+  vec2 gradEN = wDir * gAlong + wPerp * gCross;
+  vec2 softGrad = gradEN / (1.0 + 0.65 * length(gradEN));
+  vec3 N = normalize(vec3(-softGrad.x, -softGrad.y, 1.0));
+  float crestHeight = clamp(hC / max(0.35, 0.45 + 0.55 * beaufort), 0.0, 1.0);
 
   // Real astronomical day / sunset / night lighting
   float dayF = clamp((u_sunElev + 0.06) / 0.34, 0.0, 1.0);
   float twiF = exp(-pow((u_sunElev - 0.02) / 0.15, 2.0));
   float nightF = 1.0 - dayF;
 
-  // Deep ocean sapphire-teal transitioning to luminous shallow turquoise near shorelines
-  vec3 deepDay = vec3(0.015, 0.10, 0.20);
-  vec3 shallowDay = vec3(0.04, 0.26, 0.34);
-  vec3 deepNight = vec3(0.008, 0.024, 0.055);
-  vec3 shallowNight = vec3(0.015, 0.055, 0.09);
+  // Luminous realistic marine sapphire-teal water (never flat black!)
+  vec3 deepDay = vec3(0.032, 0.15, 0.26);
+  vec3 shallowDay = vec3(0.055, 0.30, 0.38);
+  vec3 deepNight = vec3(0.014, 0.036, 0.075);
+  vec3 shallowNight = vec3(0.022, 0.068, 0.11);
 
   vec3 waterBody = mix(
     mix(deepNight, shallowNight, shoreProx * 0.7),
@@ -142,56 +145,55 @@ czm_material czm_getMaterial(czm_materialInput materialInput) {
   vec3 sunDir = normalize(vec3(u_sunEast, u_sunNorth, u_sunUp));
   vec3 moonDir = normalize(vec3(u_moonEast, u_moonNorth, u_moonUp));
 
-  // Subsurface scattering turquoise glow through backlit sunlit wave crests
-  float sssDot = pow(max(0.001, clamp(dot(V, -sunDir) * 0.5 + 0.5, 0.0, 1.0)), 2.5);
-  float crestGlow = clamp(crestHeight * 0.95, 0.0, 1.0) * dayF * (0.35 + 0.65 * sssDot);
-  waterBody += vec3(0.04, 0.30, 0.34) * crestGlow * 0.65;
+  // Subsurface scattering turquoise glow through sunlit wave crests
+  float sssDot = pow(max(0.001, clamp(dot(V, -sunDir) * 0.5 + 0.5, 0.0, 1.0)), 2.2);
+  float crestGlow = smoothstep(0.45, 0.92, crestHeight) * dayF * (0.35 + 0.65 * sssDot) * clamp(beaufort, 0.25, 1.2);
+  waterBody += vec3(0.05, 0.32, 0.36) * crestGlow * 0.55;
 
-  // Schlick Fresnel sky reflection (reflects azure day sky, golden sunset, or dark starry night)
+  // Smooth Schlick Fresnel sky reflection
   float ndv = clamp(dot(N, V), 0.0, 1.0);
-  float fresnel = 0.03 + 0.97 * pow(max(0.0001, 1.0 - ndv), 4.5);
+  float fresnel = 0.06 + 0.94 * pow(max(0.0001, 1.0 - ndv), 4.0);
 
-  vec3 skyDay = vec3(0.42, 0.68, 0.96);
-  vec3 skyTwi = vec3(0.95, 0.54, 0.32);
-  vec3 skyNight = vec3(0.04, 0.07, 0.14);
+  vec3 skyDay = vec3(0.46, 0.70, 0.95);
+  vec3 skyTwi = vec3(0.95, 0.56, 0.34);
+  vec3 skyNight = vec3(0.05, 0.085, 0.16);
   vec3 skyRefl = mix(skyNight, skyDay, dayF);
-  skyRefl = mix(skyRefl, skyTwi, twiF * 0.78);
+  skyRefl = mix(skyRefl, skyTwi, twiF * 0.75);
 
-  vec3 col = mix(waterBody, skyRefl, clamp(fresnel * 0.85, 0.0, 0.88));
+  vec3 col = mix(waterBody, skyRefl, clamp(0.14 + fresnel * 0.72, 0.0, 0.86));
 
-  // Blazing dual-lobe GGX-like Sun specular glitter path dancing along downwind wave facets
+  // Crisp solar specular glitter dancing across organic downwind wave facets
   if (u_sunUp > -0.04) {
     vec3 H = normalize(sunDir + V);
     float ndh = max(0.0001, dot(N, H));
-    float specTight = pow(ndh, mix(260.0, 95.0, clamp(beaufort * 0.6, 0.0, 1.0)));
-    float specBroad = pow(ndh, 24.0) * 0.22;
-    vec3 sunSpecCol = mix(vec3(1.0, 0.97, 0.90), vec3(1.0, 0.62, 0.30), twiF * 0.85);
+    float specTight = pow(ndh, mix(220.0, 75.0, clamp(beaufort * 0.6, 0.0, 1.0)));
+    float specBroad = pow(ndh, 22.0) * 0.24;
+    vec3 sunSpecCol = mix(vec3(1.0, 0.98, 0.92), vec3(1.0, 0.64, 0.32), twiF * 0.82);
     float sunVis = smoothstep(-0.04, 0.12, u_sunUp);
-    col += sunSpecCol * (specTight * 1.85 + specBroad) * sunVis;
+    col += sunSpecCol * (specTight * 1.65 + specBroad) * sunVis;
   }
 
-  // Shimmering silver Moon specular path at night
+  // Silver Moon specular shimmer at night
   if (u_moonUp > 0.02 && nightF > 0.15) {
     vec3 Hm = normalize(moonDir + V);
     float ndhm = max(0.0001, dot(N, Hm));
-    float mSpec = pow(ndhm, 90.0) * 0.65 + pow(ndhm, 18.0) * 0.10;
+    float mSpec = pow(ndhm, 85.0) * 0.62 + pow(ndhm, 16.0) * 0.10;
     float moonVis = smoothstep(0.02, 0.18, u_moonUp) * nightF;
-    col += vec3(0.72, 0.82, 0.98) * mSpec * moonVis;
+    col += vec3(0.74, 0.84, 0.98) * mSpec * moonVis;
   }
 
-  // Beaufort wind-driven whitecap foam on steep wave crests + delicate shoreline surf foam
-  float whitecapWind = smoothstep(4.5, 16.0, spd);
-  float crestFoam = smoothstep(0.42, 0.86, crestHeight / max(0.28, 0.45 * beaufort)) * whitecapWind;
-  float shoreWave = 0.5 + 0.5 * sin(shoreProx * 22.0 - u_time * (1.8 + 0.12 * spd) + crestHeight * 5.0);
-  float shoreFoam = smoothstep(0.55, 0.96, shoreProx) * (0.35 + 0.65 * shoreWave) * (0.28 + 0.45 * clamp(beaufort, 0.0, 1.0));
-  float foam = clamp(crestFoam * 0.78 + shoreFoam * 0.55, 0.0, 0.92);
+  // Organic Beaufort wind-driven whitecap foam on highest wave crests + gentle shoreline surf
+  float whitecapWind = smoothstep(5.0, 16.0, spd);
+  float crestFoam = smoothstep(0.68, 0.92, crestHeight) * whitecapWind;
+  float shoreWave = 0.5 + 0.5 * sin(shoreProx * 18.0 - u_time * (1.6 + 0.10 * spd) + crestHeight * 4.5);
+  float shoreFoam = smoothstep(0.58, 0.96, shoreProx) * (0.35 + 0.65 * shoreWave) * (0.24 + 0.40 * clamp(beaufort, 0.0, 1.0));
+  float foam = clamp(crestFoam * 0.72 + shoreFoam * 0.48, 0.0, 0.88);
 
-  vec3 foamCol = mix(vec3(0.28, 0.34, 0.44), vec3(0.96, 0.98, 1.0), dayF);
-  foamCol = mix(foamCol, vec3(1.0, 0.82, 0.68), twiF * 0.45);
+  vec3 foamCol = mix(vec3(0.32, 0.38, 0.48), vec3(0.96, 0.98, 1.0), dayF);
+  foamCol = mix(foamCol, vec3(1.0, 0.84, 0.70), twiF * 0.42);
   col = mix(col, foamCol, foam);
 
-  // Subtle transparency near shallow edges, rich solid ocean sheen over deep water
-  float baseAlpha = mix(0.76, 0.90, clamp(fresnel * 0.6 + foam * 0.5 + (1.0 - shoreProx) * 0.4, 0.0, 1.0));
+  float baseAlpha = mix(0.78, 0.91, clamp(fresnel * 0.55 + foam * 0.5 + (1.0 - shoreProx) * 0.4, 0.0, 1.0));
   material.diffuse = clamp(col, 0.0, 1.0);
   material.alpha = clamp(baseAlpha * waterMask * borderFade * u_opacity, 0.0, 0.94);
   return material;
@@ -921,6 +923,7 @@ export class WaterManager {
       fabric: {
         uniforms: {
           u_maskTex: maskCanvas,
+          u_noiseTex: this.weather?.noiseCanvas,
           u_time: this._timeSec,
           u_spanM: spanM,
           u_windEast: wind.downwindEast,
