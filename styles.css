@@ -1591,3 +1591,157 @@ html, body {
     height: 42px;
   }
 }
+
+/* ==========================================================================
+   Physics Combat HUD, Hit Flash, KO Respawn Banner & Mobile Combat Row
+   ========================================================================== */
+.combat-hit-flash {
+  position: fixed;
+  inset: 0;
+  z-index: 35;
+  pointer-events: none;
+  opacity: 0;
+  background: radial-gradient(circle at center, transparent 42%, rgba(220, 38, 38, 0.72) 100%);
+  transition: opacity 0.08s linear;
+}
+
+.combat-hud {
+  position: fixed;
+  bottom: calc(64px + var(--safe-bottom));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 32;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  pointer-events: none;
+}
+
+.combat-hp-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(11, 16, 28, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.4);
+}
+
+.combat-hp-icon {
+  font-size: 13px;
+  line-height: 1;
+}
+
+.combat-hp-track {
+  width: 130px;
+  height: 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+}
+
+.combat-hp-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #ef4444, #22c55e);
+  transition: width 0.14s ease;
+}
+
+.combat-hp-fill.low {
+  background: linear-gradient(90deg, #dc2626, #f97316);
+}
+
+.combat-hp-row strong {
+  font-size: 12px;
+  font-weight: 800;
+  color: #f8fafc;
+  min-width: 24px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.combat-feedback {
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: rgba(15, 23, 38, 0.86);
+  border: 1px solid rgba(248, 113, 113, 0.45);
+  color: #fecaca;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.38);
+}
+
+.ko-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 95;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(127, 29, 29, 0.42);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  pointer-events: none;
+}
+
+.ko-card {
+  padding: 20px 28px;
+  border-radius: 18px;
+  background: rgba(11, 16, 28, 0.9);
+  border: 1.5px solid rgba(248, 113, 113, 0.55);
+  text-align: center;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.65);
+}
+
+.ko-title {
+  font-size: 26px;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  color: #fca5a5;
+}
+
+.ko-subtitle {
+  margin-top: 6px;
+  font-size: 13.5px;
+  color: #e2e8f0;
+}
+
+.mobile-combat-row {
+  position: fixed;
+  right: calc(18px + var(--safe-right));
+  bottom: calc(192px + var(--safe-bottom));
+  z-index: 28;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.mob-btn-combat {
+  background: rgba(239, 68, 68, 0.24);
+  border-color: rgba(248, 113, 113, 0.52);
+}
+
+.mob-btn-combat:active,
+.mob-btn-combat.active {
+  background: rgba(239, 68, 68, 0.58);
+  border-color: #fca5a5;
+  box-shadow: 0 0 16px rgba(239, 68, 68, 0.48);
+}
+
+.mob-btn-punch {
+  width: 52px;
+  height: 52px;
+}
+
+@media (max-width: 768px) {
+  .combat-hud {
+    bottom: auto;
+    top: calc(58px + var(--safe-top));
+  }
+}

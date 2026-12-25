@@ -12,7 +12,7 @@
 
   <!-- CesiumJS 1.128.0 CDN (Official Google Photorealistic 3D Tiles support) -->
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/cesium@1.128.0/Build/Cesium/Widgets/widgets.css" />
-  <link rel="stylesheet" href="./styles.css?v=49" />
+  <link rel="stylesheet" href="./styles.css?v=50" />
 </head>
 <body>
   <!-- 3D Viewport -->
@@ -20,6 +20,29 @@
 
   <!-- Volumetric Cloud Immersion Mist (active while passing through clouds) -->
   <div id="cloudImmersion" class="cloud-immersion" aria-hidden="true"></div>
+
+  <!-- Combat Red Impact Vignette Flash -->
+  <div id="combatHitFlash" class="combat-hit-flash" aria-hidden="true"></div>
+
+  <!-- Combat Health Bar & Hit Feedback HUD -->
+  <div id="combatHud" class="combat-hud hidden" aria-label="Combat health">
+    <div class="combat-hp-row">
+      <span class="combat-hp-icon">❤️</span>
+      <div class="combat-hp-track">
+        <div id="combatHpFill" class="combat-hp-fill" style="width: 100%;"></div>
+      </div>
+      <strong id="combatHpVal">100</strong>
+    </div>
+    <div id="combatFeedback" class="combat-feedback hidden"></div>
+  </div>
+
+  <!-- Knocked Out Overlay (shown briefly before respawning at a random house on Earth) -->
+  <div id="koOverlay" class="ko-overlay hidden" role="status" aria-live="assertive">
+    <div class="ko-card">
+      <div class="ko-title">💥 KNOCKED OUT</div>
+      <div id="koSubtitle" class="ko-subtitle">Respawning in a random house anywhere in the world...</div>
+    </div>
+  </div>
 
   <!-- Subtle Crosshair (1st Person Desktop Pointer Lock) -->
   <div id="crosshair" class="crosshair hidden" aria-hidden="true">
@@ -115,16 +138,19 @@
     <span><kbd>C</kbd> Crouch</span>
     <span><kbd>Scroll</kbd> / <kbd>[ ]</kbd> Size</span>
     <span><kbd>R</kbd> 180 cm</span>
-    <span><kbd>E</kbd> Drive</span>
+    <span><kbd>E</kbd> Car/Boat</span>
+    <span><kbd>Q</kbd>/<kbd>LMB</kbd> Punch</span>
+    <span><kbd>K</kbd>/<kbd>RMB</kbd> Kick</span>
+    <span><kbd>B</kbd> Block</span>
     <span><kbd>V</kbd> 1P/3P</span>
     <span><kbd>F</kbd> Fly</span>
     <span><kbd>G</kbd> Ground</span>
     <span><kbd>M</kbd> Map</span>
   </div>
 
-  <!-- Enter Vehicle Prompt Pill (clickable on both PC & Mobile) -->
+  <!-- Enter Vehicle / Boat Prompt Pill (clickable on both PC & Mobile) -->
   <button id="vehiclePrompt" class="vehicle-prompt hidden" type="button">
-    <span>🚗</span>
+    <span id="vehiclePromptIcon">🚗</span>
     <span id="vehiclePromptText">Press E to Drive</span>
   </button>
 
@@ -180,6 +206,22 @@
       <button id="mobBtnSteerRight" class="steer-btn" type="button" aria-label="Steer Right">
         <span aria-hidden="true">▶</span>
         <small>Right</small>
+      </button>
+    </div>
+
+    <!-- Mobile Combat Buttons (shown on foot, hidden while driving/boating) -->
+    <div id="mobileCombatRow" class="mobile-combat-row" aria-label="Combat controls">
+      <button id="mobBtnBlock" class="mob-btn mob-btn-sm mob-btn-combat" type="button" title="Hold to Block">
+        <span>🛡</span>
+        <small>Block</small>
+      </button>
+      <button id="mobBtnKick" class="mob-btn mob-btn-sm mob-btn-combat" type="button" title="Heavy Push-Kick">
+        <span>🦵</span>
+        <small>Kick</small>
+      </button>
+      <button id="mobBtnPunch" class="mob-btn mob-btn-sm mob-btn-combat mob-btn-punch" type="button" title="Combo Punch">
+        <span>👊</span>
+        <small>Hit</small>
       </button>
     </div>
 
@@ -310,6 +352,7 @@
       <div class="teleport-tools">
         <button id="btnMyLocation" class="btn-ghost-pill" type="button">📡 Teleport to My GPS Location</button>
         <button id="btnSpawnCarModal" class="btn-ghost-pill" type="button">🚗 Spawn Car Nearby</button>
+        <button id="btnSpawnBoatModal" class="btn-ghost-pill" type="button">🚤 Spawn Boat at Shore</button>
         <button id="btnSnapGroundModal" class="btn-ghost-pill" type="button">⬇️ Re-snap Feet to Ground</button>
       </div>
 
@@ -358,6 +401,6 @@
   <!-- CesiumJS Global Script -->
   <script src="https://cdn.jsdelivr.net/npm/cesium@1.128.0/Build/Cesium/Cesium.js"></script>
   <!-- App Entry Module -->
-  <script type="module" src="./js/app.js?v=49"></script>
+  <script type="module" src="./js/app.js?v=50"></script>
 </body>
 </html>
