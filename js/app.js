@@ -9,24 +9,24 @@ import {
   DEMO_ORIGIN,
   PRESET_LOCATIONS,
   STORAGE_KEYS,
-} from './config.js?v=47';
-import { WorldManager } from './world.js?v=47';
-import { HumanAvatar } from './avatar.js?v=47';
-import { PlayerController } from './player.js?v=47';
-import { InputController } from './controls.js?v=47';
-import { WeatherManager } from './weather.js?v=47';
-import { WaterManager } from './water.js?v=47';
-import { MultiplayerManager, PLAYER_COLORS } from './multiplayer.js?v=47';
-import { CountryBordersManager } from './borders.js?v=47';
-import { VehicleManager } from './vehicles.js?v=47';
+} from './config.js?v=48';
+import { WorldManager } from './world.js?v=48';
+import { HumanAvatar } from './avatar.js?v=48';
+import { PlayerController } from './player.js?v=48';
+import { InputController } from './controls.js?v=48';
+import { WeatherManager } from './weather.js?v=48';
+import { WaterManager } from './water.js?v=48';
+import { MultiplayerManager, PLAYER_COLORS } from './multiplayer.js?v=48';
+import { CountryBordersManager } from './borders.js?v=48';
+import { VehicleManager } from './vehicles.js?v=48';
 
 class WalkTheWorldApp {
   constructor() {
     this.world = new WorldManager('cesiumContainer');
     this.avatar = new HumanAvatar(this.world.viewer);
-    this.player = new PlayerController(this.world, this.avatar);
     this.weather = new WeatherManager(this.world.viewer, this.world);
     this.water = new WaterManager(this.world.viewer, this.world, this.weather);
+    this.player = new PlayerController(this.world, this.avatar, this.water);
     this.borders = new CountryBordersManager(this.world.viewer, this.world);
     this.vehicles = new VehicleManager(this.world.viewer, this.world, {
       onStateChange: (state, car) => this._handleVehicleStateChange(state, car),
@@ -813,7 +813,8 @@ class WalkTheWorldApp {
         this.world.lastSunElev,
         this.player.scale,
         this.world.sunEnu,
-        this.world.moonEnu
+        this.world.moonEnu,
+        this.player.getWaterInteractionState()
       );
       this.borders.update();
       this.multiplayer.update(dt, this.player);

@@ -56,11 +56,21 @@ float wtwWaterHeight(vec2 wPos, float lenScale, float t, float beaufort, float m
   vec3 n2 = wtwLocalWaterTex(uv2 + warp);
   vec3 n3 = wtwLocalWaterTex(uv3 + warp * 0.6);
 
+  // Fine human-scale close-up ripples (~0.6 m wavelength) when wading/swimming/standing at shoreline
+  vec2 uv4 = vec2(wPos.x * 0.42, wPos.y * 0.34) - vec2(t * 0.72, -t * 0.08);
+  vec3 n4 = wtwLocalWaterTex(uv4 + warp * 0.35);
+
   float h1 = n1.r * 0.52 + n1.g * 0.48;
   float h2 = n2.g * 0.65 + n2.b * 0.35;
   float h3 = n3.g * 0.55 + n3.b * 0.45;
+  float h4 = n4.g * 0.60 + n4.b * 0.40;
 
-  return (h1 * 0.56 + h2 * 0.32 * (0.35 + 0.65 * midDetail) + h3 * 0.16 * nearDetail) * (0.45 + 0.55 * beaufort);
+  return (
+    h1 * 0.54 +
+    h2 * 0.30 * (0.35 + 0.65 * midDetail) +
+    h3 * 0.14 * nearDetail +
+    h4 * 0.08 * nearDetail
+  ) * (0.45 + 0.55 * beaufort);
 }
 
 czm_material czm_getMaterial(czm_materialInput materialInput) {
@@ -187,7 +197,20 @@ czm_material czm_getMaterial(czm_materialInput materialInput) {
   float crestFoam = smoothstep(0.68, 0.92, crestHeight) * whitecapWind;
   float shoreWave = 0.5 + 0.5 * sin(shoreProx * 18.0 - u_time * (1.6 + 0.10 * spd) + crestHeight * 4.5);
   float shoreFoam = smoothstep(0.58, 0.96, shoreProx) * (0.35 + 0.65 * shoreWave) * (0.24 + 0.40 * clamp(beaufort, 0.0, 1.0));
-  float foam = clamp(crestFoam * 0.72 + shoreFoam * 0.48, 0.0, 0.88);
+
+  // Animated concentric splash rings & wake foam radiating around a wading / swimming player!
+  float swimmerFoam = 0.0;
+  if (u_playerSplash > 0.01) {
+    float pDist = length(posM - vec2(u_playerEast, u_playerNorth));
+    if (pDist < 12.0) {
+      float ringWave = 0.5 + 0.5 * sin(pDist * 3.8 - u_time * 6.8);
+      float ringEnv = exp(-pDist * 0.42) * smoothstep(12.0, 1.5, pDist);
+      float coreSplash = exp(-pDist * pDist * 0.85);
+      swimmerFoam = clamp((coreSplash * 0.85 + ringWave * ringEnv * 0.65) * u_playerSplash, 0.0, 0.95);
+    }
+  }
+
+  float foam = clamp(crestFoam * 0.72 + shoreFoam * 0.48 + swimmerFoam, 0.0, 0.94);
 
   vec3 foamCol = mix(vec3(0.32, 0.38, 0.48), vec3(0.96, 0.98, 1.0), dayF);
   foamCol = mix(foamCol, vec3(1.0, 0.84, 0.70), twiF * 0.42);
@@ -358,6 +381,81 @@ export class WaterManager {
     this.globalMaterial = null;
     this._globalWaterStarted = false;
     this._boundWindVersion = -1;
+    this._globalMaskData = null;
+    this._globalMaskW = 0;
+    this._globalMaskH = 0;
+  }
+
+  /**
+   * Instant O(1) query for swimming & wading physics: returns whether (latDeg, lonDeg)
+   * is inside any local river, lake, harbor, or coastal ocean sheet, along with the exact
+   * live wave surface height, shoreline proximity, and downwind current vector.
+   */
+  getWaterInfoAt(latDeg, lonDeg) {
+    if (this.world.mode === 'demo') return null;
+
+    const wind = this.weather?.getWindState?.() || {
+      speedMs: 4.5,
+      downwindEast: 1,
+      downwindNorth: 0,
+    };
+
+    for (const sheet of this.localSheets) {
+      if (!sheet.maskData || !sheet.maskSize) continue;
+      const cosLat = Math.max(0.15, Math.cos((sheet.centerLat * Math.PI) / 180));
+      let dLon = lonDeg - sheet.centerLon;
+      if (dLon > 180) dLon -= 360;
+      if (dLon < -180) dLon += 360;
+      const eastM = dLon * 111320 * cosLat;
+      const northM = (latDeg - sheet.centerLat) * 111320;
+      const halfSpan = sheet.spanM * 0.5;
+      if (Math.abs(eastM) > halfSpan * 0.94 || Math.abs(northM) > halfSpan * 0.94) continue;
+
+      const u = (eastM + halfSpan) / sheet.spanM;
+      const v = (halfSpan - northM) / sheet.spanM; // Canvas y=0 is +North
+      const px = Math.max(0, Math.min(sheet.maskSize - 1, Math.round(u * (sheet.maskSize - 1))));
+      const py = Math.max(0, Math.min(sheet.maskSize - 1, Math.round(v * (sheet.maskSize - 1))));
+      const i4 = (py * sheet.maskSize + px) * 4;
+      const wVal = sheet.maskData[i4];
+      if (wVal > 110) {
+        const shoreProx = (sheet.maskData[i4 + 1] || 0) / 255;
+        // Subtle wind-driven buoyancy wave bob at the player's position
+        const beaufort = Math.min(1.5, Math.max(0.15, wind.speedMs / 13.0));
+        const wavePhase = (eastM * wind.downwindEast + northM * wind.downwindNorth) * 0.28 - this._timeSec * (1.8 + 0.14 * wind.speedMs);
+        const waveBob = (Math.sin(wavePhase) * 0.09 + Math.sin(wavePhase * 1.7 + 1.1) * 0.04) * beaufort;
+        return {
+          inWater: true,
+          surfaceHeight: sheet.baseH + sheet.currentOffsetH + waveBob,
+          shoreProx,
+          isCoastal: sheet.isCoastal,
+          waveBob,
+          windSpeedMs: wind.speedMs,
+          downwindEast: wind.downwindEast,
+          downwindNorth: wind.downwindNorth,
+        };
+      }
+    }
+
+    // Fallback: open-ocean check from cached Natural Earth 50m mask if swimming far offshore
+    if (this._globalMaskData && this._globalMaskW > 0) {
+      const gx = Math.max(0, Math.min(this._globalMaskW - 1, Math.floor((((lonDeg + 180) % 360 + 360) % 360) / 360 * this._globalMaskW)));
+      const gy = Math.max(0, Math.min(this._globalMaskH - 1, Math.floor(((90 - latDeg) / 180) * this._globalMaskH)));
+      const r = this._globalMaskData[(gy * this._globalMaskW + gx) * 4];
+      if (r > 120) {
+        return {
+          inWater: true,
+          surfaceHeight: null, // Caller uses local sampled ocean mesh height
+          shoreProx: 0,
+          isCoastal: true,
+          waveBob: Math.sin(this._timeSec * 2.1) * 0.08,
+          windSpeedMs: wind.speedMs,
+          downwindEast: wind.downwindEast,
+          downwindNorth: wind.downwindNorth,
+        };
+      }
+    }
+
+    return null;
   }
 
   /**
@@ -422,13 +520,16 @@ export class WaterManager {
 
     const query =
       `[out:json][timeout:10];(` +
-      `way(around:2200,${centerLat.toFixed(5)},${centerLon.toFixed(5)})["natural"="water"];` +
-      `relation(around:2200,${centerLat.toFixed(5)},${centerLon.toFixed(5)})["natural"="water"];` +
-      `way(around:2200,${centerLat.toFixed(5)},${centerLon.toFixed(5)})["waterway"="riverbank"];` +
-      `way(around:2200,${centerLat.toFixed(5)},${centerLon.toFixed(5)})["natural"="coastline"];` +
-      `way(around:2200,${centerLat.toFixed(5)},${centerLon.toFixed(5)})["natural"="bay"];` +
-      `relation(around:2200,${centerLat.toFixed(5)},${centerLon.toFixed(5)})["natural"="bay"];` +
+      `way(around:2500,${centerLat.toFixed(5)},${centerLon.toFixed(5)})["natural"="water"];` +
+      `relation(around:2500,${centerLat.toFixed(5)},${centerLon.toFixed(5)})["natural"="water"];` +
+      `way(around:2500,${centerLat.toFixed(5)},${centerLon.toFixed(5)})["waterway"="riverbank"];` +
+      `way(around:2500,${centerLat.toFixed(5)},${centerLon.toFixed(5)})["natural"="coastline"];` +
+      `way(around:2500,${centerLat.toFixed(5)},${centerLon.toFixed(5)})["natural"="bay"];` +
+      `relation(around:2500,${centerLat.toFixed(5)},${centerLon.toFixed(5)})["natural"="bay"];` +
       `);out body geom 110;`;
+
+    // Warm up the global 50m ocean/lakes mask quietly in the background for offshore fallback
+    this._ensureGlobalWaterShell();
 
     try {
       const res = await fetch(OVERPASS_URL, {
@@ -939,6 +1040,9 @@ export class WaterManager {
           u_camEast: 0.0,
           u_camNorth: 0.0,
           u_camUp: 5.0,
+          u_playerEast: 0.0,
+          u_playerNorth: 0.0,
+          u_playerSplash: 0.0,
           u_opacity: 1.0,
         },
         source: LOCAL_WATER_SHADER,
@@ -971,9 +1075,19 @@ export class WaterManager {
       })
     );
 
+    // Cache raw RGBA mask bytes for instant O(1) per-frame swimming & wading detection!
+    let maskData = null;
+    const maskSize = maskCanvas ? maskCanvas.width : 0;
+    try {
+      const mCtx = maskCanvas.getContext('2d', { willReadFrequently: true });
+      maskData = mCtx.getImageData(0, 0, maskSize, maskSize).data;
+    } catch {}
+
     this.localSheets.push({
       primitive,
       material,
+      maskData,
+      maskSize,
       centerLat,
       centerLon,
       centerUp,
@@ -982,7 +1096,7 @@ export class WaterManager {
       spanM,
       isCoastal,
       samplePoints,
-      settleRemaining: 3,
+      settleRemaining: 4,
     });
   }
 
@@ -1114,6 +1228,11 @@ export class WaterManager {
 
     drawGeo(oceanGeo);
     drawGeo(lakesGeo);
+    try {
+      this._globalMaskData = ctx.getImageData(0, 0, w, h).data;
+      this._globalMaskW = w;
+      this._globalMaskH = h;
+    } catch {}
     return canvas;
   }
 
@@ -1227,7 +1346,7 @@ export class WaterManager {
    * refine local water heights as 3D tiles finish streaming, and smoothly crossfade
    * local coastal/river water -> global planetary ocean shell.
    */
-  update(dt, sunElev, playerScale, sunEnu, moonEnu) {
+  update(dt, sunElev, playerScale, sunEnu, moonEnu, playerWaterState = null) {
     const safeDt = Math.min(dt, 0.05);
     this._timeSec = (this._timeSec + safeDt) % 10000;
 
@@ -1292,7 +1411,19 @@ export class WaterManager {
       if (dLon < -180) dLon += 360;
       const camEast = dLon * 111320 * cosLat;
       const camNorth = (camLatDeg - sheet.centerLat) * 111320;
-      const camUp = Math.max(0.35, camAltM - (sheet.baseH + sheet.currentOffsetH));
+      const camUp = Math.max(0.18, camAltM - (sheet.baseH + sheet.currentOffsetH));
+
+      let pEast = 0;
+      let pNorth = 0;
+      let pSplash = 0;
+      if (playerWaterState && playerWaterState.splash > 0.01) {
+        let pDLon = playerWaterState.lonDeg - sheet.centerLon;
+        if (pDLon > 180) pDLon -= 360;
+        if (pDLon < -180) pDLon += 360;
+        pEast = pDLon * 111320 * cosLat;
+        pNorth = (playerWaterState.latDeg - sheet.centerLat) * 111320;
+        pSplash = playerWaterState.splash;
+      }
 
       const u = sheet.material.uniforms;
       u.u_time = this._timeSec;
@@ -1309,6 +1440,9 @@ export class WaterManager {
       u.u_camEast = camEast;
       u.u_camNorth = camNorth;
       u.u_camUp = camUp;
+      u.u_playerEast = pEast;
+      u.u_playerNorth = pNorth;
+      u.u_playerSplash = pSplash;
       u.u_opacity = localOpacity;
     }
 

@@ -4,14 +4,15 @@
  * realistic jump gravity, crouch, stride head-bob, step counter, and landing flow.
  */
 
-import { HUMAN, SIZE_LIMITS, formatLength, formatSpeedKmh } from './config.js?v=47';
+import { HUMAN, SIZE_LIMITS, formatLength, formatSpeedKmh } from './config.js?v=48';
 
 const Cesium = window.Cesium;
 
 export class PlayerController {
-  constructor(world, avatar) {
+  constructor(world, avatar, water = null) {
     this.world = world;
     this.avatar = avatar;
+    this.water = water;
     this.viewer = world.viewer;
 
     // Geographic position (radians) & feet elevation (meters above WGS84 ellipsoid)
@@ -56,6 +57,17 @@ export class PlayerController {
 
     // Active ledge vault / pull-up animation state
     this.vaultState = null;
+
+    // Swimming & smooth land <-> water transition state
+    this.isSwimming = false;
+    this.swimBlend = 0;         // 0 = on land, 1 = full swimming (smoothly eased!)
+    this.swimPhase = 0;         // Continuous stroke & flutter-kick phase
+    this.swimMoveBlend = 0;     // 0 = treading water, 1 = stroking forward
+    this.swimSprintBlend = 0;   // 0 = breaststroke, 1 = freestyle crawl sprint
+    this.swimVelFwd = 0;
+    this.swimVelRight = 0;
+    this.waterSplash = 0;       // 0..1 concentric water ripple & wake foam intensity
+    this.waterSurfaceH = 0;
 
     // Frame throttling & reusable ECEF scratch vectors (zero per-frame GC churn)
     this._sampleFrameCounter = 0;
@@ -169,6 +181,7 @@ export class PlayerController {
     this.crouchAmount = 0;
     this.flyMode = false;
     this.vaultState = null;
+    this._resetSwimState();
 
     if (!preserveForward) {
       this._setForwardFromHeading(Cesium.Math.toRadians(headingDeg));
@@ -235,8 +248,29 @@ export class PlayerController {
   /**
    * Immediately drop to whatever ground is currently loaded, or snap feet to highest-LOD mesh.
    */
+  _resetSwimState() {
+    this.isSwimming = false;
+    this.swimBlend = 0;
+    this.swimMoveBlend = 0;
+    this.swimSprintBlend = 0;
+    this.swimVelFwd = 0;
+    this.swimVelRight = 0;
+    this.waterSplash = 0;
+  }
+
+  getWaterInteractionState() {
+    if (this.waterSplash <= 0.01 && !this.isSwimming) return null;
+    return {
+      latDeg: Cesium.Math.toDegrees(this.latRad),
+      lonDeg: Cesium.Math.toDegrees(this.lonRad),
+      splash: this.waterSplash,
+      isSwimming: this.isSwimming,
+    };
+  }
+
   snapToGround() {
     this.vaultState = null;
+    this._resetSwimState();
     const token = this._teleportToken;
     const carto = new Cesium.Cartographic(this.lonRad, this.latRad, 0);
     const sampled = this.world.sampleGroundHeight(
@@ -301,7 +335,9 @@ export class PlayerController {
     this.flyMode = !this.flyMode;
     this.verticalVelocity = 0;
     this.vaultState = null;
-    if (!this.flyMode) {
+    if (this.flyMode) {
+      this._resetSwimState();
+    } else {
       this.snapToGround();
     }
     return this.flyMode;
@@ -536,10 +572,86 @@ export class PlayerController {
     const dForward = moveFwd * maxSpeed * safeDt;
     const dRight = moveRight * maxSpeed * safeDt;
 
+    // Check real-time local water surface for seamless Walk <-> Wade <-> Swim transitions!
+    let waterInfo = null;
+    if (!this.flyMode && this.water && s <= 2.6) {
+      waterInfo = this.water.getWaterInfoAt(
+        Cesium.Math.toDegrees(this.latRad),
+        Cesium.Math.toDegrees(this.lonRad)
+      );
+    }
+
     if (this.flyMode) {
+      this._resetSwimState();
       this._updateFlyMovement(safeDt, dForward, dRight, input, maxSpeed);
     } else {
-      this._updateWalkMovement(safeDt, dForward, dRight, input, mag);
+      // If player scaled up into a giant while swimming, exit swimming smoothly
+      if (this.isSwimming && (s > 2.6 || !waterInfo)) {
+        if (s > 2.6) {
+          this.isSwimming = false;
+        }
+      }
+
+      // Check automatic transition INTO swimming (wading past shoreline OR splashing off a pier/seawall!)
+      if (!this.isSwimming && waterInfo && Number.isFinite(waterInfo.surfaceHeight)) {
+        const surfH = waterInfo.surfaceHeight;
+        const submerge = surfH - this.feetHeight;
+
+        if (!this.isGrounded && submerge >= -0.06 * s) {
+          // Splashed into water from a jump/fall off a pier, bridge, or seawall!
+          this.isSwimming = true;
+          this.waterSurfaceH = surfH;
+          this.verticalVelocity *= 0.28;
+          this.waterSplash = 1.0;
+          this.postLandingRefineUntil = 0;
+        } else if (this.isGrounded && submerge >= -0.10 * s) {
+          // Wading at shoreline: stir ripples and transition smoothly to swimming once past shallow lip
+          this.waterSplash = Math.max(this.waterSplash, 0.32 + 0.36 * mag);
+          if (submerge >= 0.16 * s || waterInfo.shoreProx < 0.78) {
+            this.isSwimming = true;
+            this.waterSurfaceH = surfH;
+            this.verticalVelocity = 0;
+            this.isGrounded = false;
+            this.waterSplash = Math.max(this.waterSplash, 0.85);
+            this.postLandingRefineUntil = 0;
+          }
+        }
+      }
+
+      if (this.isSwimming) {
+        this._updateSwimMovement(safeDt, moveFwd, moveRight, input, mag, waterInfo);
+      } else {
+        // Gentle slow-down while wading ankle/knee-deep at water's edge
+        const wading = waterInfo && Number.isFinite(waterInfo.surfaceHeight) && (waterInfo.surfaceHeight - this.feetHeight) > -0.10 * s;
+        const wadeFactor = wading ? 0.72 : 1.0;
+        this._updateWalkMovement(safeDt, dForward * wadeFactor, dRight * wadeFactor, input, mag);
+      }
+    }
+
+    // If a climb-out vault started during swimming, hand off cleanly on next frame
+    if (this.vaultState) {
+      return;
+    }
+
+    // Smooth land <-> swim transition blend & stroke kinematics
+    const targetSwimBlend = this.isSwimming ? 1.0 : 0.0;
+    this.swimBlend = Cesium.Math.lerp(this.swimBlend, targetSwimBlend, Math.min(1, safeDt * 4.8));
+    if (this.swimBlend < 0.004 && !this.isSwimming) this.swimBlend = 0;
+
+    const targetSwimMove = this.isSwimming ? Math.min(1, Math.hypot(this.swimVelFwd, this.swimVelRight) / Math.max(0.8 * s, 0.01)) : 0;
+    const targetSwimSprint = (this.isSwimming && input.sprint && targetSwimMove > 0.25) ? 1.0 : 0.0;
+    this.swimMoveBlend = Cesium.Math.lerp(this.swimMoveBlend, targetSwimMove, Math.min(1, safeDt * 5.2));
+    this.swimSprintBlend = Cesium.Math.lerp(this.swimSprintBlend, targetSwimSprint, Math.min(1, safeDt * 4.8));
+
+    if (this.swimBlend > 0.01) {
+      const strokeRate = this.swimMoveBlend > 0.18
+        ? Cesium.Math.lerp(3.8, 6.4, this.swimSprintBlend)
+        : 2.5;
+      this.swimPhase = (this.swimPhase + safeDt * strokeRate) % (Math.PI * 200);
+      const minWake = 0.28 + 0.45 * this.swimMoveBlend + 0.25 * this.swimSprintBlend;
+      this.waterSplash = Math.max(minWake, this.waterSplash - safeDt * 0.75);
+    } else {
+      this.waterSplash = Math.max(0, this.waterSplash - safeDt * 1.1);
     }
 
     // Update proportionally scaled 3D Avatar (visible in BOTH 3P and full-body 1P!)
@@ -547,7 +659,18 @@ export class PlayerController {
     this.avatar.setVisible(true);
     const { up, forward } = this._getSurfaceFrame();
     const scaledWalk = HUMAN.WALK_SPEED * s;
-    const speedRatio = this.flyMode ? 0 : Math.min(this.currentSpeedMs / Math.max(scaledWalk, 0.01), 1.5);
+    const speedRatio = (this.flyMode || this.isSwimming)
+      ? 0
+      : Math.min(this.currentSpeedMs / Math.max(scaledWalk, 0.01), 1.5);
+    const swimPose = this.swimBlend > 0.004
+      ? {
+          blend: this.swimBlend,
+          phase: this.swimPhase,
+          moveBlend: this.swimMoveBlend,
+          sprintBlend: this.swimSprintBlend,
+        }
+      : null;
+
     this.avatar.update(
       this.lonRad,
       this.latRad,
@@ -556,20 +679,214 @@ export class PlayerController {
       up,
       this.walkPhase,
       speedRatio,
-      this.crouchAmount,
-      s
+      this.isSwimming ? 0 : this.crouchAmount,
+      s,
+      null,
+      swimPose
     );
 
     // Subtle stride head-bob in 1st-person when walking on ground (scaled to height)
     let bobY = 0;
     let bobX = 0;
-    if (this.headBobEnabled && this.viewMode === '1p' && !this.flyMode && this.isGrounded && this.currentSpeedMs > 0.15 * s) {
+    if (this.headBobEnabled && this.viewMode === '1p' && !this.flyMode && !this.isSwimming && this.isGrounded && this.currentSpeedMs > 0.15 * s) {
       const intensity = Math.min(this.currentSpeedMs / Math.max(scaledWalk, 0.01), 1.4);
       bobY = Math.sin(this.walkPhase * 2) * HUMAN.HEAD_BOB_AMP_Y * s * intensity;
       bobX = Math.cos(this.walkPhase) * HUMAN.HEAD_BOB_AMP_X * s * intensity;
     }
 
     this._applyCamera(bobX, bobY);
+  }
+
+  /**
+   * Buoyant swimming physics with smooth water momentum/drag, Breaststroke & Freestyle speeds,
+   * gentle downwind wave drift, automatic beach/ramp exit, and Spacebar pier/seawall climb-out!
+   */
+  _updateSwimMovement(dt, moveFwd, moveRight, input, inputMag, waterInfo) {
+    const s = this.scale;
+    const surfH = (waterInfo && Number.isFinite(waterInfo.surfaceHeight))
+      ? waterInfo.surfaceHeight
+      : this.waterSurfaceH;
+    this.waterSurfaceH = surfH;
+
+    // 1. Spacebar / Jump: automatically climb out onto nearby pier/seawall/shore, OR surface hop!
+    if (input.jumpPressed) {
+      if (this._tryClimbOutOfWater(surfH)) {
+        return;
+      }
+      this.verticalVelocity = 2.6 * s;
+      this.waterSplash = 1.0;
+    }
+
+    // 2. Smooth buoyant vertical spring keeps head & shoulders riding naturally on the waves
+    const targetSwimFeet = surfH - 1.46 * s;
+    const depthErr = targetSwimFeet - this.feetHeight;
+    this.verticalVelocity += (depthErr * 15.0 - this.verticalVelocity * 5.0) * dt;
+    this.feetHeight += this.verticalVelocity * dt;
+    this.targetGroundHeight = targetSwimFeet;
+    this.isGrounded = false;
+
+    // 3. Smooth swimming acceleration & water drag (Breaststroke ~5.4 km/h, Freestyle Sprint ~9.6 km/h)
+    const swimMaxSpeed = (input.sprint ? 2.68 : 1.50) * s * Math.min(this.speedMultiplier, 4.0);
+    const targetVF = moveFwd * swimMaxSpeed;
+    const targetVR = moveRight * swimMaxSpeed;
+
+    if (inputMag > 0.05) {
+      const accelRate = Math.min(1, dt * 4.4);
+      this.swimVelFwd = Cesium.Math.lerp(this.swimVelFwd, targetVF, accelRate);
+      this.swimVelRight = Cesium.Math.lerp(this.swimVelRight, targetVR, accelRate);
+    } else {
+      const drag = Math.exp(-dt * 2.8);
+      this.swimVelFwd *= drag;
+      this.swimVelRight *= drag;
+      if (Math.hypot(this.swimVelFwd, this.swimVelRight) < 0.03 * s) {
+        this.swimVelFwd = 0;
+        this.swimVelRight = 0;
+      }
+    }
+
+    let stepFwd = this.swimVelFwd * dt;
+    let stepRight = this.swimVelRight * dt;
+
+    // Subtle live downwind wave current drift when floating/swimming
+    if (waterInfo && waterInfo.windSpeedMs > 1.5) {
+      const { forward, right } = this._getSurfaceFrame();
+      const origin = Cesium.Cartesian3.fromRadians(this.lonRad, this.latRad, this.feetHeight, undefined, this._originScratch);
+      const enu = Cesium.Transforms.eastNorthUpToFixedFrame(origin);
+      const driftSpeed = Math.min(0.45, waterInfo.windSpeedMs * 0.025) * s;
+      const driftEcefX = (enu[0] * waterInfo.downwindEast + enu[4] * waterInfo.downwindNorth) * driftSpeed;
+      const driftEcefY = (enu[1] * waterInfo.downwindEast + enu[5] * waterInfo.downwindNorth) * driftSpeed;
+      const driftEcefZ = (enu[2] * waterInfo.downwindEast + enu[6] * waterInfo.downwindNorth) * driftSpeed;
+      stepFwd += (driftEcefX * forward.x + driftEcefY * forward.y + driftEcefZ * forward.z) * dt;
+      stepRight += (driftEcefX * right.x + driftEcefY * right.y + driftEcefZ * right.z) * dt;
+    }
+
+    const stepDist = Math.hypot(stepFwd, stepRight);
+    this.currentSpeedMs = Math.hypot(this.swimVelFwd, this.swimVelRight);
+
+    if (stepDist > 1e-5) {
+      const exclude = this.avatar.getExcludedObjects();
+      const bodyRadius = HUMAN.BODY_RADIUS * s;
+      const dirF = stepFwd / stepDist;
+      const dirR = stepRight / stepDist;
+
+      const probeStep = this._stepGeodesic(stepFwd + dirF * bodyRadius, stepRight + dirR * bodyRadius, 0);
+      const probeLon = probeStep.carto.longitude;
+      const probeLat = probeStep.carto.latitude;
+      const probeCarto = new Cesium.Cartographic(probeLon, probeLat, 0);
+      const probeGroundH = this.world.sampleGroundHeight(probeCarto, exclude, surfH);
+      const probeWater = this.water
+        ? this.water.getWaterInfoAt(Cesium.Math.toDegrees(probeLat), Cesium.Math.toDegrees(probeLon))
+        : null;
+
+      // Did the swimmer reach dry ground / beach / low dock step?
+      const isDryGround = !probeWater || (Number.isFinite(probeGroundH) && probeGroundH >= surfH - 0.12 * s);
+      if (isDryGround && Number.isFinite(probeGroundH)) {
+        const riseAboveWater = probeGroundH - surfH;
+        if (riseAboveWater <= 0.72 * s) {
+          // Smooth beach / low-shore exit: step cleanly out of water and stand up!
+          const moveStep = this._stepGeodesic(stepFwd, stepRight, 0);
+          this.lonRad = moveStep.carto.longitude;
+          this.latRad = moveStep.carto.latitude;
+          Cesium.Cartesian3.clone(moveStep.nextForward, this.forwardEcef);
+          this.isSwimming = false;
+          this.swimVelFwd = 0;
+          this.swimVelRight = 0;
+          this.targetGroundHeight = probeGroundH;
+          this.feetHeight = Math.max(this.feetHeight, probeGroundH - 0.20 * s);
+          this.verticalVelocity = 0;
+          this.isGrounded = true;
+          this.hasGroundLock = true;
+          this.waterSplash = 0.85;
+          return;
+        } else {
+          // Blocked by a taller seawall, pier, or ship hull -> stop cleanly (press Space to climb out!)
+          this.swimVelFwd *= 0.2;
+          this.swimVelRight *= 0.2;
+          return;
+        }
+      }
+
+      // Open water -> glide smoothly!
+      const moveStep = this._stepGeodesic(stepFwd, stepRight, 0);
+      this.lonRad = moveStep.carto.longitude;
+      this.latRad = moveStep.carto.latitude;
+      Cesium.Cartesian3.clone(moveStep.nextForward, this.forwardEcef);
+    } else if (!waterInfo) {
+      // Drifted onto dry land while idle -> stand up cleanly
+      const hereCarto = new Cesium.Cartographic(this.lonRad, this.latRad, 0);
+      const hereH = this.world.sampleGroundHeight(hereCarto, this.avatar.getExcludedObjects(), surfH);
+      if (Number.isFinite(hereH) && hereH >= surfH - 0.25 * s && hereH <= surfH + 1.0 * s) {
+        this.isSwimming = false;
+        this.targetGroundHeight = hereH;
+        this.feetHeight = hereH;
+        this.isGrounded = true;
+        this.hasGroundLock = true;
+      }
+    }
+  }
+
+  /**
+   * When swimming near a pier, seawall, dock, or shoreline, pressing Space / Jump
+   * automatically pulls the swimmer cleanly out of the water using our 3-phase vault!
+   */
+  _tryClimbOutOfWater(surfH) {
+    if (this.vaultState || this.scale > 2.6) return false;
+    const s = this.scale;
+    const exclude = this.avatar.getExcludedObjects();
+
+    const probeAt = (dist) => {
+      const step = this._stepGeodesic(dist, 0, 0);
+      const lon = step.carto.longitude;
+      const lat = step.carto.latitude;
+      const carto = new Cesium.Cartographic(lon, lat, 0);
+      const h = this.world.sampleGroundHeight(carto, exclude, surfH);
+      return { lon, lat, h };
+    };
+
+    const p1 = probeAt(0.65 * s);
+    const p2 = probeAt(1.15 * s);
+    const p3 = probeAt(1.60 * s);
+
+    const minLedge = surfH - 0.10 * s;
+    const maxLedge = surfH + 2.65 * s;
+
+    const validatePair = (nearP, farP) => {
+      if (!Number.isFinite(nearP.h) || !Number.isFinite(farP.h)) return null;
+      if (nearP.h < minLedge || nearP.h > maxLedge) return null;
+      if (Math.abs(farP.h - nearP.h) > 0.65 * s) return null;
+      const topH = Math.max(nearP.h, farP.h);
+      if (topH > maxLedge + 0.20 * s) return null;
+      return { lon: farP.lon, lat: farP.lat, ledgeH: topH };
+    };
+
+    let target = validatePair(p1, p2) || validatePair(p2, p3);
+    if (!target) return false;
+
+    const rise = Math.max(0.8 * s, target.ledgeH - (surfH - 1.25 * s));
+    const duration = Cesium.Math.clamp(0.72 + (rise / Math.max(s, 0.01) - 1.1) * 0.12, 0.72, 1.02);
+    const hangHeight = Math.max(this.feetHeight + 0.25 * s, target.ledgeH - 1.24 * s);
+
+    this.isSwimming = false;
+    this.swimBlend = 0;
+    this.swimVelFwd = 0;
+    this.swimVelRight = 0;
+    this.waterSplash = 1.0;
+
+    this.vaultState = {
+      startLon: this.lonRad,
+      startLat: this.latRad,
+      endLon: target.lon,
+      endLat: target.lat,
+      startHeight: this.feetHeight,
+      hangHeight,
+      ledgeHeight: target.ledgeH,
+      duration,
+      elapsed: 0,
+      u: 0,
+    };
+    this.verticalVelocity = 0;
+    this.isGrounded = false;
+    return true;
   }
 
   _updateFlyMovement(dt, dForward, dRight, input, maxSpeed) {
@@ -1024,8 +1341,8 @@ export class PlayerController {
       // unobstructed view of your entire body (jacket/chest, arms, legs & sneakers)!
       const downLook = Cesium.Math.clamp(-this.pitchRad / Cesium.Math.toRadians(72), 0, 1);
       offRight = bobX;
-      offForward = (0.14 + 0.14 * downLook + 0.14 * this.crouchAmount) * s;
-      offUp += 0.04 * downLook * s;
+      offForward = (0.14 + 0.14 * downLook + 0.14 * this.crouchAmount + 0.34 * this.swimBlend * this.swimMoveBlend) * s;
+      offUp += (0.04 * downLook + 0.14 * this.swimBlend) * s;
     } else {
       // 3rd-person over-the-shoulder / behind proportionally scaled avatar
       const dist = HUMAN.THIRD_PERSON_DIST * s;
@@ -1034,6 +1351,13 @@ export class PlayerController {
 
       offForward = -horizBack;
       offUp = eyeHeight + HUMAN.THIRD_PERSON_LIFT * s + Math.max(-0.9 * s, vertBack);
+      // Keep 3P camera cleanly above the water waves while swimming!
+      if (this.swimBlend > 0.05) {
+        const minCamUp = (this.waterSurfaceH - this.feetHeight) + 0.55 * s;
+        if (offUp < minCamUp) {
+          offUp = Cesium.Math.lerp(offUp, minCamUp, this.swimBlend);
+        }
+      }
     }
 
     const camPos = this._camPosScratch;

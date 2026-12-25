@@ -290,10 +290,11 @@ export class HumanAvatar {
   }
 
   /**
-   * Update realistic human avatar kinematics, scale, and smooth walking/running/idle/vault animation.
+   * Update realistic human avatar kinematics, scale, and smooth walking/running/idle/vault/swim animation.
    * @param {object|null} vaultPose - Optional { u: 0..1 } when performing a ledge pull-up / vault
+   * @param {object|null} swimPose  - Optional { blend: 0..1, phase, moveBlend: 0..1, sprintBlend: 0..1 }
    */
-  update(lonRad, latRad, feetHeight, forwardEcef, upEcef, walkPhase, speedRatio, crouchAmount, scale = 1.0, vaultPose = null) {
+  update(lonRad, latRad, feetHeight, forwardEcef, upEcef, walkPhase, speedRatio, crouchAmount, scale = 1.0, vaultPose = null, swimPose = null) {
     if (!this.visible) return;
 
     const s = Math.max(1.0, scale);
@@ -338,34 +339,145 @@ export class HumanAvatar {
     const strideBounce = Math.abs(Math.cos(walkPhase)) * (0.025 + 0.03 * runBlend) * moveBlend;
     const crouchDrop = crouchAmount * 0.34;
 
-    // Pelvis height & forward lean (negative pitchX tilts +Z toward +Y forward!)
-    const pelvisZ = 0.92 - crouchDrop + strideBounce + breath;
-    const torsoLean = -(0.04 * moveBlend + 0.14 * runBlend + 0.32 * crouchAmount);
-    const torsoTwist = Math.sin(walkPhase) * (0.07 + 0.06 * runBlend) * moveBlend;
+    // Land pose joint angles (negative torsoLean tilts +Z toward +Y forward!)
+    let pelvisZ = 0.92 - crouchDrop + strideBounce + breath;
+    let torsoLean = -(0.04 * moveBlend + 0.14 * runBlend + 0.32 * crouchAmount);
+    let torsoTwist = Math.sin(walkPhase) * (0.07 + 0.06 * runBlend) * moveBlend;
+    let torsoRoll = 0;
+    let headPitch = -0.02 * moveBlend;
 
-    // 1. Torso
-    this._setLimbTransform('torso', wf, 0, 0, pelvisZ, torsoLean, torsoTwist, 0, s);
-
-    // 2. Head (attached to top of leaning torso at local offset +0.55 m along torso spine)
-    const spineLen = 0.56;
-    const headY = -Math.sin(torsoLean) * spineLen;
-    const headZ = pelvisZ + Math.cos(torsoLean) * spineLen;
-    this._setLimbTransform('head', wf, 0, headY, headZ, -0.02 * moveBlend, -torsoTwist * 0.4, 0, s);
-
-    // 3. Legs (Hips -> Thighs -> Knees -> Shins+Sneakers)
-    // Positive pitchX rotates -Z leg FORWARD toward +Y!
     const legAmp = (0.48 + 0.34 * runBlend) * moveBlend;
     const crouchHipFlex = crouchAmount * 0.72;
-    const thighPitchL = Math.sin(walkPhase) * legAmp + crouchHipFlex;
-    const thighPitchR = -Math.sin(walkPhase) * legAmp + crouchHipFlex;
+    let thighPitchL = Math.sin(walkPhase) * legAmp + crouchHipFlex;
+    let thighPitchR = -Math.sin(walkPhase) * legAmp + crouchHipFlex;
 
-    // Realistic knee flexion (negative pitchX bends lower leg backward behind thigh!)
     const kneeSwingL = Math.max(0, Math.cos(walkPhase)) * (0.58 + 0.45 * runBlend) * moveBlend;
     const kneeSwingR = Math.max(0, -Math.cos(walkPhase)) * (0.58 + 0.45 * runBlend) * moveBlend;
     const crouchKneeFlex = crouchAmount * 1.35;
-    const shinPitchL = thighPitchL - (kneeSwingL + crouchKneeFlex);
-    const shinPitchR = thighPitchR - (kneeSwingR + crouchKneeFlex);
+    let shinPitchL = thighPitchL - (kneeSwingL + crouchKneeFlex);
+    let shinPitchR = thighPitchR - (kneeSwingR + crouchKneeFlex);
 
+    const armAmp = (0.42 + 0.38 * runBlend) * moveBlend;
+    let armPitchL = -Math.sin(walkPhase) * armAmp;
+    let armPitchR = Math.sin(walkPhase) * armAmp;
+
+    const baseElbowBend = 0.16 + 0.30 * moveBlend + 0.72 * runBlend;
+    let forearmPitchL = armPitchL + baseElbowBend + Math.max(0, -Math.sin(walkPhase)) * 0.28 * moveBlend;
+    let forearmPitchR = armPitchR + baseElbowBend + Math.max(0, Math.sin(walkPhase)) * 0.28 * moveBlend;
+    let armRollL = 0.08;
+    let armRollR = -0.08;
+
+    // ── Seamless Land <-> Swimming Animation Blend (Treading / Breaststroke / Freestyle Crawl) ──
+    const sbRaw = swimPose && Number.isFinite(swimPose.blend) ? Cesium.Math.clamp(swimPose.blend, 0, 1) : 0;
+    if (sbRaw > 0.004) {
+      const sb = sbRaw * sbRaw * (3 - 2 * sbRaw); // Smooth ease for land <-> swim transition
+      const lerp = Cesium.Math.lerp;
+      const ph = swimPose.phase || 0;
+      const sm = Cesium.Math.clamp(swimPose.moveBlend || 0, 0, 1);
+      const sp = Cesium.Math.clamp(swimPose.sprintBlend || 0, 0, 1);
+
+      // 1. Treading water (idle float with rhythmic sculling & bicycle kick)
+      const trPelvisZ = 0.88 + Math.sin(ph * 1.3) * 0.03;
+      const trTorsoLean = -0.18;
+      const trHeadPitch = 0.14;
+      const trArmL = 0.72 + Math.sin(ph) * 0.28;
+      const trArmR = 0.72 - Math.sin(ph) * 0.28;
+      const trForeL = trArmL + 0.74;
+      const trForeR = trArmR + 0.74;
+      const trRollL = 0.56 + Math.cos(ph) * 0.26;
+      const trRollR = -(0.56 - Math.cos(ph) * 0.26);
+      const trThighL = 0.36 + Math.sin(ph * 1.45) * 0.34;
+      const trThighR = 0.36 - Math.sin(ph * 1.45) * 0.34;
+      const trShinL = trThighL - 0.90;
+      const trShinR = trThighR - 0.90;
+
+      // 2. Breaststroke (normal swim: symmetric glide, wide arm sweep & frog kick)
+      const sBr = Math.sin(ph);
+      const cBr = Math.cos(ph);
+      const brPelvisZ = 1.38 + sBr * 0.035;
+      const brTorsoLean = -1.24 + sBr * 0.08;
+      const brHeadPitch = 1.02 - sBr * 0.06;
+      const brArm = 1.08 + 0.68 * cBr;
+      const brFore = brArm + 0.42 + 0.44 * Math.max(0, -cBr);
+      const brRoll = 0.54 + 0.62 * Math.max(0, sBr);
+      const brThigh = -0.95 + 0.62 * Math.max(0, -cBr);
+      const brShin = brThigh - (0.26 + 0.94 * Math.max(0, -cBr));
+
+      // 3. Freestyle front crawl (sprint swim: alternating overhand strokes + fast flutter kick)
+      const frPelvisZ = 1.43 + Math.sin(ph * 2.0) * 0.025;
+      const frTorsoLean = -1.36;
+      const frTorsoRoll = Math.sin(ph) * 0.22;
+      const frHeadPitch = 1.12;
+      // Normalize stroke phase smoothly into full continuous overhand windmill (-PI..+PI)
+      const frArmL = ph;
+      const frArmR = ph + Math.PI;
+      const frForeL = frArmL + 0.30 + Math.max(0, -Math.cos(frArmL)) * 0.76;
+      const frForeR = frArmR + 0.30 + Math.max(0, -Math.cos(frArmR)) * 0.76;
+      const frThighL = -1.32 + Math.sin(ph * 3.0) * 0.28;
+      const frThighR = -1.32 - Math.sin(ph * 3.0) * 0.28;
+      const frShinL = frThighL - (0.16 + Math.max(0, Math.cos(ph * 3.0)) * 0.24);
+      const frShinR = frThighR - (0.16 + Math.max(0, -Math.cos(ph * 3.0)) * 0.24);
+
+      // Blend Breaststroke -> Freestyle by sprintBlend
+      const activePelvisZ = lerp(brPelvisZ, frPelvisZ, sp);
+      const activeTorsoLean = lerp(brTorsoLean, frTorsoLean, sp);
+      const activeTorsoRoll = lerp(0, frTorsoRoll, sp);
+      const activeHeadPitch = lerp(brHeadPitch, frHeadPitch, sp);
+      const activeArmL = lerp(brArm, frArmL, sp);
+      const activeArmR = lerp(brArm, frArmR, sp);
+      const activeForeL = lerp(brFore, frForeL, sp);
+      const activeForeR = lerp(brFore, frForeR, sp);
+      const activeRollL = lerp(brRoll, 0.22, sp);
+      const activeRollR = lerp(-brRoll, -0.22, sp);
+      const activeThighL = lerp(brThigh, frThighL, sp);
+      const activeThighR = lerp(brThigh, frThighR, sp);
+      const activeShinL = lerp(brShin, frShinL, sp);
+      const activeShinR = lerp(brShin, frShinR, sp);
+
+      // Blend Treading -> Active Stroke by swim moveBlend
+      const swPelvisZ = lerp(trPelvisZ, activePelvisZ, sm);
+      const swTorsoLean = lerp(trTorsoLean, activeTorsoLean, sm);
+      const swTorsoRoll = lerp(0, activeTorsoRoll, sm);
+      const swHeadPitch = lerp(trHeadPitch, activeHeadPitch, sm);
+      const swArmL = lerp(trArmL, activeArmL, sm);
+      const swArmR = lerp(trArmR, activeArmR, sm);
+      const swForeL = lerp(trForeL, activeForeL, sm);
+      const swForeR = lerp(trForeR, activeForeR, sm);
+      const swRollL = lerp(trRollL, activeRollL, sm);
+      const swRollR = lerp(trRollR, activeRollR, sm);
+      const swThighL = lerp(trThighL, activeThighL, sm);
+      const swThighR = lerp(trThighR, activeThighR, sm);
+      const swShinL = lerp(trShinL, activeShinL, sm);
+      const swShinR = lerp(trShinR, activeShinR, sm);
+
+      // Final smooth transition blend from Walk/Stand -> Swim!
+      pelvisZ = lerp(pelvisZ, swPelvisZ, sb);
+      torsoLean = lerp(torsoLean, swTorsoLean, sb);
+      torsoTwist = lerp(torsoTwist, 0, sb);
+      torsoRoll = lerp(0, swTorsoRoll, sb);
+      headPitch = lerp(headPitch, swHeadPitch, sb);
+      thighPitchL = lerp(thighPitchL, swThighL, sb);
+      thighPitchR = lerp(thighPitchR, swThighR, sb);
+      shinPitchL = lerp(shinPitchL, swShinL, sb);
+      shinPitchR = lerp(shinPitchR, swShinR, sb);
+      armPitchL = lerp(armPitchL, swArmL, sb);
+      armPitchR = lerp(armPitchR, swArmR, sb);
+      forearmPitchL = lerp(forearmPitchL, swForeL, sb);
+      forearmPitchR = lerp(forearmPitchR, swForeR, sb);
+      armRollL = lerp(armRollL, swRollL, sb);
+      armRollR = lerp(armRollR, swRollR, sb);
+    }
+
+    // 1. Torso
+    this._setLimbTransform('torso', wf, 0, 0, pelvisZ, torsoLean, torsoTwist, torsoRoll, s);
+
+    // 2. Head (attached to top of leaning torso at local offset +0.56 m along torso spine)
+    const spineLen = 0.56;
+    const headY = -Math.sin(torsoLean) * spineLen;
+    const headZ = pelvisZ + Math.cos(torsoLean) * spineLen;
+    this._setLimbTransform('head', wf, 0, headY, headZ, headPitch, -torsoTwist * 0.4, 0, s);
+
+    // 3. Legs (Hips -> Thighs -> Knees -> Shins+Sneakers)
     const hipX = 0.098;
     const thighLen = 0.43;
 
@@ -387,31 +499,19 @@ export class HumanAvatar {
     const shoulderZ = pelvisZ + Math.cos(torsoLean) * shoulderOffsetZ;
     const shoulderX = 0.215;
     const upperArmLen = 0.30;
-
-    // Arms counter-swing opposite to legs
-    const armAmp = (0.42 + 0.38 * runBlend) * moveBlend;
-    const armPitchL = -Math.sin(walkPhase) * armAmp;
-    const armPitchR = Math.sin(walkPhase) * armAmp;
-
-    // Elbows bend naturally forward (+pitchX bends forearm forward toward +Y)
-    const baseElbowBend = 0.16 + 0.30 * moveBlend + 0.72 * runBlend;
-    const forearmPitchL = armPitchL + baseElbowBend + Math.max(0, -Math.sin(walkPhase)) * 0.28 * moveBlend;
-    const forearmPitchR = armPitchR + baseElbowBend + Math.max(0, Math.sin(walkPhase)) * 0.28 * moveBlend;
-
-    // Twist shoulder Y slightly with torso twist
     const shTwistY = Math.sin(torsoTwist) * shoulderX;
 
     // Left Arm
-    this._setLimbTransform('upperArmL', wf, -shoulderX, shoulderYBase - shTwistY, shoulderZ, armPitchL, 0, 0.08, s);
+    this._setLimbTransform('upperArmL', wf, -shoulderX, shoulderYBase - shTwistY, shoulderZ, armPitchL, 0, armRollL, s);
     const elbowLY = (shoulderYBase - shTwistY) + Math.sin(armPitchL) * upperArmLen;
     const elbowLZ = shoulderZ - Math.cos(armPitchL) * upperArmLen;
-    this._setLimbTransform('forearmL', wf, -shoulderX - 0.02, elbowLY, elbowLZ, forearmPitchL, 0, 0.04, s);
+    this._setLimbTransform('forearmL', wf, -shoulderX - 0.02 - Math.sin(armRollL) * 0.14, elbowLY, elbowLZ, forearmPitchL, 0, armRollL * 0.45, s);
 
     // Right Arm
-    this._setLimbTransform('upperArmR', wf, shoulderX, shoulderYBase + shTwistY, shoulderZ, armPitchR, 0, -0.08, s);
+    this._setLimbTransform('upperArmR', wf, shoulderX, shoulderYBase + shTwistY, shoulderZ, armPitchR, 0, armRollR, s);
     const elbowRY = (shoulderYBase + shTwistY) + Math.sin(armPitchR) * upperArmLen;
     const elbowRZ = shoulderZ - Math.cos(armPitchR) * upperArmLen;
-    this._setLimbTransform('forearmR', wf, shoulderX + 0.02, elbowRY, elbowRZ, forearmPitchR, 0, -0.04, s);
+    this._setLimbTransform('forearmR', wf, shoulderX + 0.02 - Math.sin(armRollR) * 0.14, elbowRY, elbowRZ, forearmPitchR, 0, armRollR * 0.45, s);
   }
 
   /**
