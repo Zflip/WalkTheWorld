@@ -13,6 +13,8 @@ export class InputController {
     // Keyboard state
     this.keys = new Set();
     this.jumpQueued = false;
+    this.punchQueued = false;
+    this.kickQueued = false;
 
     // Desktop mouse look
     this.isPointerLocked = false;
@@ -49,7 +51,9 @@ export class InputController {
     this.mobileDriftHeld = false;
     this.mobileSteerLeftHeld = false;
     this.mobileSteerRightHeld = false;
+    this.mobileBlockHeld = false;
     this.inVehicle = false;
+    this.inBoat = false;
     this._scaleHoldTimer = null;
 
     // Pause input when a modal is open
@@ -78,6 +82,10 @@ export class InputController {
     this.btnMobSprint = document.getElementById('mobBtnSprint');
     this.btnMobGrow = document.getElementById('mobBtnGrow');
     this.btnMobShrink = document.getElementById('mobBtnShrink');
+    this.elMobileCombatRow = document.getElementById('mobileCombatRow');
+    this.btnMobPunch = document.getElementById('mobBtnPunch');
+    this.btnMobKick = document.getElementById('mobBtnKick');
+    this.btnMobBlock = document.getElementById('mobBtnBlock');
   }
 
   setPaused(paused) {
@@ -94,8 +102,12 @@ export class InputController {
       this.mobileDriftHeld = false;
       this.mobileSteerLeftHeld = false;
       this.mobileSteerRightHeld = false;
+      this.mobileBlockHeld = false;
+      this.punchQueued = false;
+      this.kickQueued = false;
       this.btnMobSteerLeft?.classList.remove('active');
       this.btnMobSteerRight?.classList.remove('active');
+      this.btnMobBlock?.classList.remove('active');
       this._stopScaleHold();
       this._resetJoystickVisual();
       if (document.pointerLockElement === this.canvas) {
@@ -114,31 +126,41 @@ export class InputController {
     return this.isTouchDevice || this.forceTouch;
   }
 
-  setDrivingMode(inVehicle) {
+  setDrivingMode(inVehicle, isBoat = false) {
     this.inVehicle = Boolean(inVehicle);
+    this.inBoat = Boolean(inVehicle && isBoat);
     this.mobileJumpHeld = false;
     this.mobileGasHeld = false;
     this.mobileBrakeHeld = false;
     this.mobileDriftHeld = false;
     this.mobileSteerLeftHeld = false;
     this.mobileSteerRightHeld = false;
+    this.mobileBlockHeld = false;
     this.btnMobSteerLeft?.classList.remove('active');
     this.btnMobSteerRight?.classList.remove('active');
+    this.btnMobBlock?.classList.remove('active');
     this.joyX = 0;
     this.joyY = 0;
     this.joyPointerId = null;
     this._resetJoystickVisual();
     this._stopScaleHold();
 
-    // Swap left-side touch joystick for crisp Left / Right steering arrows while driving
+    // Swap left-side touch joystick for crisp Left / Right steering arrows while driving/boating
     this.elJoystickZone?.classList.toggle('hidden', this.inVehicle);
     this.elSteerControls?.classList.toggle('hidden', !this.inVehicle);
+    this.elMobileCombatRow?.classList.toggle('hidden', this.inVehicle);
 
     if (this.inVehicle) {
       this.btnMobShrink.innerHTML = '<span>🚪</span><small>Exit</small>';
-      this.btnMobGrow.innerHTML = '<span>💨</span><small>Drift</small>';
-      this.btnMobSprint.innerHTML = '<span>🛑</span><small>Brake</small>';
-      this.btnMobJump.innerHTML = '<span>🔥</span><small>Gas</small>';
+      this.btnMobGrow.innerHTML = this.inBoat
+        ? '<span>🎥</span><small>Cam</small>'
+        : '<span>💨</span><small>Drift</small>';
+      this.btnMobSprint.innerHTML = this.inBoat
+        ? '<span>⏪</span><small>Rev</small>'
+        : '<span>🛑</span><small>Brake</small>';
+      this.btnMobJump.innerHTML = this.inBoat
+        ? '<span>🚤</span><small>Gas</small>'
+        : '<span>🔥</span><small>Gas</small>';
       this.btnMobSprint.classList.remove('active');
     } else {
       this.btnMobShrink.innerHTML = '<span>➖</span><small>Smaller</small>';
@@ -172,6 +194,8 @@ export class InputController {
 
       if (!this.keys.has(code)) {
         if (code === 'Space') this.jumpQueued = true;
+        if (code === 'KeyQ' && !this.inVehicle) this.punchQueued = true;
+        if (code === 'KeyK' && !this.inVehicle) this.kickQueued = true;
         if (code === 'KeyE') this.callbacks.onInteractVehicle?.();
         if (code === 'KeyV') this.callbacks.onToggleView?.();
         if (code === 'KeyF') this.callbacks.onToggleFly?.();
@@ -218,15 +242,28 @@ export class InputController {
     let downY = 0;
 
     this.canvas.addEventListener('pointerdown', (e) => {
-      if (this.paused || e.pointerType !== 'mouse' || e.button !== 0) return;
+      if (this.paused || e.pointerType !== 'mouse') return;
 
-      if (!this.isPointerLocked) {
+      if (this.isPointerLocked && !this.inVehicle) {
+        if (e.button === 0) {
+          this.punchQueued = true;
+        } else if (e.button === 2) {
+          this.kickQueued = true;
+        }
+        return;
+      }
+
+      if (!this.isPointerLocked && e.button === 0) {
         this.isMouseDragging = true;
         downX = e.clientX;
         downY = e.clientY;
         this.lastMouseX = e.clientX;
         this.lastMouseY = e.clientY;
       }
+    });
+
+    this.canvas.addEventListener('contextmenu', (e) => {
+      if (this.isPointerLocked) e.preventDefault();
     });
 
     this.canvas.addEventListener('click', (e) => {
@@ -452,8 +489,12 @@ export class InputController {
         e.stopPropagation();
         if (this.inVehicle) {
           if (isGrowBtn) {
-            this.mobileDriftHeld = true;
-            btn.classList.add('active');
+            if (this.inBoat) {
+              this.callbacks.onToggleView?.();
+            } else {
+              this.mobileDriftHeld = true;
+              btn.classList.add('active');
+            }
           } else {
             this.callbacks.onInteractVehicle?.();
           }
@@ -486,6 +527,48 @@ export class InputController {
 
     bindHoldScale(this.btnMobGrow, 1.7, 1.24, true);
     bindHoldScale(this.btnMobShrink, 1 / 1.7, 1 / 1.24, false);
+
+    // --- Mobile Combat Buttons (Punch, Heavy Kick, Hold Block) ---
+    if (this.btnMobPunch) {
+      this.btnMobPunch.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!this.paused && !this.inVehicle) {
+          this.punchQueued = true;
+          this.btnMobPunch.classList.add('active');
+          setTimeout(() => this.btnMobPunch?.classList.remove('active'), 160);
+        }
+      });
+    }
+    if (this.btnMobKick) {
+      this.btnMobKick.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!this.paused && !this.inVehicle) {
+          this.kickQueued = true;
+          this.btnMobKick.classList.add('active');
+          setTimeout(() => this.btnMobKick?.classList.remove('active'), 200);
+        }
+      });
+    }
+    if (this.btnMobBlock) {
+      const startBlock = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!this.paused && !this.inVehicle) {
+          this.mobileBlockHeld = true;
+          this.btnMobBlock.classList.add('active');
+        }
+      };
+      const endBlock = () => {
+        this.mobileBlockHeld = false;
+        this.btnMobBlock.classList.remove('active');
+      };
+      this.btnMobBlock.addEventListener('pointerdown', startBlock);
+      this.btnMobBlock.addEventListener('pointerup', endBlock);
+      this.btnMobBlock.addEventListener('pointercancel', endBlock);
+      this.btnMobBlock.addEventListener('pointerleave', endBlock);
+    }
   }
 
   _stopScaleHold() {
@@ -537,6 +620,8 @@ export class InputController {
   pollFrameInput() {
     if (this.paused) {
       this.jumpQueued = false;
+      this.punchQueued = false;
+      this.kickQueued = false;
       return {
         forward: 0,
         right: 0,
@@ -546,6 +631,9 @@ export class InputController {
         jumpHeld: false,
         driveThrottle: 0,
         driveBrake: 0,
+        attackPunchPressed: false,
+        attackKickPressed: false,
+        blockHeld: false,
       };
     }
 
@@ -586,6 +674,24 @@ export class InputController {
     this.jumpQueued = false;
     const jumpHeld = this.keys.has('Space') || this.mobileJumpHeld || this.mobileDriftHeld;
 
-    return { forward, right, sprint, crouch, jumpPressed, jumpHeld, driveThrottle, driveBrake };
+    const attackPunchPressed = this.punchQueued;
+    this.punchQueued = false;
+    const attackKickPressed = this.kickQueued;
+    this.kickQueued = false;
+    const blockHeld = this.keys.has('KeyB') || this.mobileBlockHeld;
+
+    return {
+      forward,
+      right,
+      sprint,
+      crouch,
+      jumpPressed,
+      jumpHeld,
+      driveThrottle,
+      driveBrake,
+      attackPunchPressed,
+      attackKickPressed,
+      blockHeld,
+    };
   }
 }

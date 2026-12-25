@@ -12,8 +12,8 @@
  *   - Automatic Last Will & Testament (LWT) disconnect cleanup + stale timeout
  */
 
-import { HumanAvatar } from './avatar.js?v=49';
-import { formatLength } from './config.js?v=49';
+import { HumanAvatar } from './avatar.js?v=50';
+import { formatLength } from './config.js?v=50';
 
 const Cesium = window.Cesium;
 
@@ -401,6 +401,22 @@ export class MultiplayerManager {
     }
   }
 
+  /**
+   * Immediately transmit a physics-based melee hit to another online player.
+   */
+  sendCombatHit(targetId, hitPayload) {
+    if (!this.client.connected || !targetId) return;
+    const topic = `${TOPIC_PREFIX}/${this.roomCode}/hit`;
+    const msg = JSON.stringify({
+      t: 'hit',
+      from: this.playerId,
+      fromName: this.playerName,
+      to: targetId,
+      ...hitPayload,
+    });
+    this.client.publish(topic, msg);
+  }
+
   _handleMessage(topic, rawPayload) {
     let data;
     try {
@@ -409,7 +425,17 @@ export class MultiplayerManager {
       return;
     }
 
-    if (!data || typeof data.id !== 'string' || data.id === this.playerId) return;
+    if (!data) return;
+
+    // Handle instant combat hit messages targeted to local player
+    if (data.t === 'hit') {
+      if (data.to === this.playerId && data.from !== this.playerId) {
+        this.callbacks.onCombatHit?.(data);
+      }
+      return;
+    }
+
+    if (typeof data.id !== 'string' || data.id === this.playerId) return;
 
     if (data.off) {
       this._removeRemote(data.id);
@@ -428,6 +454,10 @@ export class MultiplayerManager {
     const speedRatio = Number.isFinite(data.sr) ? Math.max(0, Math.min(3, data.sr)) : 0;
     const crouch = Number.isFinite(data.cr) ? Math.max(0, Math.min(1, data.cr)) : 0;
     const scale = Number.isFinite(data.sc) ? Math.max(1, Math.min(850000, data.sc)) : 1;
+    const hp = Number.isFinite(data.hp) ? Math.max(0, Math.min(100, data.hp)) : 100;
+    const combatAnim = typeof data.ca === 'string' ? data.ca : '';
+    const combatU = Number.isFinite(data.cu) ? Math.max(0, Math.min(1, data.cu)) : 0;
+    const swimBlend = Number.isFinite(data.sw) ? Math.max(0, Math.min(1, data.sw)) : 0;
     const name = typeof data.n === 'string' && data.n.trim() ? data.n.trim().slice(0, 20) : 'Explorer';
     const color = typeof data.c === 'string' && /^#[0-9a-f]{6}$/i.test(data.c) ? data.c : '#2563eb';
 
@@ -474,6 +504,11 @@ export class MultiplayerManager {
         speedRatio,
         crouch,
         scale,
+        hp,
+        combatAnim,
+        combatU,
+        swimBlend,
+        swimPhase: 0,
         walkPhase: 0,
         // Latest network target state
         tLatRad: latRad,
@@ -485,6 +520,7 @@ export class MultiplayerManager {
         tSpeedRatio: speedRatio,
         tCrouch: crouch,
         tScale: scale,
+        tSwimBlend: swimBlend,
         lastSeenMs: now,
       };
       this.remotes.set(data.id, remote);
@@ -522,6 +558,10 @@ export class MultiplayerManager {
       remote.tSpeedRatio = speedRatio;
       remote.tCrouch = crouch;
       remote.tScale = scale;
+      remote.hp = hp;
+      remote.combatAnim = combatAnim;
+      remote.combatU = combatU;
+      remote.tSwimBlend = swimBlend;
 
       if (metaChanged) this._notifyChange();
     }
@@ -554,19 +594,23 @@ export class MultiplayerManager {
    *  - Smoothly interpolates & animates all remote 3D avatars + nametags
    *  - Cleans up timed-out peers
    */
-  update(dt, player) {
+  update(dt, player, combatState = null) {
     const safeDt = Math.min(dt, 0.05);
 
-    // 1. Broadcast local player state
+    // 1. Broadcast local player state (including live combat pose, HP & swimming state!)
     if (this.client.connected && player) {
       this._sendTimer += safeDt;
       const latDeg = Cesium.Math.toDegrees(player.latRad);
       const lonDeg = Cesium.Math.toDegrees(player.lonRad);
       const fwd = player.forwardEcef;
       const speedRatio = player.currentSpeedMs / Math.max(0.5, 2.78 * player.scale);
-      const sig = `${latDeg.toFixed(6)},${lonDeg.toFixed(6)},${Math.round(player.feetHeight * 10)},${fwd.x.toFixed(2)},${fwd.y.toFixed(2)},${player.scale.toFixed(2)},${player.crouchAmount.toFixed(2)}`;
+      const hp = combatState ? Math.round(combatState.hp) : 100;
+      const ca = combatState?.animType || '';
+      const cu = combatState ? Number((combatState.animU || 0).toFixed(2)) : 0;
+      const sw = Number((player.swimBlend || 0).toFixed(2));
+      const sig = `${latDeg.toFixed(6)},${lonDeg.toFixed(6)},${Math.round(player.feetHeight * 10)},${fwd.x.toFixed(2)},${fwd.y.toFixed(2)},${player.scale.toFixed(2)},${player.crouchAmount.toFixed(2)},${hp},${ca},${sw}`;
       const moved = sig !== this._lastSentSig;
-      const interval = moved ? 0.125 : 1.0;
+      const interval = ca ? 0.08 : moved ? 0.125 : 1.0;
 
       if (this._sendTimer >= interval) {
         this._sendTimer = 0;
@@ -585,6 +629,10 @@ export class MultiplayerManager {
           sr: Number(speedRatio.toFixed(2)),
           cr: Number(player.crouchAmount.toFixed(2)),
           sc: Number(player.scale.toFixed(2)),
+          hp,
+          ca,
+          cu,
+          sw,
         });
         this.client.publish(topic, msg);
       }
@@ -619,6 +667,10 @@ export class MultiplayerManager {
         remote.speedRatio = Cesium.Math.lerp(remote.speedRatio, remote.tSpeedRatio, blend);
         remote.crouch = Cesium.Math.lerp(remote.crouch, remote.tCrouch, blend);
         remote.scale = Cesium.Math.lerp(remote.scale, remote.tScale, blend);
+        remote.swimBlend = Cesium.Math.lerp(remote.swimBlend || 0, remote.tSwimBlend || 0, blend);
+        if (remote.swimBlend > 0.05) {
+          remote.swimPhase = ((remote.swimPhase || 0) + safeDt * (remote.speedRatio > 0.3 ? 4.8 : 2.5)) % (Math.PI * 200);
+        }
 
         const stepM = Math.hypot(
           (remote.latRad - prevLat) * 6371000,
@@ -630,6 +682,21 @@ export class MultiplayerManager {
         } else if (remote.speedRatio > 0.15) {
           remote.walkPhase += safeDt * 6.5 * Math.min(remote.speedRatio, 1.8);
         }
+
+        // Compute horizontal distance to local player
+        const distM = this._haversineMeters(
+          player.latRad,
+          player.lonRad,
+          remote.latRad,
+          remote.lonRad
+        );
+
+        // Hide BIG players' feet (and lower shins when colossal & close) for smaller players
+        // so giant explorers never visually stomp on smaller players!
+        const scaleRatio = remote.scale / Math.max(1.0, player.scale);
+        const hideGiantFeet = scaleRatio >= 2.0;
+        const hideGiantShins = scaleRatio >= 8.0 && distM < remote.scale * 1.5;
+        remote.avatar.setHideFeet(hideGiantFeet, hideGiantShins);
 
         // Compute ECEF position & up normal for avatar + nametag
         Cesium.Cartesian3.fromRadians(
@@ -649,6 +716,13 @@ export class MultiplayerManager {
           this._scratchFwd.z = 1;
         }
 
+        const remoteSwim = remote.swimBlend > 0.02
+          ? { blend: remote.swimBlend, phase: remote.swimPhase, moveBlend: Math.min(1, remote.speedRatio), sprintBlend: Math.max(0, Math.min(1, remote.speedRatio - 0.8)) }
+          : null;
+        const remoteCombat = remote.combatAnim
+          ? { type: remote.combatAnim, u: remote.combatU }
+          : null;
+
         remote.avatar.update(
           remote.lonRad,
           remote.latRad,
@@ -658,23 +732,21 @@ export class MultiplayerManager {
           remote.walkPhase,
           remote.speedRatio,
           remote.crouch,
-          remote.scale
+          remote.scale,
+          null,
+          remoteSwim,
+          remoteCombat
         );
 
-        // Update floating nametag above remote player's head
+        // Update floating nametag above remote player's head (shows live HP when damaged!)
         const headOffset = (2.15 - remote.crouch * 0.35) * remote.scale;
         this._scratchLabelPos.x += this._scratchUp.x * headOffset;
         this._scratchLabelPos.y += this._scratchUp.y * headOffset;
         this._scratchLabelPos.z += this._scratchUp.z * headOffset;
         remote.label.position = this._scratchLabelPos;
 
-        const distM = this._haversineMeters(
-          player.latRad,
-          player.lonRad,
-          remote.latRad,
-          remote.lonRad
-        );
-        const labelText = distM >= 50 ? `${remote.name} · ${this._formatDistance(distM)}` : remote.name;
+        const hpTag = remote.hp <= 0 ? ' · 💀 KO' : remote.hp < 100 ? ` · ❤️ ${Math.round(remote.hp)}` : '';
+        const labelText = (distM >= 50 ? `${remote.name} · ${this._formatDistance(distM)}` : remote.name) + hpTag;
         if (remote.label.text !== labelText) {
           remote.label.text = labelText;
         }

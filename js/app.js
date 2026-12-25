@@ -9,16 +9,18 @@ import {
   DEMO_ORIGIN,
   PRESET_LOCATIONS,
   STORAGE_KEYS,
-} from './config.js?v=49';
-import { WorldManager } from './world.js?v=49';
-import { HumanAvatar } from './avatar.js?v=49';
-import { PlayerController } from './player.js?v=49';
-import { InputController } from './controls.js?v=49';
-import { WeatherManager } from './weather.js?v=49';
-import { WaterManager } from './water.js?v=49';
-import { MultiplayerManager, PLAYER_COLORS } from './multiplayer.js?v=49';
-import { CountryBordersManager } from './borders.js?v=49';
-import { VehicleManager } from './vehicles.js?v=49';
+} from './config.js?v=50';
+import { WorldManager } from './world.js?v=50';
+import { HumanAvatar } from './avatar.js?v=50';
+import { PlayerController } from './player.js?v=50';
+import { InputController } from './controls.js?v=50';
+import { WeatherManager } from './weather.js?v=50';
+import { WaterManager } from './water.js?v=50';
+import { MultiplayerManager, PLAYER_COLORS } from './multiplayer.js?v=50';
+import { CountryBordersManager } from './borders.js?v=50';
+import { VehicleManager } from './vehicles.js?v=50';
+import { BoatManager } from './boats.js?v=50';
+import { CombatManager } from './combat.js?v=50';
 
 class WalkTheWorldApp {
   constructor() {
@@ -29,11 +31,21 @@ class WalkTheWorldApp {
     this.player = new PlayerController(this.world, this.avatar, this.water);
     this.borders = new CountryBordersManager(this.world.viewer, this.world);
     this.vehicles = new VehicleManager(this.world.viewer, this.world, {
-      onStateChange: (state, car) => this._handleVehicleStateChange(state, car),
+      onStateChange: (state, car) => this._handleVehicleStateChange(state, car, false),
+    });
+    this.boats = new BoatManager(this.world.viewer, this.world, this.water, {
+      onStateChange: (state, boat) => this._handleVehicleStateChange(state, boat, true),
     });
     this.multiplayer = new MultiplayerManager(this.world.viewer, this.world, {
       onStateChange: () => this._syncMultiplayerUI(),
+      onCombatHit: (data) => this.combat?.receiveNetworkHit(data),
     });
+    this.combat = new CombatManager(this.player, this.multiplayer, {
+      onCombatFeedback: (msg) => this._showCombatFeedback(msg),
+      onKnockoutStart: (killer) => this._handleKnockoutStart(killer),
+      onRespawnAtHouse: (house) => this._handleRespawnAtHouse(house),
+    });
+    this._combatFeedbackTimer = null;
     this.activeTab = 'google'; // 'google' | 'ion'
     this.hasStarted = false;
     this.userManuallyTeleported = false;
@@ -42,7 +54,9 @@ class WalkTheWorldApp {
 
     this.input = new InputController(this.world.viewer.canvas, {
       onLook: (dYaw, dPitch) => {
-        if (this.vehicles.isDriving()) {
+        if (this.boats.isPiloting()) {
+          this.boats.addLookDelta(dYaw, dPitch);
+        } else if (this.vehicles.isDriving()) {
           this.vehicles.addLookDelta(dYaw, dPitch);
         } else {
           this.player.addLookDelta(dYaw, dPitch);
@@ -88,8 +102,9 @@ class WalkTheWorldApp {
     this.elStatusToastText = document.getElementById('statusToastText');
     this.btnDropNow = document.getElementById('btnDropNow');
 
-    // Vehicle prompt & driving dashboard HUD
+    // Vehicle / Boat prompt & driving dashboard HUD
     this.btnVehiclePrompt = document.getElementById('vehiclePrompt');
+    this.elVehiclePromptIcon = document.getElementById('vehiclePromptIcon');
     this.elVehiclePromptText = document.getElementById('vehiclePromptText');
     this.elDriveHud = document.getElementById('driveHud');
     this.elDriveSpeedVal = document.getElementById('driveSpeedVal');
@@ -99,6 +114,15 @@ class WalkTheWorldApp {
     this.elDriveRpmFill = document.getElementById('driveRpmFill');
     this.btnDriveCam = document.getElementById('btnDriveCam');
     this.btnDriveExit = document.getElementById('btnDriveExit');
+
+    // Combat HUD & KO Overlay
+    this.elCombatHitFlash = document.getElementById('combatHitFlash');
+    this.elCombatHud = document.getElementById('combatHud');
+    this.elCombatHpFill = document.getElementById('combatHpFill');
+    this.elCombatHpVal = document.getElementById('combatHpVal');
+    this.elCombatFeedback = document.getElementById('combatFeedback');
+    this.elKoOverlay = document.getElementById('koOverlay');
+    this.elKoSubtitle = document.getElementById('koSubtitle');
 
     // Top HUD buttons
     this.btnLocation = document.getElementById('btnLocation');
@@ -144,6 +168,7 @@ class WalkTheWorldApp {
     this.elSearchFeedback = document.getElementById('searchFeedback');
     this.btnMyLocation = document.getElementById('btnMyLocation');
     this.btnSpawnCarModal = document.getElementById('btnSpawnCarModal');
+    this.btnSpawnBoatModal = document.getElementById('btnSpawnBoatModal');
     this.btnSnapGroundModal = document.getElementById('btnSnapGroundModal');
     this.elPresetGrid = document.getElementById('presetGrid');
 
@@ -241,7 +266,7 @@ class WalkTheWorldApp {
     this.btnMyLocation.addEventListener('click', () => this._handleMyGpsLocation());
     this.btnSpawnCarModal.addEventListener('click', () => {
       this.closeModals();
-      if (this.vehicles.isDriving()) this._handleInteractVehicle();
+      if (this.vehicles.isDriving() || this.boats.isPiloting()) this._handleInteractVehicle();
       this.player.resetToHumanSize();
       const car = this.vehicles.spawnCarInFrontOfPlayer(this.player);
       if (car) {
@@ -250,6 +275,20 @@ class WalkTheWorldApp {
           if (!this.player.landingState) this._setStatusToast(null);
         }, 2600);
       }
+    });
+    this.btnSpawnBoatModal?.addEventListener('click', () => {
+      this.closeModals();
+      if (this.vehicles.isDriving() || this.boats.isPiloting()) this._handleInteractVehicle();
+      this.player.resetToHumanSize();
+      const boat = this.boats.spawnBoatAtNearestShore(this.player);
+      if (boat) {
+        this._setStatusToast(`Spawned ${boat.preset.label} at the nearest shoreline — walk or swim up & press E!`, false);
+      } else {
+        this._setStatusToast('No shoreline water found nearby — move near a lake, river, or ocean to spawn a boat.', false);
+      }
+      setTimeout(() => {
+        if (!this.player.landingState) this._setStatusToast(null);
+      }, 3000);
     });
     this.btnSnapGroundModal.addEventListener('click', () => {
       this.closeModals();
@@ -657,7 +696,14 @@ class WalkTheWorldApp {
     this.closeModals();
     if (this.vehicles.isControllingPlayer()) {
       this.vehicles.forceExit(this.player);
-      this.input.setDrivingMode(false);
+      this.input.setDrivingMode(false, false);
+      this.elDriveHud.classList.add('hidden');
+      this.elViewModeLabel.textContent = this.player.viewMode === '1p' ? '1P' : '3P';
+      this.btnViewMode.classList.toggle('active', this.player.viewMode === '3p');
+    }
+    if (this.boats.isControllingPlayer()) {
+      this.boats.forceExit(this.player);
+      this.input.setDrivingMode(false, false);
       this.elDriveHud.classList.add('hidden');
       this.elViewModeLabel.textContent = this.player.viewMode === '1p' ? '1P' : '3P';
       this.btnViewMode.classList.toggle('active', this.player.viewMode === '3p');
@@ -726,32 +772,82 @@ class WalkTheWorldApp {
   }
 
   _handleInteractVehicle() {
-    if (!this.hasStarted) return;
+    if (!this.hasStarted || this.combat?.isDead) return;
+    if (this.boats.isControllingPlayer()) {
+      this.boats.toggleBoardExit(this.player);
+      return;
+    }
+    if (this.vehicles.isControllingPlayer()) {
+      this.vehicles.toggleEnterExit(this.player);
+      return;
+    }
+    if (this.boats.nearbyBoat) {
+      this.boats.toggleBoardExit(this.player);
+      return;
+    }
     this.vehicles.toggleEnterExit(this.player);
   }
 
-  _handleVehicleStateChange(state, car) {
+  _handleVehicleStateChange(state, vehicle, isBoat = false) {
     if (state === 'entering') {
       this.btnVehiclePrompt.classList.add('hidden');
-      this.elDriveCarName.textContent = car.preset.label;
+      this.elDriveCarName.textContent = vehicle.preset.label;
     } else if (state === 'entered') {
-      this.input.setDrivingMode(true);
+      this.input.setDrivingMode(true, isBoat);
       this.elDriveHud.classList.remove('hidden');
-      this.elDriveCarName.textContent = car.preset.label;
-      this.elViewModeLabel.textContent = this.vehicles.cameraMode === 'chase' ? '3P' : '1P';
-      this.btnViewMode.classList.toggle('active', this.vehicles.cameraMode === 'chase');
+      this.elDriveCarName.textContent = vehicle.preset.label;
+      const isChase = isBoat ? this.boats.cameraMode === 'chase' : this.vehicles.cameraMode === 'chase';
+      this.elViewModeLabel.textContent = isChase ? '3P' : '1P';
+      this.btnViewMode.classList.toggle('active', isChase);
     } else if (state === 'exiting') {
-      this.input.setDrivingMode(false);
+      this.input.setDrivingMode(false, false);
       this.elDriveHud.classList.add('hidden');
     } else if (state === 'exited') {
-      this.input.setDrivingMode(false);
+      this.input.setDrivingMode(false, false);
       this.elDriveHud.classList.add('hidden');
       this.elViewModeLabel.textContent = this.player.viewMode === '1p' ? '1P' : '3P';
       this.btnViewMode.classList.toggle('active', this.player.viewMode === '3p');
     }
   }
 
+  _showCombatFeedback(msg) {
+    if (!this.elCombatFeedback) return;
+    this.elCombatFeedback.textContent = msg;
+    this.elCombatFeedback.classList.remove('hidden');
+    if (this._combatFeedbackTimer) clearTimeout(this._combatFeedbackTimer);
+    this._combatFeedbackTimer = setTimeout(() => {
+      this.elCombatFeedback?.classList.add('hidden');
+    }, 2200);
+  }
+
+  _handleKnockoutStart(killerName) {
+    if (this.elKoOverlay && this.elKoSubtitle) {
+      this.elKoSubtitle.textContent = `Knocked out by ${killerName} — respawning at a random house anywhere on Earth...`;
+      this.elKoOverlay.classList.remove('hidden');
+    }
+  }
+
+  _handleRespawnAtHouse(house) {
+    this.elKoOverlay?.classList.add('hidden');
+    if (this.world.mode === 'demo') {
+      this.player.teleport(DEMO_ORIGIN.lat, DEMO_ORIGIN.lon, 0, 2);
+      this._showCombatFeedback('🏠 Respawned with 100 HP');
+      return;
+    }
+    this._teleportToLocation(house);
+    this._setStatusToast(`🏠 Respawned at ${house.name}!`, false);
+    setTimeout(() => {
+      if (!this.player.landingState) this._setStatusToast(null);
+    }, 3500);
+  }
+
   _handleToggleView() {
+    if (this.boats.isPiloting()) {
+      const cam = this.boats.toggleCameraMode();
+      this.elViewModeLabel.textContent = cam === 'chase' ? '3P' : '1P';
+      this.btnViewMode.classList.toggle('active', cam === 'chase');
+      return;
+    }
     if (this.vehicles.isDriving()) {
       const cam = this.vehicles.toggleCameraMode();
       this.elViewModeLabel.textContent = cam === 'chase' ? '3P' : '1P';
@@ -764,7 +860,7 @@ class WalkTheWorldApp {
   }
 
   _handleToggleFly() {
-    if (this.vehicles.isDriving()) return;
+    if (this.vehicles.isDriving() || this.boats.isPiloting()) return;
     const isFly = this.player.toggleFlyMode();
     this.elFlyModeLabel.textContent = isFly ? '🛸' : '🚶';
     this.btnFlyMode.classList.toggle('active', isFly);
@@ -796,10 +892,13 @@ class WalkTheWorldApp {
       if (!this.hasStarted) return;
 
       const inputState = this.input.pollFrameInput();
-      if (!this.vehicles.isControllingPlayer()) {
+      const inVehicleOrBoat = this.vehicles.isControllingPlayer() || this.boats.isControllingPlayer();
+      this.combat.update(dt, inputState, inVehicleOrBoat);
+      if (!inVehicleOrBoat) {
         this.player.update(dt, inputState);
       }
       this.vehicles.update(dt, inputState, this.player);
+      this.boats.update(dt, inputState, this.player);
       this.world.updateCelestial(this.player.scale);
       this.weather.update(
         dt,
@@ -817,7 +916,19 @@ class WalkTheWorldApp {
         this.player.getWaterInteractionState()
       );
       this.borders.update();
-      this.multiplayer.update(dt, this.player);
+      this.multiplayer.update(dt, this.player, this.combat.getNetworkState());
+
+      // Live combat hit-flash & health bar update
+      const cHud = this.combat.getHudState();
+      if (this.elCombatHitFlash) {
+        this.elCombatHitFlash.style.opacity = cHud.hitFlash > 0.01 ? String(cHud.hitFlash.toFixed(2)) : '0';
+      }
+      if (this.elCombatHud) {
+        this.elCombatHud.classList.toggle('hidden', !cHud.showBar || inVehicleOrBoat);
+        this.elCombatHpVal.textContent = String(cHud.hp);
+        this.elCombatHpFill.style.width = `${Math.max(0, Math.min(100, cHud.hp))}%`;
+        this.elCombatHpFill.classList.toggle('low', cHud.hp <= 35);
+      }
 
       // Rolling FPS indicator updated ~2.5x per second
       fpsFrames++;
@@ -856,15 +967,24 @@ class WalkTheWorldApp {
           mpUiTimer = 0;
         }
 
-        // Update vehicle nearby prompt & live driving dashboard HUD
-        const driveTel = this.vehicles.getDriveTelemetry();
+        // Update vehicle / boat nearby prompt & live dashboard HUD
+        const boatTel = this.boats.getDriveTelemetry();
+        const driveTel = boatTel || this.vehicles.getDriveTelemetry();
         if (driveTel) {
           this.elDriveSpeedVal.textContent = String(driveTel.speedKmh);
           this.elDriveGearBadge.textContent = driveTel.gear;
           this.elDriveRpmFill.style.width = `${Math.round(10 + driveTel.rpmFrac * 90)}%`;
           this.elDriveDriftBadge.classList.toggle('hidden', !driveTel.isDrifting);
+        } else if (this.boats.nearbyBoat) {
+          const isTouch = this.input.shouldShowTouchUI();
+          if (this.elVehiclePromptIcon) this.elVehiclePromptIcon.textContent = '🚤';
+          this.elVehiclePromptText.textContent = isTouch
+            ? `Tap to Board ${this.boats.nearbyBoat.preset.label}`
+            : `Press E to Board ${this.boats.nearbyBoat.preset.label}`;
+          this.btnVehiclePrompt.classList.remove('hidden');
         } else if (this.vehicles.nearbyCar) {
           const isTouch = this.input.shouldShowTouchUI();
+          if (this.elVehiclePromptIcon) this.elVehiclePromptIcon.textContent = '🚗';
           this.elVehiclePromptText.textContent = isTouch
             ? `Tap to Drive ${this.vehicles.nearbyCar.preset.label}`
             : `Press E to Drive ${this.vehicles.nearbyCar.preset.label}`;
@@ -873,7 +993,7 @@ class WalkTheWorldApp {
           this.btnVehiclePrompt.classList.add('hidden');
         }
 
-        // Re-sync real-time radar clouds, wind-driven water & roadside cars as player travels
+        // Re-sync real-time radar clouds, wind-driven water, shoreline boats & roadside cars as player travels
         weatherCheckTimer += 0.08;
         if (weatherCheckTimer >= 3.0) {
           weatherCheckTimer = 0;
@@ -884,6 +1004,7 @@ class WalkTheWorldApp {
           }
           if (this.player.scale <= 3.0) {
             this.vehicles.maybeSpawnNear(t.latDeg, t.lonDeg, Math.max(0, t.elevationM));
+            this.boats.maybeSpawnNearShore(t.latDeg, t.lonDeg);
           }
         }
       }

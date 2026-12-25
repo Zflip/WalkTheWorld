@@ -4,7 +4,7 @@
  * realistic jump gravity, crouch, stride head-bob, step counter, and landing flow.
  */
 
-import { HUMAN, SIZE_LIMITS, formatLength, formatSpeedKmh } from './config.js?v=49';
+import { HUMAN, SIZE_LIMITS, formatLength, formatSpeedKmh } from './config.js?v=50';
 
 const Cesium = window.Cesium;
 
@@ -68,6 +68,15 @@ export class PlayerController {
     this.swimVelRight = 0;
     this.waterSplash = 0;       // 0..1 concentric water ripple & wake foam intensity
     this.waterSurfaceH = 0;
+    this.swimExitCooldown = 0;  // Prevents oscillating back into swim right after stepping onto land
+
+    // Physics-based combat knockback, stagger & camera impact shake state
+    this.knockVelE = 0;
+    this.knockVelN = 0;
+    this.cameraShake = 0;
+    this.isKnockedOut = false;
+    this.combatPose = null;
+    this.onWallSlam = null;
 
     // Frame throttling & reusable ECEF scratch vectors (zero per-frame GC churn)
     this._sampleFrameCounter = 0;
@@ -256,6 +265,31 @@ export class PlayerController {
     this.swimVelFwd = 0;
     this.swimVelRight = 0;
     this.waterSplash = 0;
+    this.swimExitCooldown = 0;
+  }
+
+  /**
+   * Apply real 3D physical knockback velocity (m/s East, North, Up) from combat impacts.
+   */
+  applyKnockback(eastMs, northMs, upMs = 0, shake = 0.55) {
+    this.vaultState = null;
+    this.knockVelE += eastMs;
+    this.knockVelN += northMs;
+    if (upMs > 0.1) {
+      this.verticalVelocity = Math.max(this.verticalVelocity, upMs * this.scale);
+      if (!this.isSwimming) {
+        this.isGrounded = false;
+      }
+    }
+    this.cameraShake = Math.min(1.0, Math.max(this.cameraShake, shake));
+  }
+
+  resetCombatPhysics() {
+    this.knockVelE = 0;
+    this.knockVelN = 0;
+    this.cameraShake = 0;
+    this.isKnockedOut = false;
+    this.combatPose = null;
   }
 
   getWaterInteractionState() {
@@ -541,14 +575,20 @@ export class PlayerController {
     }
 
     const s = this.scale;
+    if (this.swimExitCooldown > 0) {
+      this.swimExitCooldown = Math.max(0, this.swimExitCooldown - safeDt);
+    }
+    if (this.cameraShake > 0) {
+      this.cameraShake = Math.max(0, this.cameraShake - safeDt * 3.2);
+    }
 
     // Smooth crouch interpolation
-    const targetCrouch = input.crouch && !this.flyMode ? 1.0 : 0.0;
+    const targetCrouch = !this.isKnockedOut && input.crouch && !this.flyMode ? 1.0 : 0.0;
     this.crouchAmount = Cesium.Math.lerp(this.crouchAmount, targetCrouch, Math.min(1, safeDt * 12));
 
-    // Normalize movement vector (preserving analog joystick magnitude <= 1)
-    let moveFwd = input.forward || 0;
-    let moveRight = input.right || 0;
+    // Normalize movement vector (preserving analog joystick magnitude <= 1); locked while KO'd
+    let moveFwd = this.isKnockedOut ? 0 : (input.forward || 0);
+    let moveRight = this.isKnockedOut ? 0 : (input.right || 0);
     const mag = Math.hypot(moveFwd, moveRight);
     if (mag > 1.0) {
       moveFwd /= mag;
@@ -566,11 +606,39 @@ export class PlayerController {
     } else {
       baseSpeed = HUMAN.WALK_SPEED * s;
     }
-    const maxSpeed = baseSpeed * this.speedMultiplier;
+    // Slight movement slow while guarding/blocking
+    const blockSlow = (this.combatPose && this.combatPose.type === 'block') ? 0.52 : 1.0;
+    const maxSpeed = baseSpeed * this.speedMultiplier * blockSlow;
 
     // Local camera-relative step distances (meters) — completely pole-safe!
-    const dForward = moveFwd * maxSpeed * safeDt;
-    const dRight = moveRight * maxSpeed * safeDt;
+    let dForward = moveFwd * maxSpeed * safeDt;
+    let dRight = moveRight * maxSpeed * safeDt;
+
+    // Integrate physical 3D combat knockback momentum (projected cleanly onto camera frame)
+    const knockMag = Math.hypot(this.knockVelE, this.knockVelN);
+    let hadKnockPush = false;
+    if (knockMag > 0.08 && !this.flyMode) {
+      hadKnockPush = true;
+      const { origin, forward, right } = this._getSurfaceFrame();
+      const enu = Cesium.Transforms.eastNorthUpToFixedFrame(origin);
+      const kx = (enu[0] * this.knockVelE + enu[4] * this.knockVelN) * s;
+      const ky = (enu[1] * this.knockVelE + enu[5] * this.knockVelN) * s;
+      const kz = (enu[2] * this.knockVelE + enu[6] * this.knockVelN) * s;
+      const kFwd = kx * forward.x + ky * forward.y + kz * forward.z;
+      const kRight = kx * right.x + ky * right.y + kz * right.z;
+      dForward += kFwd * safeDt;
+      dRight += kRight * safeDt;
+
+      // Ground/water friction slows knockback realistically (less drag while airborne)
+      const friction = this.isGrounded ? 6.5 : this.isSwimming ? 4.2 : 1.6;
+      const decay = Math.exp(-safeDt * friction);
+      this.knockVelE *= decay;
+      this.knockVelN *= decay;
+      if (Math.hypot(this.knockVelE, this.knockVelN) < 0.08) {
+        this.knockVelE = 0;
+        this.knockVelN = 0;
+      }
+    }
 
     // Check real-time local water surface for seamless Walk <-> Wade <-> Swim transitions!
     let waterInfo = null;
@@ -592,27 +660,27 @@ export class PlayerController {
         }
       }
 
-      // Check automatic transition INTO swimming (wading past shoreline OR splashing off a pier/seawall!)
-      if (!this.isSwimming && waterInfo && Number.isFinite(waterInfo.surfaceHeight)) {
+      // Smooth automatic transition INTO swimming (no snagging on shoreline lips — no jump needed!)
+      if (!this.isSwimming && this.swimExitCooldown <= 0 && waterInfo && Number.isFinite(waterInfo.surfaceHeight)) {
         const surfH = waterInfo.surfaceHeight;
         const submerge = surfH - this.feetHeight;
 
-        if (!this.isGrounded && submerge >= -0.06 * s) {
-          // Splashed into water from a jump/fall off a pier, bridge, or seawall!
+        if (!this.isGrounded && submerge >= -0.22 * s) {
+          // Splashed into water from a walk-off, jump, or fall!
           this.isSwimming = true;
           this.waterSurfaceH = surfH;
           this.verticalVelocity *= 0.28;
           this.waterSplash = 1.0;
           this.postLandingRefineUntil = 0;
-        } else if (this.isGrounded && submerge >= -0.10 * s) {
-          // Wading at shoreline: stir ripples and transition smoothly to swimming once past shallow lip
-          this.waterSplash = Math.max(this.waterSplash, 0.32 + 0.36 * mag);
-          if (submerge >= 0.16 * s || waterInfo.shoreProx < 0.78) {
+        } else if (this.isGrounded && submerge >= -0.35 * s) {
+          // Wading at shoreline: smoothly transition to swimming as soon as past the dry bank
+          this.waterSplash = Math.max(this.waterSplash, 0.36 + 0.36 * mag);
+          if (submerge >= 0.04 * s || waterInfo.shoreProx < 0.86) {
             this.isSwimming = true;
             this.waterSurfaceH = surfH;
             this.verticalVelocity = 0;
             this.isGrounded = false;
-            this.waterSplash = Math.max(this.waterSplash, 0.85);
+            this.waterSplash = Math.max(this.waterSplash, 0.82);
             this.postLandingRefineUntil = 0;
           }
         }
@@ -622,9 +690,18 @@ export class PlayerController {
         this._updateSwimMovement(safeDt, moveFwd, moveRight, input, mag, waterInfo);
       } else {
         // Gentle slow-down while wading ankle/knee-deep at water's edge
-        const wading = waterInfo && Number.isFinite(waterInfo.surfaceHeight) && (waterInfo.surfaceHeight - this.feetHeight) > -0.10 * s;
-        const wadeFactor = wading ? 0.72 : 1.0;
-        this._updateWalkMovement(safeDt, dForward * wadeFactor, dRight * wadeFactor, input, mag);
+        const wading = waterInfo && Number.isFinite(waterInfo.surfaceHeight) && (waterInfo.surfaceHeight - this.feetHeight) > -0.20 * s;
+        const wadeFactor = wading ? 0.78 : 1.0;
+        const beforeDist = Math.hypot(dForward * wadeFactor, dRight * wadeFactor);
+        const movedDist = this._updateWalkMovement(safeDt, dForward * wadeFactor, dRight * wadeFactor, input, mag);
+        // Wall-slam impact when violently knocked back into a solid wall!
+        if (hadKnockPush && knockMag > 5.0 && beforeDist > 0.03 * s && movedDist < beforeDist * 0.15) {
+          const slamSpeed = knockMag;
+          this.knockVelE *= -0.18;
+          this.knockVelN *= -0.18;
+          this.cameraShake = Math.min(1.0, this.cameraShake + 0.45);
+          this.onWallSlam?.(slamSpeed);
+        }
       }
     }
 
@@ -682,7 +759,8 @@ export class PlayerController {
       this.isSwimming ? 0 : this.crouchAmount,
       s,
       null,
-      swimPose
+      swimPose,
+      this.combatPose
     );
 
     // Subtle stride head-bob in 1st-person when walking on ground (scaled to height)
@@ -778,28 +856,36 @@ export class PlayerController {
         ? this.water.getWaterInfoAt(Cesium.Math.toDegrees(probeLat), Cesium.Math.toDegrees(probeLon))
         : null;
 
-      // Did the swimmer reach dry ground / beach / low dock step?
-      const isDryGround = !probeWater || (Number.isFinite(probeGroundH) && probeGroundH >= surfH - 0.12 * s);
+      // Did the swimmer reach dry ground / beach / shoreline slope / low dock?
+      const isDryGround = !probeWater || (Number.isFinite(probeGroundH) && probeGroundH >= surfH - 0.10 * s);
       if (isDryGround && Number.isFinite(probeGroundH)) {
         const riseAboveWater = probeGroundH - surfH;
-        if (riseAboveWater <= 0.72 * s) {
-          // Smooth beach / low-shore exit: step cleanly out of water and stand up!
-          const moveStep = this._stepGeodesic(stepFwd, stepRight, 0);
+        // Also check slightly further inland (+0.85 m) so shallow banks/beaches smoothly pull you onto land!
+        const inlandStep = this._stepGeodesic(stepFwd + dirF * (bodyRadius + 0.85 * s), stepRight + dirR * (bodyRadius + 0.85 * s), 0);
+        const inlandH = this.world.sampleGroundHeight(new Cesium.Cartographic(inlandStep.carto.longitude, inlandStep.carto.latitude, 0), exclude, probeGroundH);
+        const exitH = Number.isFinite(inlandH) && (inlandH - surfH) <= 1.45 * s && (inlandH - probeGroundH) < 0.75 * s
+          ? Math.max(probeGroundH, inlandH)
+          : probeGroundH;
+
+        if (riseAboveWater <= 1.40 * s) {
+          // Smooth walk-out from water onto beach/bank/low dock — zero jumping required!
+          const moveStep = this._stepGeodesic(stepFwd + dirF * 0.42 * s, stepRight + dirR * 0.42 * s, 0);
           this.lonRad = moveStep.carto.longitude;
           this.latRad = moveStep.carto.latitude;
           Cesium.Cartesian3.clone(moveStep.nextForward, this.forwardEcef);
           this.isSwimming = false;
+          this.swimExitCooldown = 0.60;
           this.swimVelFwd = 0;
           this.swimVelRight = 0;
-          this.targetGroundHeight = probeGroundH;
-          this.feetHeight = Math.max(this.feetHeight, probeGroundH - 0.20 * s);
+          this.targetGroundHeight = exitH;
+          this.feetHeight = Math.max(this.feetHeight, exitH - 0.35 * s);
           this.verticalVelocity = 0;
           this.isGrounded = true;
           this.hasGroundLock = true;
           this.waterSplash = 0.85;
           return;
         } else {
-          // Blocked by a taller seawall, pier, or ship hull -> stop cleanly (press Space to climb out!)
+          // Blocked by a tall seawall/pier > 1.4 m -> stop cleanly (press Space to climb out!)
           this.swimVelFwd *= 0.2;
           this.swimVelRight *= 0.2;
           return;
@@ -1020,6 +1106,7 @@ export class PlayerController {
       this.walkPhase += (actualStepMeters / strideLen) * Math.PI;
       this.steps = Math.floor(this.walkPhase / Math.PI);
     }
+    return actualStepMeters;
   }
 
   /**
@@ -1204,8 +1291,28 @@ export class PlayerController {
       const dirR = rOff / dist;
       const bodyStep = this._stepGeodesic(fOff + dirF * bodyRadius, rOff + dirR * bodyRadius, 0);
       const bodyH = this.world.sampleGroundHeight(bodyStep.carto, exclude, this.feetHeight);
-      if (Number.isFinite(bodyH) && (bodyH - this.feetHeight) > maxStep) {
-        return { ok: false };
+
+      // Smooth shoreline water entry: if stepping toward/into water, forgive noisy photogrammetry
+      // shoreline rocks/curbs up to 1.25 m so you NEVER get stuck or forced to jump into water!
+      let shoreForgive = false;
+      let waterTargetH = null;
+      if (this.water && s <= 2.6) {
+        const wProbe = this.water.getWaterInfoAt(
+          Cesium.Math.toDegrees(bodyStep.carto.latitude),
+          Cesium.Math.toDegrees(bodyStep.carto.longitude)
+        );
+        if (wProbe && Number.isFinite(wProbe.surfaceHeight)) {
+          shoreForgive = true;
+          waterTargetH = wProbe.surfaceHeight;
+        }
+      }
+      const effectiveMaxStep = shoreForgive ? Math.max(maxStep, 1.25 * s) : maxStep;
+
+      if (Number.isFinite(bodyH) && (bodyH - this.feetHeight) > effectiveMaxStep) {
+        // Only block if it's genuinely a tall solid wall/building well above the water surface
+        if (!shoreForgive || bodyH > waterTargetH + 1.35 * s) {
+          return { ok: false };
+        }
       }
 
       // 2. Check exact destination foot position
@@ -1213,16 +1320,22 @@ export class PlayerController {
       const nextLon = footStep.carto.longitude;
       const nextLat = footStep.carto.latitude;
       const footH = this.world.sampleGroundHeight(footStep.carto, exclude, this.feetHeight);
-      if (Number.isFinite(footH) && (footH - this.feetHeight) > maxStep) {
-        return { ok: false };
+      if (Number.isFinite(footH) && (footH - this.feetHeight) > effectiveMaxStep) {
+        if (!shoreForgive || footH > waterTargetH + 1.35 * s) {
+          return { ok: false };
+        }
       }
+
+      const resolvedGroundH = shoreForgive && Number.isFinite(waterTargetH)
+        ? Math.min(Number.isFinite(footH) ? footH : waterTargetH, waterTargetH)
+        : (Number.isFinite(footH) ? footH : undefined);
 
       return {
         ok: true,
         lonRad: nextLon,
         latRad: nextLat,
         nextForward: footStep.nextForward,
-        groundHeight: Number.isFinite(footH) ? footH : undefined,
+        groundHeight: resolvedGroundH,
         movedDist: dist,
       };
     };
@@ -1361,9 +1474,18 @@ export class PlayerController {
     }
 
     const camPos = this._camPosScratch;
-    camPos.x = origin.x + right.x * offRight + forward.x * offForward + up.x * offUp;
-    camPos.y = origin.y + right.y * offRight + forward.y * offForward + up.y * offUp;
-    camPos.z = origin.z + right.z * offRight + forward.z * offForward + up.z * offUp;
+    // Subtle physical camera shake during combat impacts
+    let shakeR = 0;
+    let shakeU = 0;
+    if (this.cameraShake > 0.01) {
+      const amp = this.cameraShake * this.cameraShake * 0.14 * s;
+      const t = performance.now() * 0.045;
+      shakeR = Math.sin(t * 2.3) * amp;
+      shakeU = Math.cos(t * 3.1) * amp * 0.85;
+    }
+    camPos.x = origin.x + right.x * (offRight + shakeR) + forward.x * offForward + up.x * (offUp + shakeU);
+    camPos.y = origin.y + right.y * (offRight + shakeR) + forward.y * offForward + up.y * (offUp + shakeU);
+    camPos.z = origin.z + right.z * (offRight + shakeR) + forward.z * offForward + up.z * (offUp + shakeU);
 
     // Pitch camera directly in ECEF (direction + up) — zero Euler heading singularity at poles!
     const cosP = Math.cos(this.pitchRad);

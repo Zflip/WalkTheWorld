@@ -23,6 +23,8 @@ export class HumanAvatar {
     this.viewer = viewer;
     this.visible = false;
     this.firstPersonMode = false;
+    this.hideFeet = false;
+    this.hideShins = false;
     this.limbs = {};
     this.primitives = [];
     this._idleTime = 0;
@@ -212,18 +214,24 @@ export class HumanAvatar {
     this._createLimb('thighL', thighParts);
     this._createLimb('thighR', thighParts);
 
-    // 6. SHINS & SNEAKERS (pivot at knee z = 0 -> sole bottom at z = -0.49 m)
+    // 6. SHINS (pivot at knee z = 0 -> ankle at z = -0.43 m)
     const shinParts = [
       this._cylinder(0.41, 0.060, 0.044, 0, 0, -0.205, jeansLower),
       // Ankle / sock cuff
       this._cylinder(0.05, 0.042, 0.040, 0, 0, -0.415, '#334155'),
-      // Sneaker upper + toe box facing +Y forward
-      this._ellipsoid(0.052, 0.118, 0.042, 0, 0.046, -0.452, shoeUpper),
-      // White athletic midsole (bottom reaches exactly -0.49 m -> 0.00 m ground!)
-      this._ellipsoid(0.054, 0.124, 0.018, 0, 0.048, -0.476, shoeSole),
     ];
     this._createLimb('shinL', shinParts);
     this._createLimb('shinR', shinParts);
+
+    // 7. FEET / SNEAKERS (separate limbs so giant players' feet can be hidden for smaller players!)
+    const footParts = [
+      // Sneaker upper + toe box facing +Y forward (pivoted at ankle z = 0 -> sole at -0.06 m)
+      this._ellipsoid(0.052, 0.118, 0.042, 0, 0.046, -0.022, shoeUpper),
+      // White athletic midsole (bottom reaches exactly -0.06 m below ankle => 0.00 m ground!)
+      this._ellipsoid(0.054, 0.124, 0.018, 0, 0.048, -0.046, shoeSole),
+    ];
+    this._createLimb('footL', footParts);
+    this._createLimb('footR', footParts);
   }
 
   setVisible(visible) {
@@ -240,10 +248,31 @@ export class HumanAvatar {
     this._syncLimbVisibility();
   }
 
+  /**
+   * Hide big players' feet (and optionally lower shins when colossal & overhead)
+   * for smaller players so giants aren't visually stomping on them!
+   */
+  setHideFeet(hideFeet, hideShins = false) {
+    const hf = Boolean(hideFeet);
+    const hs = Boolean(hideShins);
+    if (this.hideFeet === hf && this.hideShins === hs) return;
+    this.hideFeet = hf;
+    this.hideShins = hs;
+    this._syncLimbVisibility();
+  }
+
   _syncLimbVisibility() {
     for (const [name, p] of Object.entries(this.limbs)) {
       if (!p) continue;
-      p.show = this.visible && !(this.firstPersonMode && name === 'head');
+      if (this.firstPersonMode && name === 'head') {
+        p.show = false;
+      } else if (this.hideFeet && (name === 'footL' || name === 'footR')) {
+        p.show = false;
+      } else if (this.hideShins && (name === 'shinL' || name === 'shinR')) {
+        p.show = false;
+      } else {
+        p.show = this.visible;
+      }
     }
   }
 
@@ -290,11 +319,12 @@ export class HumanAvatar {
   }
 
   /**
-   * Update realistic human avatar kinematics, scale, and smooth walking/running/idle/vault/swim animation.
-   * @param {object|null} vaultPose - Optional { u: 0..1 } when performing a ledge pull-up / vault
-   * @param {object|null} swimPose  - Optional { blend: 0..1, phase, moveBlend: 0..1, sprintBlend: 0..1 }
+   * Update realistic human avatar kinematics, scale, and smooth walking/running/idle/vault/swim/combat animation.
+   * @param {object|null} vaultPose  - Optional { u: 0..1 } when performing a ledge pull-up / vault
+   * @param {object|null} swimPose   - Optional { blend: 0..1, phase, moveBlend: 0..1, sprintBlend: 0..1 }
+   * @param {object|null} combatPose - Optional { type: 'jabL'|'crossR'|'kick'|'block'|'hit'|'ko', u: 0..1 }
    */
-  update(lonRad, latRad, feetHeight, forwardEcef, upEcef, walkPhase, speedRatio, crouchAmount, scale = 1.0, vaultPose = null, swimPose = null) {
+  update(lonRad, latRad, feetHeight, forwardEcef, upEcef, walkPhase, speedRatio, crouchAmount, scale = 1.0, vaultPose = null, swimPose = null, combatPose = null) {
     if (!this.visible) return;
 
     const s = Math.max(1.0, scale);
@@ -468,6 +498,85 @@ export class HumanAvatar {
       armRollR = lerp(armRollR, swRollR, sb);
     }
 
+    // ── Physics-Based Combat Animations (Jab, Cross, Push-Kick, Guard Block, Hit Stagger, KO Collapse) ──
+    if (combatPose && combatPose.type && sbRaw < 0.35) {
+      const cu = Cesium.Math.clamp(combatPose.u ?? 0.5, 0, 1);
+      const snap = Math.sin(cu * Math.PI); // Smooth 0 -> 1 -> 0 strike arc
+      const lerp = Cesium.Math.lerp;
+
+      if (combatPose.type === 'jabL') {
+        // Snappy left jab + counter-twisted torso + right chin guard
+        torsoTwist = lerp(torsoTwist, 0.44, snap);
+        torsoLean = lerp(torsoLean, -0.14, snap);
+        armPitchL = lerp(armPitchL, 1.56, snap);
+        forearmPitchL = lerp(forearmPitchL, 1.62, snap);
+        armRollL = lerp(armRollL, -0.12, snap);
+        armPitchR = lerp(armPitchR, 0.72, snap);
+        forearmPitchR = lerp(forearmPitchR, 2.25, snap);
+        armRollR = lerp(armRollR, 0.18, snap);
+      } else if (combatPose.type === 'crossR') {
+        // Heavy right cross haymaker driving right shoulder forward
+        torsoTwist = lerp(torsoTwist, -0.58, snap);
+        torsoLean = lerp(torsoLean, -0.22, snap);
+        armPitchR = lerp(armPitchR, 1.62, snap);
+        forearmPitchR = lerp(forearmPitchR, 1.68, snap);
+        armRollR = lerp(armRollR, 0.14, snap);
+        armPitchL = lerp(armPitchL, 0.65, snap);
+        forearmPitchL = lerp(forearmPitchL, 2.20, snap);
+        armRollL = lerp(armRollL, -0.16, snap);
+      } else if (combatPose.type === 'kick') {
+        // High-impulse front push-kick with dynamic back-lean & counter-balanced arms
+        const kickArc = Math.sin(Math.pow(cu, 0.75) * Math.PI);
+        torsoLean = lerp(torsoLean, 0.24, kickArc);
+        torsoTwist = lerp(torsoTwist, -0.28, kickArc);
+        thighPitchR = lerp(thighPitchR, 1.52, kickArc);
+        shinPitchR = lerp(shinPitchR, 1.44, kickArc);
+        thighPitchL = lerp(thighPitchL, -0.14, kickArc);
+        shinPitchL = lerp(shinPitchL, -0.28, kickArc);
+        armPitchL = lerp(armPitchL, 0.85, kickArc);
+        forearmPitchL = lerp(forearmPitchL, 1.95, kickArc);
+        armPitchR = lerp(armPitchR, -0.35, kickArc);
+        forearmPitchR = lerp(forearmPitchR, 0.45, kickArc);
+      } else if (combatPose.type === 'block') {
+        // Tight defensive boxing guard
+        pelvisZ -= 0.08 * cu;
+        torsoLean = lerp(torsoLean, -0.16, cu);
+        armPitchL = lerp(armPitchL, 0.96, cu);
+        armPitchR = lerp(armPitchR, 0.96, cu);
+        forearmPitchL = lerp(forearmPitchL, 2.38, cu);
+        forearmPitchR = lerp(forearmPitchR, 2.38, cu);
+        armRollL = lerp(armRollL, -0.26, cu);
+        armRollR = lerp(armRollR, 0.26, cu);
+      } else if (combatPose.type === 'hit') {
+        // Physical hit stagger recoil
+        torsoLean = lerp(torsoLean, 0.36, snap);
+        headPitch = lerp(headPitch, 0.42, snap);
+        torsoRoll = lerp(torsoRoll, 0.18, snap);
+        armPitchL = lerp(armPitchL, 0.35, snap);
+        armPitchR = lerp(armPitchR, 0.35, snap);
+        armRollL = lerp(armRollL, 0.55, snap);
+        armRollR = lerp(armRollR, -0.55, snap);
+      } else if (combatPose.type === 'ko') {
+        // Dramatic knockdown collapse flat onto ground
+        const f = Math.min(1, cu * 2.2);
+        const fall = f * f * (3 - 2 * f);
+        pelvisZ = lerp(0.92, 0.18, fall);
+        torsoLean = lerp(0.0, 1.46, fall);
+        torsoRoll = lerp(0.0, 0.18, fall);
+        headPitch = lerp(0.0, 1.38, fall);
+        thighPitchL = lerp(0.0, 1.42, fall);
+        thighPitchR = lerp(0.0, 1.36, fall);
+        shinPitchL = lerp(0.0, 1.28, fall);
+        shinPitchR = lerp(0.0, 1.18, fall);
+        armPitchL = lerp(0.0, 1.35, fall);
+        armPitchR = lerp(0.0, 1.25, fall);
+        forearmPitchL = lerp(0.2, 1.45, fall);
+        forearmPitchR = lerp(0.2, 1.38, fall);
+        armRollL = lerp(0.08, 0.65, fall);
+        armRollR = lerp(-0.08, -0.55, fall);
+      }
+    }
+
     // 1. Torso
     this._setLimbTransform('torso', wf, 0, 0, pelvisZ, torsoLean, torsoTwist, torsoRoll, s);
 
@@ -477,21 +586,28 @@ export class HumanAvatar {
     const headZ = pelvisZ + Math.cos(torsoLean) * spineLen;
     this._setLimbTransform('head', wf, 0, headY, headZ, headPitch, -torsoTwist * 0.4, 0, s);
 
-    // 3. Legs (Hips -> Thighs -> Knees -> Shins+Sneakers)
+    // 3. Legs (Hips -> Thighs -> Knees -> Shins -> Ankles -> Feet/Sneakers)
     const hipX = 0.098;
     const thighLen = 0.43;
+    const shinLen = 0.43;
 
     // Left Leg
     this._setLimbTransform('thighL', wf, -hipX, 0, pelvisZ, thighPitchL, 0, 0, s);
     const kneeLY = Math.sin(thighPitchL) * thighLen;
     const kneeLZ = pelvisZ - Math.cos(thighPitchL) * thighLen;
     this._setLimbTransform('shinL', wf, -hipX, kneeLY, kneeLZ, shinPitchL, 0, 0, s);
+    const ankleLY = kneeLY + Math.sin(shinPitchL) * shinLen;
+    const ankleLZ = kneeLZ - Math.cos(shinPitchL) * shinLen;
+    this._setLimbTransform('footL', wf, -hipX, ankleLY, ankleLZ, shinPitchL, 0, 0, s);
 
     // Right Leg
     this._setLimbTransform('thighR', wf, hipX, 0, pelvisZ, thighPitchR, 0, 0, s);
     const kneeRY = Math.sin(thighPitchR) * thighLen;
     const kneeRZ = pelvisZ - Math.cos(thighPitchR) * thighLen;
     this._setLimbTransform('shinR', wf, hipX, kneeRY, kneeRZ, shinPitchR, 0, 0, s);
+    const ankleRY = kneeRY + Math.sin(shinPitchR) * shinLen;
+    const ankleRZ = kneeRZ - Math.cos(shinPitchR) * shinLen;
+    this._setLimbTransform('footR', wf, hipX, ankleRY, ankleRZ, shinPitchR, 0, 0, s);
 
     // 4. Arms (Shoulders -> Upper Arms -> Elbows -> Forearms+Hands)
     const shoulderOffsetZ = 0.47;
@@ -603,11 +719,18 @@ export class HumanAvatar {
     // 2. Legs
     const hipX = 0.098;
     const thighLen = 0.43;
+    const shinLen = 0.43;
     this._setLimbTransform('thighL', wf, -hipX, 0, pelvisZ, thighPitchL, 0, 0, s);
-    this._setLimbTransform('shinL', wf, -hipX, Math.sin(thighPitchL) * thighLen, pelvisZ - Math.cos(thighPitchL) * thighLen, shinPitchL, 0, 0, s);
+    const vKneeLY = Math.sin(thighPitchL) * thighLen;
+    const vKneeLZ = pelvisZ - Math.cos(thighPitchL) * thighLen;
+    this._setLimbTransform('shinL', wf, -hipX, vKneeLY, vKneeLZ, shinPitchL, 0, 0, s);
+    this._setLimbTransform('footL', wf, -hipX, vKneeLY + Math.sin(shinPitchL) * shinLen, vKneeLZ - Math.cos(shinPitchL) * shinLen, shinPitchL, 0, 0, s);
 
     this._setLimbTransform('thighR', wf, hipX, 0, pelvisZ, thighPitchR, 0, 0, s);
-    this._setLimbTransform('shinR', wf, hipX, Math.sin(thighPitchR) * thighLen, pelvisZ - Math.cos(thighPitchR) * thighLen, shinPitchR, 0, 0, s);
+    const vKneeRY = Math.sin(thighPitchR) * thighLen;
+    const vKneeRZ = pelvisZ - Math.cos(thighPitchR) * thighLen;
+    this._setLimbTransform('shinR', wf, hipX, vKneeRY, vKneeRZ, shinPitchR, 0, 0, s);
+    this._setLimbTransform('footR', wf, hipX, vKneeRY + Math.sin(shinPitchR) * shinLen, vKneeRZ - Math.cos(shinPitchR) * shinLen, shinPitchR, 0, 0, s);
 
     // 3. Arms
     const shoulderOffsetZ = 0.47;

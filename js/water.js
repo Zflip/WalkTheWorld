@@ -85,7 +85,7 @@ czm_material czm_getMaterial(czm_materialInput materialInput) {
   vec2 st = materialInput.st;
   vec2 centered = (st - 0.5) * 2.0;
   float radial = length(centered);
-  float borderFade = smoothstep(1.0, 0.84, radial);
+  float borderFade = smoothstep(1.0, u_edgeFadeStart, radial);
 
   // Exact metric East-North position relative to sheet center
   vec2 posM = (st - 0.5) * u_spanM;
@@ -369,13 +369,20 @@ export class WaterManager {
 
     this._timeSec = 0;
 
-    // Local high-res OSM water sheets (coastal ocean + inland lakes/rivers)
-    this.localSheets = []; // { primitive, material, centerLat, centerLon, baseH, spanM, isCoastal, samplePoints, settleCount }
+    // Local high-res Esri Z14 water sheets (coastal ocean + inland lakes/rivers, 4.6 km span)
+    this.localSheets = [];
     this._localFetchSeq = 0;
     this._lastLocalLat = null;
     this._lastLocalLon = null;
     this._lastLocalFetchMs = 0;
     this._settleTimer = 0;
+
+    // Regional mid-altitude Esri Z10 water sheet (~68 km span) bridging human <-> planetary scales seamlessly
+    this.regionalSheet = null;
+    this._regionalFetchSeq = 0;
+    this._lastRegionalLat = null;
+    this._lastRegionalLon = null;
+    this._lastRegionalFetchMs = 0;
 
     // Global planetary Cube-Sphere water shell (Natural Earth 50m oceans + major lakes + live wind)
     this.globalPrimitive = null;
@@ -385,6 +392,146 @@ export class WaterManager {
     this._globalMaskData = null;
     this._globalMaskW = 0;
     this._globalMaskH = 0;
+  }
+
+  /**
+   * Fast O(1) boolean check: is (latDeg, lonDeg) strictly inside a local water body?
+   */
+  isWaterPoint(latDeg, lonDeg) {
+    for (const sheet of this.localSheets) {
+      if (!sheet.maskData || !sheet.maskSize || !sheet.hasHeightLock) continue;
+      const cosLat = Math.max(0.15, Math.cos((sheet.centerLat * Math.PI) / 180));
+      let dLon = lonDeg - sheet.centerLon;
+      if (dLon > 180) dLon -= 360;
+      if (dLon < -180) dLon += 360;
+      const eastM = dLon * 111320 * cosLat;
+      const northM = (latDeg - sheet.centerLat) * 111320;
+      const halfSpan = sheet.spanM * 0.5;
+      if (Math.abs(eastM) > halfSpan * 0.94 || Math.abs(northM) > halfSpan * 0.94) continue;
+      const u = (eastM + halfSpan) / sheet.spanM;
+      const v = (halfSpan - northM) / sheet.spanM;
+      const px = Math.max(0, Math.min(sheet.maskSize - 1, Math.round(u * (sheet.maskSize - 1))));
+      const py = Math.max(0, Math.min(sheet.maskSize - 1, Math.round(v * (sheet.maskSize - 1))));
+      if (sheet.maskData[(py * sheet.maskSize + px) * 4] > 140) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Find valid shallow-shoreline water positions (right next to banks/beaches, NEVER in deep
+   * open water and NEVER on land) for spawning drivable Soviet Progress-2 boats!
+   * Returns up to `maxCount` well-spaced { lat, lon, waterH, headingRad, distM }.
+   */
+  getShorelineSpawnCandidates(refLatDeg, refLonDeg, maxCount = 6, maxDistM = 1200) {
+    const sheet = this.localSheets[0];
+    if (!sheet || !sheet.maskData || !sheet.maskSize || !sheet.hasHeightLock) return [];
+
+    const size = sheet.maskSize;
+    const data = sheet.maskData;
+    const spanM = sheet.spanM;
+    const halfSpan = spanM * 0.5;
+    const cosLat = Math.max(0.15, Math.cos((sheet.centerLat * Math.PI) / 180));
+    const waterH = sheet.baseH + sheet.currentOffsetH;
+    const pxMeters = spanM / Math.max(1, size - 1);
+
+    let refDLon = refLonDeg - sheet.centerLon;
+    if (refDLon > 180) refDLon -= 360;
+    if (refDLon < -180) refDLon += 360;
+    const refE = refDLon * 111320 * cosLat;
+    const refN = (refLatDeg - sheet.centerLat) * 111320;
+
+    const rawCandidates = [];
+
+    // Scan local water mask for water pixels right next to shoreline (shoreProx 0.18..0.76)
+    for (let py = 4; py < size - 4; py += 2) {
+      const northM = (0.5 - py / (size - 1)) * spanM;
+      if (Math.abs(northM - refN) > maxDistM) continue;
+
+      for (let px = 4; px < size - 4; px += 2) {
+        const eastM = (px / (size - 1) - 0.5) * spanM;
+        const distM = Math.hypot(eastM - refE, northM - refN);
+        if (distM > maxDistM || distM < 6) continue;
+
+        const i4 = (py * size + px) * 4;
+        if (data[i4] < 200) continue; // Must be strictly inside water
+
+        const shoreProx = data[i4 + 1] / 255;
+        // Must be close to shore (not middle of deep ocean/lake) and not clipped into land
+        if (shoreProx < 0.16 || shoreProx > 0.80) continue;
+
+        // Check immediate 1-cell ring (3x3) AND compute land->water outward normal
+        let waterNeighbors = 0;
+        let outE = 0;
+        let outN = 0;
+        for (let dy = -2; dy <= 2; dy++) {
+          for (let dx = -2; dx <= 2; dx++) {
+            if (dx === 0 && dy === 0) continue;
+            const ni = ((py + dy) * size + (px + dx)) * 4;
+            const isW = data[ni] > 180;
+            if (Math.abs(dx) <= 1 && Math.abs(dy) <= 1 && isW) waterNeighbors++;
+            if (!isW) {
+              // Vector pointing AWAY from land into open water
+              outE -= dx;
+              outN += dy; // py increases southward, so +dy points north
+            }
+          }
+        }
+        // Require solid surrounding water clearance (never wedge boat into narrow dry seam!)
+        if (waterNeighbors < 5) continue;
+
+        const outLen = Math.hypot(outE, outN);
+        if (outLen < 0.5) continue;
+        // Nudge boat ~0.65 pixel (~11 m) slightly out from the bank edge into clean floating water
+        const nudgeM = Math.min(10, pxMeters * 0.55);
+        const fEast = eastM + (outE / outLen) * nudgeM;
+        const fNorth = northM + (outN / outLen) * nudgeM;
+        const lat = sheet.centerLat + fNorth / 111320;
+        const lon = sheet.centerLon + fEast / (111320 * cosLat);
+
+        // Verify nudged spot is still strictly in water
+        if (!this.isWaterPoint(lat, lon)) continue;
+
+        // Orient boat mostly parallel to the shoreline (heading = tangent to shore, +90° from outward)
+        const outHeading = Math.atan2(outE, outN);
+        const headingRad = outHeading + Math.PI * 0.5;
+
+        rawCandidates.push({
+          lat,
+          lon,
+          waterH,
+          headingRad,
+          distM,
+          shoreProx,
+        });
+      }
+    }
+
+    if (rawCandidates.length === 0) return [];
+
+    // Sort closest to player first, prioritizing true shoreline proximity
+    rawCandidates.sort((a, b) => a.distM - b.distM);
+
+    // Pick well-spaced shoreline spots (>= 65 m apart)
+    const chosen = [];
+    for (const c of rawCandidates) {
+      let tooClose = false;
+      for (const prev of chosen) {
+        const dM = Math.hypot(
+          (c.lat - prev.lat) * 111320,
+          (c.lon - prev.lon) * 111320 * cosLat
+        );
+        if (dM < 65) {
+          tooClose = true;
+          break;
+        }
+      }
+      if (!tooClose) {
+        chosen.push(c);
+        if (chosen.length >= maxCount) break;
+      }
+    }
+
+    return chosen;
   }
 
   /**
@@ -486,6 +633,25 @@ export class WaterManager {
     this._lastLocalLon = lonDeg;
     this._lastLocalFetchMs = now;
     this._fetchAndBuildLocalWater(latDeg, lonDeg, groundHeightM);
+    this._maybeUpdateRegionalWater(latDeg, lonDeg, force);
+  }
+
+  _maybeUpdateRegionalWater(latDeg, lonDeg, force = false) {
+    if (!Number.isFinite(latDeg) || !Number.isFinite(lonDeg) || this.world.mode === 'demo') return;
+    const now = Date.now();
+    let distKm = Infinity;
+    if (this._lastRegionalLat !== null && this._lastRegionalLon !== null) {
+      const dLat = (latDeg - this._lastRegionalLat) * 111.32;
+      const dLon = (lonDeg - this._lastRegionalLon) * 111.32 * Math.cos((latDeg * Math.PI) / 180);
+      distKm = Math.hypot(dLat, dLon);
+    }
+    if (!force && distKm < 18.0 && now - this._lastRegionalFetchMs < 10 * 60 * 1000) {
+      return;
+    }
+    this._lastRegionalLat = latDeg;
+    this._lastRegionalLon = lonDeg;
+    this._lastRegionalFetchMs = now;
+    this._fetchAndBuildRegionalWater(latDeg, lonDeg);
   }
 
   _clearLocalSheets() {
@@ -498,11 +664,22 @@ export class WaterManager {
     this._syncWorldExclusions();
   }
 
+  _clearRegionalSheet() {
+    if (this.regionalSheet && this.regionalSheet.primitive && !this.regionalSheet.primitive.isDestroyed()) {
+      this.viewer.scene.primitives.remove(this.regionalSheet.primitive);
+    }
+    this.regionalSheet = null;
+    this._syncWorldExclusions();
+  }
+
   _syncWorldExclusions() {
     if (!this.world || typeof this.world.addExtraHeightExclusions !== 'function') return;
     const list = [];
     for (const s of this.localSheets) {
       if (s.primitive) list.push(s.primitive);
+    }
+    if (this.regionalSheet?.primitive) {
+      list.push(this.regionalSheet.primitive);
     }
     if (this.globalPrimitive) {
       list.push(this.globalPrimitive);
@@ -510,6 +687,213 @@ export class WaterManager {
     if (list.length > 0) {
       this.world.addExtraHeightExclusions(list);
     }
+  }
+
+  /**
+   * Fetch 3x3 Zoom-10 Esri World_Dark_Gray_Base tiles (~68 km span) to form a high-detail
+   * mid-altitude regional water sheet that bridges Local Street Water (0..7 km) and
+   * Global Planetary Ocean (40..1500+ km) with ZERO diagonal triangle slicing!
+   */
+  async _fetchAndBuildRegionalWater(centerLat, centerLon) {
+    const seq = ++this._regionalFetchSeq;
+    const zoom = 10;
+    const n = 1 << zoom;
+    const latClamped = Math.max(-85.0511, Math.min(85.0511, centerLat));
+    const latRad = (latClamped * Math.PI) / 180;
+    const xf = (((centerLon + 180) % 360 + 360) % 360) / 360 * n;
+    const yf = ((1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2) * n;
+    const cx = Math.floor(xf);
+    const cy = Math.floor(yf);
+
+    const gridR = 1;
+    const gridW = gridR * 2 + 1;
+    const tilePx = 256;
+    const stitchCanvas = document.createElement('canvas');
+    stitchCanvas.width = gridW * tilePx;
+    stitchCanvas.height = gridW * tilePx;
+    const sCtx = stitchCanvas.getContext('2d', { willReadFrequently: true });
+    sCtx.fillStyle = 'rgb(75, 75, 78)';
+    sCtx.fillRect(0, 0, stitchCanvas.width, stitchCanvas.height);
+
+    const loadTile = (dx, dy) =>
+      new Promise((resolve) => {
+        const tx = ((cx + dx) % n + n) % n;
+        const ty = cy + dy;
+        if (ty < 0 || ty >= n) {
+          resolve(false);
+          return;
+        }
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.onload = () => {
+          try {
+            sCtx.drawImage(img, (dx + gridR) * tilePx, (dy + gridR) * tilePx, tilePx, tilePx);
+            resolve(true);
+          } catch {
+            resolve(false);
+          }
+        };
+        img.onerror = () => resolve(false);
+        img.src = `${WATER_MASK_TILE_URL}/${zoom}/${ty}/${tx}`;
+      });
+
+    const jobs = [];
+    for (let dy = -gridR; dy <= gridR; dy++) {
+      for (let dx = -gridR; dx <= gridR; dx++) {
+        jobs.push(loadTile(dx, dy));
+      }
+    }
+    const results = await Promise.all(jobs);
+    if (seq !== this._regionalFetchSeq || !results.some(Boolean)) return;
+
+    let rawData;
+    try {
+      rawData = sCtx.getImageData(0, 0, stitchCanvas.width, stitchCanvas.height).data;
+    } catch {
+      return;
+    }
+
+    const spanM = 68000;
+    const size = this.isMobile ? 192 : 256;
+    const cosLat = Math.max(0.15, Math.cos((centerLat * Math.PI) / 180));
+    const originTx = cx - gridR;
+    const originTy = cy - gridR;
+    const rawWater = new Uint8Array(size * size);
+    let waterCount = 0;
+
+    for (let py = 0; py < size; py++) {
+      const northM = (0.5 - py / (size - 1)) * spanM;
+      const latDeg = Math.max(-85, Math.min(85, centerLat + northM / 111320));
+      const latR = (latDeg * Math.PI) / 180;
+      const tyF = ((1 - Math.log(Math.tan(latR) + 1 / Math.cos(latR)) / Math.PI) / 2) * n;
+      const sy = Math.floor((tyF - originTy) * 256);
+
+      for (let px = 0; px < size; px++) {
+        const eastM = (px / (size - 1) - 0.5) * spanM;
+        const lonDeg = centerLon + eastM / (111320 * cosLat);
+        const txF = (((lonDeg + 180) % 360 + 360) % 360) / 360 * n;
+        let dtx = txF - originTx;
+        if (dtx > n * 0.5) dtx -= n;
+        if (dtx < -n * 0.5) dtx += n;
+        const sx = Math.floor(dtx * 256);
+        if (sx >= 0 && sx < stitchCanvas.width && sy >= 0 && sy < stitchCanvas.height) {
+          const i4 = (sy * stitchCanvas.width + sx) * 4;
+          const r = rawData[i4];
+          const g = rawData[i4 + 1];
+          const b = rawData[i4 + 2];
+          if (r < 54 && g < 54 && b < 60 && b >= r - 2) {
+            rawWater[py * size + px] = 255;
+            waterCount++;
+          }
+        }
+      }
+    }
+
+    this._clearRegionalSheet();
+    if (waterCount < 8) return;
+
+    const outCanvas = document.createElement('canvas');
+    outCanvas.width = size;
+    outCanvas.height = size;
+    const outCtx = outCanvas.getContext('2d');
+    const outImg = outCtx.createImageData(size, size);
+    const outPx = outImg.data;
+    const offsets = [[-1, 0], [1, 0], [0, -1], [0, 1], [-2, 0], [2, 0], [0, -2], [0, 2]];
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        const idx1 = y * size + x;
+        const isW = rawWater[idx1] > 120;
+        let shore = 0;
+        if (isW) {
+          let landN = 0;
+          for (let k = 0; k < offsets.length; k++) {
+            const nx = Math.max(0, Math.min(size - 1, x + offsets[k][0]));
+            const ny = Math.max(0, Math.min(size - 1, y + offsets[k][1]));
+            if (rawWater[ny * size + nx] < 120) landN++;
+          }
+          shore = Math.min(1, landN / 5);
+        }
+        const i4 = idx1 * 4;
+        outPx[i4] = isW ? 255 : 0;
+        outPx[i4 + 1] = Math.round(shore * 255);
+        outPx[i4 + 2] = 0;
+        outPx[i4 + 3] = 255;
+      }
+    }
+    outCtx.putImageData(outImg, 0, 0);
+
+    // Base regional height adopts the local sheet height if available, else 25 m
+    const localRef = this.localSheets[0];
+    const baseH = localRef && localRef.hasHeightLock ? localRef.baseH + localRef.currentOffsetH + 4.0 : 25.0;
+    const geometry = this._createCurvedLocalWaterGeometry(centerLat, centerLon, baseH, spanM, this.isMobile ? 28 : 36);
+    const wind = this.weather?.getWindState?.() || { speedMs: 5.0, downwindEast: 1, downwindNorth: 0 };
+
+    const material = new Cesium.Material({
+      fabric: {
+        uniforms: {
+          u_maskTex: outCanvas,
+          u_noiseTex: this.weather?.noiseCanvas,
+          u_time: this._timeSec,
+          u_spanM: spanM,
+          u_windEast: wind.downwindEast,
+          u_windNorth: wind.downwindNorth,
+          u_windSpeedMs: wind.speedMs,
+          u_sunEast: this.world?.sunEnu?.east ?? 0.5,
+          u_sunNorth: this.world?.sunEnu?.north ?? -0.5,
+          u_sunUp: this.world?.sunEnu?.up ?? 0.7,
+          u_sunElev: this.world?.lastSunElev ?? 0.5,
+          u_moonEast: this.world?.moonEnu?.east ?? -0.5,
+          u_moonNorth: this.world?.moonEnu?.north ?? 0.5,
+          u_moonUp: this.world?.moonEnu?.up ?? 0.2,
+          u_camEast: 0.0,
+          u_camNorth: 0.0,
+          u_camUp: 5000.0,
+          u_playerEast: 0.0,
+          u_playerNorth: 0.0,
+          u_playerSplash: 0.0,
+          u_edgeFadeStart: 0.52,
+          u_opacity: 0.0,
+        },
+        source: LOCAL_WATER_SHADER,
+      },
+      translucent: true,
+    });
+
+    const centerPos = Cesium.Cartesian3.fromDegrees(centerLon, centerLat, 0);
+    const centerUp = Cesium.Ellipsoid.WGS84.geodeticSurfaceNormal(centerPos, new Cesium.Cartesian3());
+    const primitive = this.viewer.scene.primitives.add(
+      new Cesium.Primitive({
+        geometryInstances: new Cesium.GeometryInstance({ geometry }),
+        appearance: new Cesium.MaterialAppearance({
+          material,
+          flat: true,
+          faceForward: false,
+          closed: false,
+          translucent: true,
+          renderState: {
+            depthTest: { enabled: true },
+            depthMask: false,
+            cull: { enabled: false },
+          },
+        }),
+        modelMatrix: Cesium.Matrix4.clone(Cesium.Matrix4.IDENTITY),
+        allowPicking: false,
+        asynchronous: false,
+        releaseGeometryInstances: true,
+        show: false,
+      })
+    );
+
+    this.regionalSheet = {
+      primitive,
+      material,
+      centerLat,
+      centerLon,
+      centerUp,
+      baseH,
+      spanM,
+    };
+    this._syncWorldExclusions();
   }
 
   /**
@@ -734,10 +1118,10 @@ export class WaterManager {
   }
 
   /**
-   * Build an Earth-curved geodesic local water sheet mesh at exact height altM.
+   * Build an Earth-curved geodesic local/regional water sheet mesh at exact height altM.
    */
-  _createCurvedLocalWaterGeometry(centerLatDeg, centerLonDeg, altM, spanM) {
-    const segs = this.isMobile ? 20 : 28;
+  _createCurvedLocalWaterGeometry(centerLatDeg, centerLonDeg, altM, spanM, customSegs = null) {
+    const segs = customSegs || (this.isMobile ? 22 : 28);
     const vertsPerSide = segs + 1;
     const vertCount = vertsPerSide * vertsPerSide;
     const halfSpanM = spanM * 0.5;
@@ -859,6 +1243,7 @@ export class WaterManager {
           u_playerEast: 0.0,
           u_playerNorth: 0.0,
           u_playerSplash: 0.0,
+          u_edgeFadeStart: 0.80,
           u_opacity: 1.0,
         },
         source: LOCAL_WATER_SHADER,
@@ -936,7 +1321,7 @@ export class WaterManager {
       const lakesGeo = lakesRes.ok ? await lakesRes.json() : null;
 
       const maskCanvas = this._rasterizeGlobalWaterMask(oceanGeo, lakesGeo);
-      const geometry = this._createGlobalWaterCubeSphere(250);
+      const geometry = this._createGlobalWaterCubeSphere(750);
       const wind = this.weather?.getWindState?.();
       const windCanvas = wind?.globalWindCanvas;
       this._boundWindVersion = wind?.globalWindVersion ?? -1;
@@ -1050,14 +1435,28 @@ export class WaterManager {
       this._globalMaskW = w;
       this._globalMaskH = h;
     } catch {}
-    return canvas;
+
+    // Gently feather coastline edges on the global mask so zooming down never shows blocky steps
+    const softCanvas = document.createElement('canvas');
+    softCanvas.width = w;
+    softCanvas.height = h;
+    const sCtx = softCanvas.getContext('2d');
+    sCtx.fillStyle = '#000000';
+    sCtx.fillRect(0, 0, w, h);
+    if ('filter' in sCtx) {
+      sCtx.filter = 'blur(1.2px)';
+    }
+    sCtx.drawImage(canvas, 0, 0);
+    return softCanvas;
   }
 
   /**
-   * Pole-free 6-face equal-area WGS84 Cube-Sphere for global oceans & major lakes.
+   * High-density pole-free 6-face equal-area WGS84 Cube-Sphere for global oceans & major lakes.
+   * Uses 64 segs mobile / 80 segs desktop so chord sagitta stays < 475 m globally (eliminating
+   * giant diagonal ocean clipping seams when zooming between planetary and human scales!).
    */
-  _createGlobalWaterCubeSphere(altM = 250) {
-    const seg = this.isMobile ? 24 : 36;
+  _createGlobalWaterCubeSphere(altM = 750) {
+    const seg = this.isMobile ? 64 : 80;
     const vertsPerSide = seg + 1;
     const vertsPerFace = vertsPerSide * vertsPerSide;
     const totalVerts = vertsPerFace * 6;
@@ -1178,6 +1577,10 @@ export class WaterManager {
     if (camAltM > 4000) {
       this._ensureGlobalWaterShell();
     }
+    // Keep regional Z10 water centered under camera during mid-altitude transitions (1.2 km .. 130 km)
+    if (camAltM > 1200 && camAltM < 140000) {
+      this._maybeUpdateRegionalWater(camLatDeg, camLonDeg, false);
+    }
 
     const wind = this.weather?.getWindState?.() || {
       speedMs: 5.0,
@@ -1194,15 +1597,24 @@ export class WaterManager {
     const mN = moonEnu?.north ?? 0.5;
     const mU = moonEnu?.up ?? 0.2;
 
+    // Smooth cubic ease helper for artifact-free 3-tier crossfade
+    const smoothstep = (e0, e1, x) => {
+      const t = Cesium.Math.clamp((x - e0) / (e1 - e0), 0, 1);
+      return t * t * (3 - 2 * t);
+    };
+
     // Periodically settle local water heights as high-LOD 3D tiles stream in (works at ANY altitude:
     // -32 m NYC harbor, +22 m Sydney Harbour, or +798 m Alpine Lake Zell!)
     this._settleTimer += safeDt;
     const shouldSettleNow = this._settleTimer >= 0.9;
     if (shouldSettleNow) this._settleTimer = 0;
 
-    // Smooth crossfade: local water (0..18 km) -> global planetary water (12 km..1,500 km+)
-    const localOpacity = 1.0 - Cesium.Math.clamp((camAltM - 8000) / 14000, 0, 1);
-    const showLocal = localOpacity > 0.01;
+    // 3-Tier Seamless Crossfade:
+    //  Tier 1 (Local Z14, 4.6 km):  full 0..2.2 km -> smooth fade out 2.2..8.5 km
+    //  Tier 2 (Regional Z10, 68 km): smooth fade in 1.6..6.5 km -> smooth fade out 42..125 km
+    //  Tier 3 (Global Cube-Sphere): smooth fade in 38..118 km -> full to orbit
+    const localOpacity = 1.0 - smoothstep(2200, 8500, camAltM);
+    const showLocal = localOpacity > 0.008;
 
     for (const sheet of this.localSheets) {
       if (shouldSettleNow && sheet.settleRemaining > 0 && camAltM < 2500) {
@@ -1267,16 +1679,61 @@ export class WaterManager {
       u.u_opacity = localOpacity;
     }
 
-    // Update global planetary ocean & major lakes shell
+    // Update Tier 2 Regional Z10 sheet (bridges human <-> planetary water with zero clipping!)
+    if (this.regionalSheet) {
+      const regIn = smoothstep(1600, 6500, camAltM);
+      const regOut = 1.0 - smoothstep(42000, 125000, camAltM);
+      const regOpacity = regIn * regOut;
+      const showReg = regOpacity > 0.008;
+      this.regionalSheet.primitive.show = showReg;
+
+      if (showReg) {
+        const rs = this.regionalSheet;
+        // Gently lift regional water sheet above coarse mid-LOD ocean tiles as altitude grows
+        const regLiftM = smoothstep(2000, 95000, camAltM) * 1850.0;
+        Cesium.Matrix4.fromTranslation(
+          new Cesium.Cartesian3(rs.centerUp.x * regLiftM, rs.centerUp.y * regLiftM, rs.centerUp.z * regLiftM),
+          rs.primitive.modelMatrix
+        );
+
+        const cosLat = Math.max(0.15, Math.cos((rs.centerLat * Math.PI) / 180));
+        let dLon = camLonDeg - rs.centerLon;
+        if (dLon > 180) dLon -= 360;
+        if (dLon < -180) dLon += 360;
+        const camEast = dLon * 111320 * cosLat;
+        const camNorth = (camLatDeg - rs.centerLat) * 111320;
+        const camUp = Math.max(50, camAltM - (rs.baseH + regLiftM));
+
+        const ru = rs.material.uniforms;
+        ru.u_time = this._timeSec;
+        ru.u_windEast = wind.downwindEast;
+        ru.u_windNorth = wind.downwindNorth;
+        ru.u_windSpeedMs = wind.speedMs;
+        ru.u_sunEast = sE;
+        ru.u_sunNorth = sN;
+        ru.u_sunUp = sU;
+        ru.u_sunElev = sunElev;
+        ru.u_moonEast = mE;
+        ru.u_moonNorth = mN;
+        ru.u_moonUp = mU;
+        ru.u_camEast = camEast;
+        ru.u_camNorth = camNorth;
+        ru.u_camUp = camUp;
+        ru.u_playerSplash = 0.0;
+        ru.u_opacity = regOpacity;
+      }
+    }
+
+    // Update Tier 3 Global Planetary Ocean & Major Lakes Shell (fades in smoothly above 38 km)
     if (this.globalPrimitive && this.globalMaterial) {
-      const globalAlpha = Cesium.Math.clamp((camAltM - 10000) / 24000, 0, 1);
+      const globalAlpha = smoothstep(38000, 118000, camAltM);
       const showGlobal = globalAlpha > 0.008;
       this.globalPrimitive.show = showGlobal;
 
       if (showGlobal) {
-        // Lift gently above coarse orbital Google 3D tile ocean error (250 m -> 50 km),
+        // Lift smoothly above coarse orbital Google 3D tile ocean error (750 m -> 52 km),
         // staying safely BELOW the 82 km orbital cloud shell!
-        const liftT = Cesium.Math.clamp((camAltM - 45000) / 680000, 0, 1);
+        const liftT = smoothstep(38000, 720000, camAltM);
         const radialScale = 1.0 + liftT * 0.0078;
         Cesium.Matrix4.fromUniformScale(radialScale, this.globalPrimitive.modelMatrix);
 
