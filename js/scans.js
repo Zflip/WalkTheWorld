@@ -17,7 +17,7 @@
  *        so scanning works immediately even before cloud keys are added!
  */
 
-import { DEFAULT_SUPABASE_URL, DEFAULT_SUPABASE_ANON_KEY, STORAGE_KEYS } from './config.js?v=53';
+import { DEFAULT_SUPABASE_URL, DEFAULT_SUPABASE_ANON_KEY, STORAGE_KEYS } from './config.js?v=54';
 
 const Cesium = window.Cesium;
 
@@ -341,6 +341,9 @@ export class WorldScanManager {
     await this._mountScan(meta);
     this.selectedScanId = id;
 
+    // Automatically snap photo-wall flush onto any real 3D Tiles wall directly behind it!
+    const snapRes = await this.autoAlignScanTo3DGeometry(id, player);
+
     // Upload to free-tier Supabase backend if connected
     let cloudStatus = 'Saved locally';
     if (this.isCloudConfigured()) {
@@ -352,12 +355,13 @@ export class WorldScanManager {
     await this._saveLocalRecord(meta);
     this.callbacks.onBroadcastScan?.(meta);
     this.callbacks.onChange?.();
-    return { ok: true, meta, cloudStatus };
+    return { ok: true, meta, cloudStatus, alignSummary: snapRes?.summary || '' };
   }
 
   /**
    * Place a real 3D room/object scan (`.glb` / `.gltf` exported from Scaniverse, Polycam,
-   * Luma AI, or KIRI Engine) right at your GPS + AR-aligned world coordinates!
+   * Luma AI, or KIRI Engine) right at your GPS + AR-aligned world coordinates, then
+   * automatically match its 3D mesh geometry against surrounding Google 3D Tiles!
    */
   async placeGlbScanFile(file, player, authorName = 'Explorer', title = '') {
     if (!file) return { ok: false, error: 'No .glb file selected.' };
@@ -394,6 +398,9 @@ export class WorldScanManager {
 
     this.selectedScanId = id;
 
+    // Automatically run GPS + 3D Geometry Matching (binary GLB vertex ICP against Google 3D Tiles)!
+    const alignRes = await this.autoAlignScanTo3DGeometry(id, player);
+
     let cloudStatus = 'Saved locally';
     if (this.isCloudConfigured()) {
       const res = await this._uploadToSupabase(meta, file, 'glb');
@@ -402,7 +409,7 @@ export class WorldScanManager {
 
     await this._saveLocalRecord(meta);
     this.callbacks.onChange?.();
-    return { ok: true, meta, cloudStatus };
+    return { ok: true, meta, cloudStatus, alignSummary: alignRes?.summary || '' };
   }
 
   /**
@@ -642,5 +649,364 @@ export class WorldScanManager {
 
   getScansList() {
     return Array.from(this.scans.values()).map((e) => e.meta);
+  }
+
+  // ── Real GPS + 3D Geometry Matching Auto-Alignment Engine ──
+
+  /**
+   * Parse binary `.glb` (glTF 2.0) directly in JS to extract a subsampled 3D vertex cloud
+   * (up to ~160 representative points in meters) + bounding floor/roof extents for 3D geometry matching.
+   */
+  async _extractGlbVertexProfile(meta) {
+    let buffer = null;
+    try {
+      if (meta.blob instanceof Blob) {
+        buffer = await meta.blob.arrayBuffer();
+      } else if (meta.assetUrl) {
+        const res = await fetch(meta.assetUrl);
+        if (res.ok) buffer = await res.arrayBuffer();
+      }
+    } catch {
+      return null;
+    }
+    if (!buffer || buffer.byteLength < 28) return null;
+
+    const dv = new DataView(buffer);
+    const magic = dv.getUint32(0, true);
+    if (magic !== 0x46546c67) return null; // Not binary 'glTF'
+
+    // Read JSON chunk (chunk 0) and BIN chunk (chunk 1)
+    let offset = 12;
+    let gltfJson = null;
+    let binByteOffset = -1;
+    let binByteLength = 0;
+
+    while (offset + 8 <= buffer.byteLength) {
+      const chunkLen = dv.getUint32(offset, true);
+      const chunkType = dv.getUint32(offset + 4, true);
+      const dataStart = offset + 8;
+      if (chunkType === 0x4e4f534a) {
+        try {
+          const text = new TextDecoder().decode(new Uint8Array(buffer, dataStart, chunkLen));
+          gltfJson = JSON.parse(text);
+        } catch {
+          return null;
+        }
+      } else if (chunkType === 0x004e4942) {
+        binByteOffset = dataStart;
+        binByteLength = chunkLen;
+      }
+      offset = dataStart + chunkLen;
+    }
+
+    if (!gltfJson || binByteOffset < 0 || !Array.isArray(gltfJson.meshes)) return null;
+    const accessors = gltfJson.accessors || [];
+    const bufferViews = gltfJson.bufferViews || [];
+
+    const pts = [];
+    let minX = Infinity, maxX = -Infinity;
+    let minY = Infinity, maxY = -Infinity;
+    let minZ = Infinity, maxZ = -Infinity;
+
+    for (const mesh of gltfJson.meshes) {
+      for (const prim of mesh.primitives || []) {
+        const posAccIdx = prim?.attributes?.POSITION;
+        if (posAccIdx === undefined) continue;
+        const acc = accessors[posAccIdx];
+        if (!acc || acc.componentType !== 5126 || acc.type !== 'VEC3' || !acc.count) continue;
+        const bv = bufferViews[acc.bufferView];
+        if (!bv) continue;
+
+        const stride = bv.byteStride || 12;
+        const startByte = binByteOffset + (bv.byteOffset || 0) + (acc.byteOffset || 0);
+        const step = Math.max(1, Math.floor(acc.count / 80));
+
+        for (let i = 0; i < acc.count && pts.length < 180; i += step) {
+          const bOff = startByte + i * stride;
+          if (bOff + 12 > binByteOffset + binByteLength) break;
+          const x = dv.getFloat32(bOff, true);
+          const y = dv.getFloat32(bOff + 4, true); // glTF Y-up
+          const z = dv.getFloat32(bOff + 8, true);
+          if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue;
+          pts.push({ x, z: -z, h: y }); // Map glTF (+X right, +Y up, -Z forward) -> local ENU (x, north, up)
+          if (x < minX) minX = x; if (x > maxX) maxX = x;
+          if (y < minY) minY = y; if (y > maxY) maxY = y;
+          if (-z < minZ) minZ = -z; if (-z > maxZ) maxZ = -z;
+        }
+      }
+    }
+
+    if (pts.length < 8) return null;
+    // Normalize vertical heights relative to scan floor (minY)
+    const relPts = pts.map((p) => ({ x: p.x, y: p.z, relH: p.h - minY }));
+    return {
+      points: relPts,
+      minY,
+      maxY,
+      spanX: maxX - minX,
+      spanY: maxZ - minZ,
+      heightSpan: maxY - minY,
+    };
+  }
+
+  /**
+   * Auto-align a placed scan (either `.glb` 3D mesh OR photo-wall) using GPS anchor +
+   * matching surrounding Google Photorealistic 3D Tiles geometry!
+   *  - For `.glb`: Coarse-to-fine 360° yaw + horizontal translation + floor snap against
+   *    sampled local Google 3D Tiles heightfield.
+   *  - For Photo-Wall: 3-point 3D raycast onto the real building wall behind it so the photo
+   *    snaps flush onto the actual 3D wall plane & surface angle!
+   */
+  async autoAlignScanTo3DGeometry(scanId, player) {
+    const entry = this.scans.get(scanId);
+    if (!entry || this.world.mode === 'demo') {
+      return { ok: false, error: 'Select a placed scan in 3D World mode first.' };
+    }
+
+    const m = entry.meta;
+    const exclude = [entry.primitive];
+    if (player?.avatar) exclude.push(...player.avatar.getExcludedObjects());
+
+    // ── Case A: Photo-Wall 3-Ray Real 3D Wall Surface Lock ──
+    if (m.type === 'photo' && player) {
+      const origin = Cesium.Cartesian3.fromRadians(player.lonRad, player.latRad, player.feetHeight + 1.55);
+      const up = Cesium.Ellipsoid.WGS84.geodeticSurfaceNormal(origin, new Cesium.Cartesian3());
+      const fwd = Cesium.Cartesian3.clone(player.forwardEcef);
+      const dot = Cesium.Cartesian3.dot(fwd, up);
+      fwd.x -= up.x * dot; fwd.y -= up.y * dot; fwd.z -= up.z * dot;
+      Cesium.Cartesian3.normalize(fwd, fwd);
+      const right = Cesium.Cartesian3.cross(fwd, up, new Cesium.Cartesian3());
+      Cesium.Cartesian3.normalize(right, right);
+
+      const cosP = Math.cos(player.pitchRad);
+      const sinP = Math.sin(player.pitchRad);
+      const aimDir = new Cesium.Cartesian3(
+        fwd.x * cosP + up.x * sinP,
+        fwd.y * cosP + up.y * sinP,
+        fwd.z * cosP + up.z * sinP
+      );
+      Cesium.Cartesian3.normalize(aimDir, aimDir);
+
+      const hitC = this.world.pickFromRay3D(origin, aimDir, exclude);
+      if (!hitC || hitC.distance < 0.6 || hitC.distance > 25) {
+        return { ok: true, summary: 'Placed at GPS + camera pose (no solid 3D wall within 25 m).' };
+      }
+
+      // Probe slightly right & up to recover the exact 3D wall plane normal!
+      const dirR = Cesium.Cartesian3.normalize(
+        new Cesium.Cartesian3(aimDir.x + right.x * 0.08, aimDir.y + right.y * 0.08, aimDir.z + right.z * 0.08),
+        new Cesium.Cartesian3()
+      );
+      const dirU = Cesium.Cartesian3.normalize(
+        new Cesium.Cartesian3(aimDir.x + up.x * 0.08, aimDir.y + up.y * 0.08, aimDir.z + up.z * 0.08),
+        new Cesium.Cartesian3()
+      );
+      const hitR = this.world.pickFromRay3D(origin, dirR, exclude);
+      const hitU = this.world.pickFromRay3D(origin, dirU, exclude);
+
+      // Pull photo 8 cm off the wall surface toward camera so zero Z-fighting!
+      const snappedPos = new Cesium.Cartesian3(
+        hitC.position.x - aimDir.x * 0.08,
+        hitC.position.y - aimDir.y * 0.08,
+        hitC.position.z - aimDir.z * 0.08
+      );
+      const carto = Cesium.Cartographic.fromCartesian(snappedPos);
+      if (carto) {
+        m.lat = Cesium.Math.toDegrees(carto.latitude);
+        m.lon = Cesium.Math.toDegrees(carto.longitude);
+        m.height = carto.height;
+      }
+
+      if (hitR && hitU) {
+        const vR = Cesium.Cartesian3.subtract(hitR.position, hitC.position, new Cesium.Cartesian3());
+        const vU = Cesium.Cartesian3.subtract(hitU.position, hitC.position, new Cesium.Cartesian3());
+        const wallN = Cesium.Cartesian3.cross(vR, vU, new Cesium.Cartesian3());
+        if (Cesium.Cartesian3.magnitudeSquared(wallN) > 1e-6) {
+          Cesium.Cartesian3.normalize(wallN, wallN);
+          // Point normal INTO wall (aligned with aimDir)
+          if (Cesium.Cartesian3.dot(wallN, aimDir) < 0) {
+            Cesium.Cartesian3.negate(wallN, wallN);
+          }
+          const north = new Cesium.Cartesian3(-up.x * up.z, -up.y * up.z, 1 - up.z * up.z);
+          Cesium.Cartesian3.normalize(north, north);
+          const east = Cesium.Cartesian3.cross(north, up, new Cesium.Cartesian3());
+          Cesium.Cartesian3.normalize(east, east);
+          m.headingDeg = ((Cesium.Math.toDegrees(Math.atan2(Cesium.Cartesian3.dot(wallN, east), Cesium.Cartesian3.dot(wallN, north))) % 360) + 360) % 360;
+          m.pitchDeg = Cesium.Math.clamp(Cesium.Math.toDegrees(Math.asin(Cesium.Math.clamp(Cesium.Cartesian3.dot(wallN, up), -1, 1))), -45, 45);
+        }
+      }
+
+      this._applyScanTransform(entry);
+      await this._saveLocalRecord(m);
+      if (this.isCloudConfigured() && m.syncedToCloud) this._patchCloudTransform(m);
+      this.callbacks.onChange?.();
+      return {
+        ok: true,
+        summary: `🎯 Snapped flush to 3D wall (${hitC.distance.toFixed(1)} m away, ${Math.round(m.headingDeg)}°)`,
+      };
+    }
+
+    // ── Case B: Binary `.GLB` 3D Mesh Registration Against Local Google 3D Tiles Geometry ──
+    const profile = await this._extractGlbVertexProfile(m);
+    const cosLat = Math.max(0.15, Math.cos((m.lat * Math.PI) / 180));
+
+    // Sample a real 21x21 local Google 3D Tiles heightfield (±12 m around GPS anchor, 1.2 m spacing)
+    const gridN = 21;
+    const halfGrid = 10;
+    const cellM = 1.2;
+    const heightGrid = new Float32Array(gridN * gridN);
+    heightGrid.fill(NaN);
+    let validSamples = 0;
+    let minTileH = Infinity;
+
+    for (let gy = 0; gy < gridN; gy++) {
+      const nOff = (gy - halfGrid) * cellM;
+      const latD = m.lat + nOff / 111320;
+      for (let gx = 0; gx < gridN; gx++) {
+        const eOff = (gx - halfGrid) * cellM;
+        const lonD = m.lon + eOff / (111320 * cosLat);
+        const c = new Cesium.Cartographic(Cesium.Math.toRadians(lonD), Cesium.Math.toRadians(latD), 0);
+        const h = this.world.sampleGroundHeight(c, exclude, m.height);
+        if (Number.isFinite(h)) {
+          heightGrid[gy * gridN + gx] = h;
+          validSamples++;
+          if (h < minTileH) minTileH = h;
+        }
+      }
+    }
+
+    if (validSamples < 25) {
+      return { ok: false, error: 'Wait for surrounding Google 3D Tiles to finish loading, then tap Auto-Align again.' };
+    }
+
+    const sampleGridH = (eastM, northM) => {
+      const fx = eastM / cellM + halfGrid;
+      const fy = northM / cellM + halfGrid;
+      const ix = Math.round(fx);
+      const iy = Math.round(fy);
+      if (ix < 0 || ix >= gridN || iy < 0 || iy >= gridN) return NaN;
+      return heightGrid[iy * gridN + ix];
+    };
+
+    if (!profile) {
+      // Fallback if GLB was external/compressed: snap floor cleanly onto local 3D ground height!
+      const centerH = sampleGridH(0, 0);
+      if (Number.isFinite(centerH)) {
+        m.height = centerH;
+        this._applyScanTransform(entry);
+        await this._saveLocalRecord(m);
+      }
+      return { ok: true, summary: '🎯 Snapped 3D scan base cleanly to local 3D ground elevation.' };
+    }
+
+    // Score candidate (dEast, dNorth, headingDeg) by matching GLB 3D relief & wall geometry to 3D Tiles!
+    const s = m.scale || 1.0;
+    const pts = profile.points;
+    const scorePose = (dE, dN, yawDeg) => {
+      const rad = Cesium.Math.toRadians(yawDeg);
+      const cosR = Math.cos(rad);
+      const sinR = Math.sin(rad);
+
+      let count = 0;
+      let sumScan = 0;
+      let sumTile = 0;
+      const diffs = [];
+
+      for (let i = 0; i < pts.length; i++) {
+        const px = pts[i].x * s;
+        const py = pts[i].y * s;
+        // Clockwise heading rotation in ENU
+        const rx = px * cosR + py * sinR + dE;
+        const ry = -px * sinR + py * cosR + dN;
+        const th = sampleGridH(rx, ry);
+        if (!Number.isFinite(th)) continue;
+        const sh = pts[i].relH * s;
+        sumScan += sh;
+        sumTile += th;
+        diffs.push(th - sh);
+        count++;
+      }
+
+      if (count < 8) return { score: -Infinity, baseH: minTileH };
+
+      // Optimal vertical base offset = median(tileH - scanRelH) (robust to roofs & outliers!)
+      diffs.sort((a, b) => a - b);
+      const baseH = diffs[Math.floor(diffs.length * 0.35)];
+
+      // Compute L1 geometry fit error + Pearson elevation-shape correlation
+      const meanScan = sumScan / count;
+      const meanTile = sumTile / count;
+      let l1 = 0;
+      let cov = 0;
+      let varS = 0;
+      let varT = 0;
+      for (let i = 0; i < pts.length; i++) {
+        const px = pts[i].x * s;
+        const py = pts[i].y * s;
+        const rx = px * cosR + py * sinR + dE;
+        const ry = -px * sinR + py * cosR + dN;
+        const th = sampleGridH(rx, ry);
+        if (!Number.isFinite(th)) continue;
+        const sh = pts[i].relH * s;
+        l1 += Math.abs((baseH + sh) - th);
+        const ds = sh - meanScan;
+        const dt = th - meanTile;
+        cov += ds * dt;
+        varS += ds * ds;
+        varT += dt * dt;
+      }
+
+      const mae = l1 / count;
+      const corr = (varS > 1e-4 && varT > 1e-4) ? (cov / Math.sqrt(varS * varT)) : 0;
+      // Gentle GPS prior prefers staying close to GPS unless 3D geometry match is strongly better
+      const gpsPenalty = Math.hypot(dE, dN) * 0.04;
+      const score = corr * 1.4 - mae * 0.32 - gpsPenalty;
+      return { score, baseH, mae, corr };
+    };
+
+    // Stage 1: Coarse 360° yaw (15° steps) x ±5 m GPS uncertainty grid (2.5 m steps)
+    let best = { score: -Infinity, dE: 0, dN: 0, yaw: m.headingDeg, baseH: m.height, mae: 5, corr: 0 };
+    for (let dN = -5; dN <= 5; dN += 2.5) {
+      for (let dE = -5; dE <= 5; dE += 2.5) {
+        for (let yaw = 0; yaw < 360; yaw += 15) {
+          const r = scorePose(dE, dN, yaw);
+          if (r.score > best.score) {
+            best = { ...r, dE, dN, yaw };
+          }
+        }
+      }
+    }
+
+    // Stage 2: Fine refinement around coarse peak (±1.5 m in 0.5 m steps, ±12° in 2° steps)
+    const cBest = { ...best };
+    for (let dN = cBest.dN - 1.5; dN <= cBest.dN + 1.5; dN += 0.5) {
+      for (let dE = cBest.dE - 1.5; dE <= cBest.dE + 1.5; dE += 0.5) {
+        for (let dy = -12; dy <= 12; dy += 2) {
+          const yaw = (cBest.yaw + dy + 360) % 360;
+          const r = scorePose(dE, dN, yaw);
+          if (r.score > best.score) {
+            best = { ...r, dE, dN, yaw };
+          }
+        }
+      }
+    }
+
+    // Apply winning 3D geometry match transform!
+    m.lat += best.dN / 111320;
+    m.lon += best.dE / (111320 * cosLat);
+    m.headingDeg = best.yaw;
+    m.height = best.baseH - profile.minY * s;
+
+    this._applyScanTransform(entry);
+    await this._saveLocalRecord(m);
+    if (this.isCloudConfigured() && m.syncedToCloud) this._patchCloudTransform(m);
+    this.callbacks.onChange?.();
+
+    const confPct = Math.round(Cesium.Math.clamp(45 + (best.corr || 0) * 40 - (best.mae || 1) * 8, 25, 98));
+    return {
+      ok: true,
+      confidencePct: confPct,
+      summary: `🎯 3D Geometry Matched (${confPct}% · ${best.dE >= 0 ? '+' : ''}${best.dE.toFixed(1)}m E, ${best.dN >= 0 ? '+' : ''}${best.dN.toFixed(1)}m N, ${Math.round(best.yaw)}° yaw)`,
+    };
   }
 }

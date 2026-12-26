@@ -9,22 +9,22 @@ import {
   DEMO_ORIGIN,
   PRESET_LOCATIONS,
   STORAGE_KEYS,
-} from './config.js?v=53';
-import { WorldManager } from './world.js?v=53';
-import { HumanAvatar } from './avatar.js?v=53';
-import { PlayerController } from './player.js?v=53';
-import { InputController } from './controls.js?v=53';
-import { WeatherManager } from './weather.js?v=53';
-import { WaterManager } from './water.js?v=53';
-import { MultiplayerManager, PLAYER_COLORS } from './multiplayer.js?v=53';
-import { CountryBordersManager } from './borders.js?v=53';
-import { VehicleManager } from './vehicles.js?v=53';
-import { BoatManager } from './boats.js?v=53';
-import { CombatManager } from './combat.js?v=53';
-import { PlanetaryOverlaysManager } from './overlays.js?v=53';
-import { SoundEngine } from './audio.js?v=53';
-import { ARCameraManager } from './ar-camera.js?v=53';
-import { WorldScanManager, SUPABASE_SETUP_SQL } from './scans.js?v=53';
+} from './config.js?v=54';
+import { WorldManager } from './world.js?v=54';
+import { HumanAvatar } from './avatar.js?v=54';
+import { PlayerController } from './player.js?v=54';
+import { InputController } from './controls.js?v=54';
+import { WeatherManager } from './weather.js?v=54';
+import { WaterManager } from './water.js?v=54';
+import { MultiplayerManager, PLAYER_COLORS } from './multiplayer.js?v=54';
+import { CountryBordersManager } from './borders.js?v=54';
+import { VehicleManager } from './vehicles.js?v=54';
+import { BoatManager } from './boats.js?v=54';
+import { CombatManager } from './combat.js?v=54';
+import { PlanetaryOverlaysManager } from './overlays.js?v=54';
+import { SoundEngine } from './audio.js?v=54';
+import { ARCameraManager } from './ar-camera.js?v=54';
+import { WorldScanManager, SUPABASE_SETUP_SQL } from './scans.js?v=54';
 
 const Cesium = window.Cesium;
 
@@ -185,6 +185,7 @@ class WalkTheWorldApp {
     this.elArHeadLabel = document.getElementById('arHeadLabel');
     this.btnArDown = document.getElementById('btnArDown');
     this.btnArUp = document.getElementById('btnArUp');
+    this.btnArAutoAlign = document.getElementById('btnArAutoAlign');
     this.btnArStampWall = document.getElementById('btnArStampWall');
     this.btnArOpenScans = document.getElementById('btnArOpenScans');
 
@@ -198,6 +199,7 @@ class WalkTheWorldApp {
     this.inputScanPhotoFile = document.getElementById('inputScanPhotoFile');
     this.inputScanGlbFile = document.getElementById('inputScanGlbFile');
     this.elScanAdjustBox = document.getElementById('scanAdjustBox');
+    this.btnAutoAlignScan = document.getElementById('btnAutoAlignScan');
     this.btnDeleteSelectedScan = document.getElementById('btnDeleteSelectedScan');
     this.elScanCountLabel = document.getElementById('scanCountLabel');
     this.elScanList = document.getElementById('scanList');
@@ -278,6 +280,7 @@ class WalkTheWorldApp {
     });
     this.btnArDown?.addEventListener('click', () => this.arCamera.nudgeHeight(-0.4));
     this.btnArUp?.addEventListener('click', () => this.arCamera.nudgeHeight(0.4));
+    this.btnArAutoAlign?.addEventListener('click', () => this._handleArAutoAlign());
     this.btnArStampWall?.addEventListener('click', () => this._handleStampCameraWall());
     this.btnArOpenScans?.addEventListener('click', () => this.openScanModal());
 
@@ -321,6 +324,7 @@ class WalkTheWorldApp {
         this.audio.playToggle(true);
       }
     });
+    this.btnAutoAlignScan?.addEventListener('click', () => this._handleAutoAlignSelectedScan());
     this.btnDeleteSelectedScan?.addEventListener('click', () => {
       if (this.scans.selectedScanId) {
         this.scans.deleteScan(this.scans.selectedScanId);
@@ -814,6 +818,38 @@ class WalkTheWorldApp {
     this.elScanFeedback.classList.remove('hidden');
   }
 
+  async _handleArAutoAlign() {
+    if (!this.arCamera.isActive()) return;
+    if (this.btnArAutoAlign) this.btnArAutoAlign.disabled = true;
+    this._setStatusToast('🎯 Matching live camera view to 3D building geometry...', false);
+    const res = await this.arCamera.autoAlignTo3DGeometry((msg) => this._setStatusToast(msg, false));
+    if (this.btnArAutoAlign) this.btnArAutoAlign.disabled = false;
+
+    if (!res.ok) {
+      this._setStatusToast(res.error, false);
+    } else {
+      if (this.elArHeadLabel) this.elArHeadLabel.textContent = `${res.headingOffsetDeg}°`;
+      this.audio.playTeleport();
+      this._setStatusToast(
+        `🎯 Auto-Aligned! Matched 3D geometry (${res.deltaDeg >= 0 ? '+' : ''}${res.deltaDeg}° · ${res.confidencePct}% match)`,
+        false
+      );
+    }
+    setTimeout(() => { if (!this.player.landingState) this._setStatusToast(null); }, 3400);
+  }
+
+  async _handleAutoAlignSelectedScan() {
+    if (!this.scans.selectedScanId) return;
+    this._showScanFeedback('🎯 Matching scan 3D geometry against surrounding Google 3D Tiles...');
+    const res = await this.scans.autoAlignScanTo3DGeometry(this.scans.selectedScanId, this.player);
+    if (!res.ok) {
+      this._showScanFeedback(res.error);
+      return;
+    }
+    this.audio.playTeleport();
+    this._showScanFeedback(res.summary);
+  }
+
   async _handleStampCameraWall() {
     const title = this.inputScanTitle?.value || '';
     const res = await this.scans.captureCameraPhotoPanel(this.player, this.multiplayer.playerName, null, title);
@@ -824,10 +860,11 @@ class WalkTheWorldApp {
       return;
     }
     this.audio.playToggle(true);
-    const msg = `📸 Stamped "${res.meta.title}" into 3D world (${res.cloudStatus})`;
+    const detail = res.alignSummary ? ` · ${res.alignSummary}` : '';
+    const msg = `📸 Stamped "${res.meta.title}" (${res.cloudStatus})${detail}`;
     this._showScanFeedback(msg);
     this._setStatusToast(msg, false);
-    setTimeout(() => { if (!this.player.landingState) this._setStatusToast(null); }, 2800);
+    setTimeout(() => { if (!this.player.landingState) this._setStatusToast(null); }, 3200);
   }
 
   async _handlePhotoFileUpload(file) {
@@ -854,7 +891,7 @@ class WalkTheWorldApp {
   }
 
   async _handleGlbFileUpload(file) {
-    this._showScanFeedback(`📦 Loading 3D scan "${file.name}"...`);
+    this._showScanFeedback(`📦 Loading & auto-aligning "${file.name}" to GPS + 3D geometry...`);
     const title = this.inputScanTitle?.value || '';
     const res = await this.scans.placeGlbScanFile(file, this.player, this.multiplayer.playerName, title);
     if (!res.ok) {
@@ -862,7 +899,8 @@ class WalkTheWorldApp {
       return;
     }
     this.audio.playTeleport();
-    this._showScanFeedback(`📦 Placed 3D Scan "${res.meta.title}" (${res.cloudStatus}) — use Fine-Tune below to align!`);
+    const extra = res.alignSummary ? ` · ${res.alignSummary}` : '';
+    this._showScanFeedback(`📦 Placed "${res.meta.title}" (${res.cloudStatus})${extra}`);
   }
 
   _syncScanUI() {

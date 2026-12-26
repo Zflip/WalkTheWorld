@@ -408,4 +408,158 @@ export class ARCameraManager {
       hasCompass: this.rawHeadingDeg !== null,
     };
   }
+
+  /**
+   * Compute a fast 128x72 Sobel edge-magnitude map from any HTMLVideoElement or HTMLCanvasElement.
+   * Extracts building rooflines, wall corners, window frames & horizon silhouettes for
+   * visual camera-to-3D-geometry auto-alignment!
+   */
+  _computeSobelEdgeMap(sourceEl, w = 128, h = 72) {
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    try {
+      ctx.drawImage(sourceEl, 0, 0, w, h);
+    } catch {
+      return null;
+    }
+    const px = ctx.getImageData(0, 0, w, h).data;
+    const gray = new Float32Array(w * h);
+    for (let i = 0; i < w * h; i++) {
+      const i4 = i * 4;
+      gray[i] = px[i4] * 0.299 + px[i4 + 1] * 0.587 + px[i4 + 2] * 0.114;
+    }
+
+    const edges = new Float32Array(w * h);
+    let sumSq = 0;
+    for (let y = 1; y < h - 1; y++) {
+      for (let x = 1; x < w - 1; x++) {
+        const tl = gray[(y - 1) * w + (x - 1)];
+        const tc = gray[(y - 1) * w + x];
+        const tr = gray[(y - 1) * w + (x + 1)];
+        const ml = gray[y * w + (x - 1)];
+        const mr = gray[y * w + (x + 1)];
+        const bl = gray[(y + 1) * w + (x - 1)];
+        const bc = gray[(y + 1) * w + x];
+        const br = gray[(y + 1) * w + (x + 1)];
+        const gx = -tl + tr - 2 * ml + 2 * mr - bl + br;
+        const gy = -tl - 2 * tc - tr + bl + 2 * bc + br;
+        const mag = Math.hypot(gx, gy);
+        // Emphasize strong architectural edges (suppress flat noise)
+        const v = mag > 26 ? Math.min(255, mag) : 0;
+        edges[y * w + x] = v;
+        sumSq += v * v;
+      }
+    }
+
+    // Light 3x3 dilation so slightly offset building edges still create a smooth correlation peak
+    const blurred = new Float32Array(w * h);
+    let bSumSq = 0;
+    for (let y = 1; y < h - 1; y++) {
+      for (let x = 1; x < w - 1; x++) {
+        const idx = y * w + x;
+        const v =
+          edges[idx] * 0.40 +
+          (edges[idx - 1] + edges[idx + 1] + edges[idx - w] + edges[idx + w]) * 0.12 +
+          (edges[idx - w - 1] + edges[idx - w + 1] + edges[idx + w - 1] + edges[idx + w + 1]) * 0.03;
+        blurred[idx] = v;
+        bSumSq += v * v;
+      }
+    }
+
+    return { data: blurred, norm: Math.sqrt(Math.max(1e-6, bSumSq)), w, h };
+  }
+
+  _scoreEdgeMatch(edgeA, edgeB) {
+    if (!edgeA || !edgeB || edgeA.data.length !== edgeB.data.length) return 0;
+    const a = edgeA.data;
+    const b = edgeB.data;
+    let dot = 0;
+    for (let i = 0; i < a.length; i++) {
+      dot += a[i] * b[i];
+    }
+    return dot / (edgeA.norm * edgeB.norm);
+  }
+
+  /**
+   * Real Visual Auto-Alignment:
+   *  1. Locks/refreshes GPS position & ground height.
+   *  2. Extracts Sobel architectural edges from the live rear camera frame.
+   *  3. Sweeps candidate 3D camera headings (coarse ±24° every 3°, then fine ±3° every 1°)
+   *     against freshly rendered Cesium 3D Tiles frames to maximize real-world-to-3D edge overlap!
+   */
+  async autoAlignTo3DGeometry(onProgress = null) {
+    if (!this.active || !this.elVideo || this.elVideo.videoWidth === 0) {
+      return { ok: false, error: 'Turn on Phone Camera AR Mode first so the camera can see surrounding 3D buildings.' };
+    }
+
+    onProgress?.('Locking GPS & extracting camera edges...');
+    // Refresh ground lock at current GPS spot first
+    this._applyCalibratedGpsPosition(true);
+
+    const camEdges = this._computeSobelEdgeMap(this.elVideo, 128, 72);
+    if (!camEdges || camEdges.norm < 80) {
+      return { ok: false, error: 'Point your camera at clear building outlines, walls, or rooflines and try again.' };
+    }
+
+    const viewer = this.world.viewer;
+    const baseOffset = this.headingOffsetDeg;
+    const origFwd = Cesium.Cartesian3.clone(this.player.forwardEcef);
+    const origPitch = this.player.pitchRad;
+    const origOpacity = this.elViewport ? this.elViewport.style.opacity : '0.5';
+
+    // Temporarily render Cesium at 100% opacity off-eye for clean edge sampling
+    const evaluateDeltaHeading = (deltaDeg) => {
+      const deltaRad = Cesium.Math.toRadians(deltaDeg);
+      // Rotate from original heading cleanly around local Up
+      Cesium.Cartesian3.clone(origFwd, this.player.forwardEcef);
+      this.player.pitchRad = origPitch;
+      this.player.addLookDelta(deltaRad, 0);
+      this.player._applyCamera(0, 0);
+      viewer.scene.render();
+      const simEdges = this._computeSobelEdgeMap(viewer.canvas, 128, 72);
+      return this._scoreEdgeMatch(camEdges, simEdges);
+    };
+
+    let bestDelta = 0;
+    let bestScore = -1;
+
+    // Coarse pass: ±24° in 3° increments (17 samples — catches typical compass drift!)
+    onProgress?.('Matching camera view to 3D building geometry (coarse)...');
+    for (let d = -24; d <= 24; d += 3) {
+      const sc = evaluateDeltaHeading(d);
+      if (sc > bestScore) {
+        bestScore = sc;
+        bestDelta = d;
+      }
+    }
+
+    // Fine pass: ±3° around coarse peak in 1° increments
+    onProgress?.('Refining 3D geometry match (fine 1°)...');
+    const coarsePeak = bestDelta;
+    for (let d = coarsePeak - 3; d <= coarsePeak + 3; d += 1) {
+      const sc = evaluateDeltaHeading(d);
+      if (sc > bestScore) {
+        bestScore = sc;
+        bestDelta = d;
+      }
+    }
+
+    // Commit winning heading offset & restore viewport opacity
+    this.setHeadingOffset(baseOffset + bestDelta);
+    Cesium.Cartesian3.clone(origFwd, this.player.forwardEcef);
+    this.player.pitchRad = origPitch;
+    this.player.addLookDelta(Cesium.Math.toRadians(bestDelta), 0);
+    this.player._applyCamera(0, 0);
+    if (this.elViewport) this.elViewport.style.opacity = origOpacity;
+
+    const confidencePct = Math.round(Cesium.Math.clamp(bestScore * 145, 18, 99));
+    return {
+      ok: true,
+      deltaDeg: bestDelta,
+      headingOffsetDeg: Math.round(this.headingOffsetDeg),
+      confidencePct,
+    };
+  }
 }
