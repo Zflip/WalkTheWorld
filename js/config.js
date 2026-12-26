@@ -64,6 +64,10 @@ export function formatSpeedKmh(kmh) {
 export const DEFAULT_CESIUM_ION_TOKEN =
   'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJub25jZSI6IkNwUHo4MzdKc1NFdmRnX3MiLCJqdGkiOiJiMzFiZTNiNC0yNmUzLTQwNWItOTc2Ni05NGVmNjY4NjNmMTMiLCJpZCI6NTc0MDU0LCJzdWIiOiJ6ZmxpcCIsImlzcyI6Imh0dHBzOi8vYXBpLmNlc2l1bS5jb20iLCJhdWQiOiJXYWxrVGhlV29ybGQiLCJpYXQiOjE3OTgwNjUzNzZ9.MuCnxINkzjsPyXBKzuqPfMvRVvY4yfCaz_Es6trAdpM';
 
+// Optional free-tier Supabase backend for persistent worldwide 3D scans & photoscans
+export const DEFAULT_SUPABASE_URL = '';
+export const DEFAULT_SUPABASE_ANON_KEY = '';
+
 export const STORAGE_KEYS = {
   GOOGLE_API_KEY: 'walktheworld_google_api_key',
   CESIUM_ION_TOKEN: 'walktheworld_cesium_ion_token',
@@ -75,6 +79,8 @@ export const STORAGE_KEYS = {
   CLOUD_PRECIP_COLORS: 'walktheworld_cloud_precip_colors',
   GRAY_ZONES: 'walktheworld_gray_zones',
   AUDIO_MUTED: 'walktheworld_audio_muted',
+  SUPABASE_URL: 'walktheworld_supabase_url',
+  SUPABASE_ANON_KEY: 'walktheworld_supabase_anon_key',
 };
 
 export const DEMO_ORIGIN = {

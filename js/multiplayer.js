@@ -12,8 +12,8 @@
  *   - Automatic Last Will & Testament (LWT) disconnect cleanup + stale timeout
  */
 
-import { HumanAvatar } from './avatar.js?v=51';
-import { formatLength } from './config.js?v=51';
+import { HumanAvatar } from './avatar.js?v=53';
+import { formatLength } from './config.js?v=53';
 
 const Cesium = window.Cesium;
 
@@ -402,7 +402,7 @@ export class MultiplayerManager {
   }
 
   /**
-   * Immediately transmit a physics-based melee hit to another online player.
+   * Immediately transmit a physics-based melee/gunshot hit to another online player.
    */
   sendCombatHit(targetId, hitPayload) {
     if (!this.client.connected || !targetId) return;
@@ -415,6 +415,16 @@ export class MultiplayerManager {
       ...hitPayload,
     });
     this.client.publish(topic, msg);
+  }
+
+  /**
+   * Share a lightweight captured photo-wall scan live to other explorers in the public world.
+   */
+  broadcastWorldScan(meta) {
+    if (!this.client.connected || !meta || meta.type !== 'photo') return;
+    if (!meta.assetUrl || meta.assetUrl.length > 90000) return;
+    const topic = `${TOPIC_PREFIX}/${this.roomCode}/scan`;
+    this.client.publish(topic, JSON.stringify({ t: 'scan', from: this.playerId, meta }));
   }
 
   _handleMessage(topic, rawPayload) {
@@ -431,6 +441,14 @@ export class MultiplayerManager {
     if (data.t === 'hit') {
       if (data.to === this.playerId && data.from !== this.playerId) {
         this.callbacks.onCombatHit?.(data);
+      }
+      return;
+    }
+
+    // Handle live world photo-wall scans shared by nearby players
+    if (data.t === 'scan') {
+      if (data.from !== this.playerId && data.meta) {
+        this.callbacks.onPeerScan?.(data.meta);
       }
       return;
     }
