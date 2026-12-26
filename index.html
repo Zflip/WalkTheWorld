@@ -12,7 +12,7 @@
 
   <!-- CesiumJS 1.128.0 CDN (Official Google Photorealistic 3D Tiles support) -->
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/cesium@1.128.0/Build/Cesium/Widgets/widgets.css" />
-  <link rel="stylesheet" href="./styles.css?v=55" />
+  <link rel="stylesheet" href="./styles.css?v=59" />
 </head>
 <body>
   <!-- Live Phone Rear Camera Feed (shown behind 50% transparent 3D world in AR Mode) -->
@@ -89,6 +89,9 @@
     </div>
 
     <div class="hud-group hud-right">
+      <button id="btnFpvDrone" class="hud-icon-btn" type="button" title="Launch Realistic FPV Drone (U)">
+        <span>🛸</span>
+      </button>
       <button id="btnGraffitiMode" class="hud-icon-btn" type="button" title="Freehand Spray Graffiti Anywhere (Y)">
         <span>🎨</span>
       </button>
@@ -117,9 +120,10 @@
     </div>
   </header>
 
-  <!-- Compact FPS Indicator + Expandable Info Toggle -->
+  <!-- Compact FPS Indicator + Sheckles Counter + Expandable Info Toggle -->
   <div id="hudSubbar" class="hud-subbar hidden">
     <div id="hudFps" class="fps-badge" aria-label="Frames per second">-- FPS</div>
+    <div id="hudSheckles" class="sheckles-badge" title="Sheckles won in King of the Hill events">🪙 <span id="hudShecklesVal">0</span></div>
     <button
       id="btnTelemetryToggle"
       class="info-toggle-btn"
@@ -131,6 +135,16 @@
       <span>Info</span>
       <span id="infoToggleChevron" class="info-chevron">▾</span>
     </button>
+  </div>
+
+  <!-- Global King of the Hill (KOTH) Live Event HUD Banner -->
+  <div id="kothHud" class="koth-hud hidden" aria-live="polite">
+    <div class="koth-top-row">
+      <span id="kothBadge" class="koth-badge">👑 KOTH</span>
+      <strong id="kothTitle" class="koth-title">Waiting for 2+ players...</strong>
+      <span id="kothTimer" class="koth-timer">10:00</span>
+    </div>
+    <div id="kothMeta" class="koth-meta">Events run every 10 min on the hour (:00, :10, :20...)</div>
   </div>
 
   <!-- Expandable Info Box (collapsed by default) -->
@@ -164,6 +178,7 @@
     <span><kbd>Scroll</kbd> / <kbd>[ ]</kbd> Size</span>
     <span><kbd>R</kbd> 180 cm</span>
     <span><kbd>E</kbd> Car/Boat</span>
+    <span><kbd>U</kbd> FPV Drone</span>
     <span><kbd>Y</kbd> Graffiti</span>
     <span><kbd>1-5</kbd> Weapons</span>
     <span><kbd>Q</kbd>/<kbd>LMB</kbd> Fire/Punch</span>
@@ -174,6 +189,82 @@
     <span><kbd>F</kbd> Fly</span>
     <span><kbd>G</kbd> Ground</span>
     <span><kbd>M</kbd> Map</span>
+  </div>
+
+  <!-- Betaflight-Style FPV Goggles OSD HUD (visible while flying FPV Drone) -->
+  <div id="fpvOsd" class="fpv-osd hidden" aria-label="FPV drone goggles display">
+    <!-- Live Artificial Horizon & Center Reticle -->
+    <div class="fpv-reticle" aria-hidden="true">
+      <div id="fpvHorizon" class="fpv-horizon">
+        <span class="fpv-h-line left"></span>
+        <span class="fpv-h-line right"></span>
+      </div>
+      <div class="fpv-cross-center"></div>
+    </div>
+
+    <!-- Top OSD Telemetry & Quick Controls -->
+    <div class="fpv-osd-top">
+      <div class="fpv-osd-stats">
+        <span id="fpvModeTag" class="fpv-tag fpv-tag-mode">ANGLE</span>
+        <span id="fpvGamepadTag" class="fpv-tag">KB / Touch</span>
+        <span id="fpvRssiTag" class="fpv-tag">RSSI -45 dBm</span>
+        <span id="fpvHomeTag" class="fpv-tag">HOME 2 m</span>
+      </div>
+      <div class="fpv-osd-actions">
+        <button id="btnFpvMode" class="ar-mini-btn active" type="button" title="Toggle Stabilized ANGLE vs Freestyle ACRO (C)">ACRO / ANGLE</button>
+        <button id="btnFpvCam" class="ar-mini-btn" type="button" title="Switch 1P Goggles / 3P Chase (V)">🎥 FPV</button>
+        <button id="btnFpvTiltDown" class="ar-mini-btn" type="button" title="Lower FPV Camera Tilt (-5°)">Tilt -</button>
+        <span id="fpvTiltVal" class="ar-val-pill">24°</span>
+        <button id="btnFpvTiltUp" class="ar-mini-btn" type="button" title="Raise FPV Camera Tilt (+5°)">Tilt +</button>
+        <button id="btnFpvReset" class="ar-mini-btn" type="button" title="Reset Drone at Pilot (R)">↺ Reset</button>
+        <button id="btnFpvExit" class="ar-mini-btn ar-exit-btn" type="button" title="Land & Exit FPV Drone (U / E)">✕ Land</button>
+      </div>
+    </div>
+
+    <!-- Bottom OSD Flight Readouts + Betaflight Live Stick Visualizers -->
+    <div class="fpv-osd-bottom">
+      <div class="fpv-stick-box" title="Mode 2 Left Stick (Throttle / Yaw)">
+        <div id="fpvStickDotL" class="fpv-stick-dot"></div>
+        <small>THR/YAW</small>
+      </div>
+      <div class="fpv-readout-grid">
+        <div><strong id="fpvSpeedVal">0</strong><small>KM/H</small></div>
+        <div><strong id="fpvAltVal">2</strong><small>ALT M</small></div>
+        <div><strong id="fpvThrVal">22%</strong><small>THROTTLE</small></div>
+        <div><strong id="fpvBatVal">25.2V</strong><small>6S LIPO</small></div>
+      </div>
+      <div class="fpv-stick-box" title="Mode 2 Right Stick (Pitch / Roll)">
+        <div id="fpvStickDotR" class="fpv-stick-dot"></div>
+        <small>PITCH/ROLL</small>
+      </div>
+    </div>
+
+    <div class="fpv-kb-hint">
+      <span><kbd>W/S</kbd> Throttle</span>
+      <span><kbd>A/D</kbd> Yaw</span>
+      <span><kbd>Arrows</kbd> / <kbd>Mouse</kbd> Pitch &amp; Roll</span>
+      <span><kbd>C</kbd> Acro/Angle</span>
+      <span><kbd>V</kbd> FPV/3P</span>
+      <span><kbd>R</kbd> Reset</span>
+      <span><kbd>U</kbd> Land</span>
+      <span>🎮 USB FPV Radio &amp; Gamepad Ready</span>
+    </div>
+  </div>
+
+  <!-- Dual-Thumb Mode-2 Mobile FPV Drone Touch Controls -->
+  <div id="fpvMobileControls" class="fpv-mobile-controls hidden" aria-label="Mobile FPV dual-stick controls">
+    <div id="fpvLeftStickZone" class="fpv-stick-zone fpv-stick-left">
+      <div id="fpvLeftStickBase" class="fpv-stick-base">
+        <span class="fpv-stick-axis-label">THR / YAW</span>
+        <div id="fpvLeftStickKnob" class="fpv-stick-knob"></div>
+      </div>
+    </div>
+    <div id="fpvRightStickZone" class="fpv-stick-zone fpv-stick-right">
+      <div id="fpvRightStickBase" class="fpv-stick-base">
+        <span class="fpv-stick-axis-label">PITCH / ROLL</span>
+        <div id="fpvRightStickKnob" class="fpv-stick-knob"></div>
+      </div>
+    </div>
   </div>
 
   <!-- Freehand 3D Spray-Paint Graffiti Toolbar (Desktop & Mobile) -->
@@ -435,6 +526,7 @@
         <button id="btnMyLocation" class="btn-ghost-pill" type="button">📡 Teleport to My GPS Location</button>
         <button id="btnSpawnCarModal" class="btn-ghost-pill" type="button">🚗 Spawn Car Nearby</button>
         <button id="btnSpawnBoatModal" class="btn-ghost-pill" type="button">🚤 Spawn Boat at Shore</button>
+        <button id="btnLaunchDroneModal" class="btn-ghost-pill" type="button">🛸 Launch FPV Drone</button>
         <button id="btnSnapGroundModal" class="btn-ghost-pill" type="button">⬇️ Re-snap Feet to Ground</button>
       </div>
 
@@ -556,6 +648,6 @@
   <!-- CesiumJS Global Script -->
   <script src="https://cdn.jsdelivr.net/npm/cesium@1.128.0/Build/Cesium/Cesium.js"></script>
   <!-- App Entry Module -->
-  <script type="module" src="./js/app.js?v=57"></script>
+  <script type="module" src="./js/app.js?v=59"></script>
 </body>
 </html>
