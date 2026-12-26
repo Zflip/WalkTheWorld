@@ -20,7 +20,7 @@ import { MultiplayerManager, PLAYER_COLORS } from './multiplayer.js?v=55';
 import { CountryBordersManager } from './borders.js?v=55';
 import { VehicleManager } from './vehicles.js?v=55';
 import { BoatManager } from './boats.js?v=56';
-import { CombatManager } from './combat.js?v=55';
+import { CombatManager } from './combat.js?v=57';
 import { PlanetaryOverlaysManager } from './overlays.js?v=55';
 import { SoundEngine } from './audio.js?v=55';
 import { ARCameraManager } from './ar-camera.js?v=55';
@@ -1435,16 +1435,20 @@ class WalkTheWorldApp {
         this.audio.updateContinuousVehicleAudio('none');
       }
 
-      // Live combat hit-flash, weapon loadout bar & health bar update
+      // Live combat hit-flash, proximity-gated weapon/fists bar, mobile combat row & health bar
       const cHud = this.combat.getHudState();
+      const combatUiBlocked = inVehicleOrBoat || this.arCamera.isActive() || this.graffiti.isActive();
       if (this.elCombatHitFlash) {
         this.elCombatHitFlash.style.opacity = cHud.hitFlash > 0.01 ? String(cHud.hitFlash.toFixed(2)) : '0';
       }
       if (this.elWeaponBar) {
-        this.elWeaponBar.classList.toggle('hidden', inVehicleOrBoat || this.arCamera.isActive() || this.graffiti.isActive() || this.player.scale > 4.0);
+        this.elWeaponBar.classList.toggle('hidden', !cHud.showWeapons || combatUiBlocked || this.player.scale > 4.0);
+      }
+      if (this.input?.elMobileCombatRow) {
+        this.input.elMobileCombatRow.classList.toggle('hidden', !cHud.showWeapons || combatUiBlocked || this.player.scale > 4.0);
       }
       if (this.elCombatHud) {
-        this.elCombatHud.classList.toggle('hidden', !cHud.showBar || inVehicleOrBoat || this.arCamera.isActive() || this.graffiti.isActive());
+        this.elCombatHud.classList.toggle('hidden', !cHud.showBar || combatUiBlocked);
         this.elCombatHpVal.textContent = String(cHud.hp);
         this.elCombatHpFill.style.width = `${Math.max(0, Math.min(100, cHud.hp))}%`;
         this.elCombatHpFill.classList.toggle('low', cHud.hp <= 35);

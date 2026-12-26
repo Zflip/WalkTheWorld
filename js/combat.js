@@ -702,9 +702,9 @@ export class CombatManager {
       }
     }
 
-    // Natural health regeneration after 8 seconds out of combat
-    if (this.hp < this.maxHp && performance.now() - this._lastDamagedMs > 8000) {
-      this.hp = Math.min(this.maxHp, this.hp + safeDt * 5.0);
+    // Much slower, realistic health regeneration: waits 22 s out of combat, recovers +0.85 HP/s (~2 min full heal)
+    if (this.hp < this.maxHp && performance.now() - this._lastDamagedMs > 22000) {
+      this.hp = Math.min(this.maxHp, this.hp + safeDt * 0.85);
     }
 
     const wep = this.getActiveWeapon();
@@ -778,8 +778,29 @@ export class CombatManager {
     };
   }
 
+  /**
+   * Returns true if at least one online remote player is within combat proximity (<= 120 m).
+   */
+  isNearAnotherPlayer(radiusM = 120) {
+    if (!this.multiplayer || !this.multiplayer.remotes || this.multiplayer.remotes.size === 0) {
+      return false;
+    }
+    const pLat = Cesium.Math.toDegrees(this.player.latRad);
+    const pLon = Cesium.Math.toDegrees(this.player.lonRad);
+    const cosLat = Math.max(0.15, Math.cos(this.player.latRad));
+    const maxD = Math.max(radiusM, radiusM * this.player.scale);
+    for (const remote of this.multiplayer.remotes.values()) {
+      const rLat = Cesium.Math.toDegrees(remote.latRad);
+      const rLon = Cesium.Math.toDegrees(remote.lonRad);
+      const dist = Math.hypot((rLat - pLat) * 111320, (rLon - pLon) * 111320 * cosLat);
+      if (dist <= maxD) return true;
+    }
+    return false;
+  }
+
   getHudState() {
     const wep = this.getActiveWeapon();
+    const nearPlayer = this.isNearAnotherPlayer(120);
     return {
       hp: Math.round(this.hp),
       maxHp: this.maxHp,
@@ -788,7 +809,9 @@ export class CombatManager {
       hitFlash: this._hitFlash,
       weapon: wep,
       ammoText: this.getAmmoText(),
-      showBar: this.hp < this.maxHp || this.isBlocking || Boolean(this._action) || this.isDead || wep.id !== 'fists' || (this.multiplayer?.remotes?.size > 0),
+      nearPlayer,
+      showWeapons: nearPlayer,
+      showBar: nearPlayer || this.hp < this.maxHp || this.isDead,
     };
   }
 }
