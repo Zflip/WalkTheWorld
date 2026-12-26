@@ -488,27 +488,28 @@ class SovietProgressBoat {
     // Smooth Vikhr-30 outboard steering swivel
     this.steerAngle = Cesium.Math.lerp(this.steerAngle, steerIn, Math.min(1, safeDt * 7.5));
 
-    // Outboard propulsion & realistic hydrodynamic hull drag tuned for 100 km/h top speed!
+    // Outboard propulsion & realistic hydrodynamic hull drag tuned to reach true 100 km/h!
     const maxFwd = this.preset.maxSpeedMs;
-    const maxRev = 6.5;
+    const maxRev = 7.0;
     let thrustAccel = 0;
     if (throttle > 0.02) {
-      thrustAccel = 12.2 * throttle * (1 - Math.max(0, this.vFwd / maxFwd) * 0.56);
+      thrustAccel = 14.2 * throttle * (1 - Math.max(0, this.vFwd / maxFwd) * 0.24);
       this.gear = 'F';
     } else if (reverse > 0.02) {
       if (this.vFwd > 0.8) {
         // Reverse thrust acts as strong water brake first
-        thrustAccel = -13.5 * reverse;
+        thrustAccel = -14.5 * reverse;
         this.gear = 'F';
       } else {
-        thrustAccel = -5.2 * reverse * (1 - Math.max(0, -this.vFwd / maxRev) * 0.72);
+        thrustAccel = -5.5 * reverse * (1 - Math.max(0, -this.vFwd / maxRev) * 0.68);
         this.gear = 'R';
       }
     } else {
       this.gear = Math.abs(this.vFwd) < 0.35 ? 'N' : (this.vFwd > 0 ? 'F' : 'R');
     }
 
-    const waterDrag = -this.vFwd * (0.28 + 0.0058 * Math.abs(this.vFwd));
+    // At v = 27.8 m/s (100 km/h): drag = 9.7 m/s² < thrust = 10.8 m/s² -> smoothly hits & holds 100 km/h!
+    const waterDrag = -this.vFwd * (0.14 + 0.0075 * Math.abs(this.vFwd));
     this.vFwd += (thrustAccel + waterDrag) * safeDt;
     this.vFwd = Cesium.Math.clamp(this.vFwd, -maxRev, maxFwd);
     if (Math.abs(this.vFwd) < 0.03 && throttle < 0.02 && reverse < 0.02) {

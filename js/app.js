@@ -19,7 +19,7 @@ import { WaterManager } from './water.js?v=51';
 import { MultiplayerManager, PLAYER_COLORS } from './multiplayer.js?v=51';
 import { CountryBordersManager } from './borders.js?v=51';
 import { VehicleManager } from './vehicles.js?v=51';
-import { BoatManager } from './boats.js?v=51';
+import { BoatManager } from './boats.js?v=52';
 import { CombatManager } from './combat.js?v=51';
 import { PlanetaryOverlaysManager } from './overlays.js?v=51';
 import { SoundEngine } from './audio.js?v=51';
@@ -1071,6 +1071,7 @@ class WalkTheWorldApp {
         const boatTel = this.boats.getDriveTelemetry();
         const driveTel = boatTel || this.vehicles.getDriveTelemetry();
         if (driveTel) {
+          this.btnVehiclePrompt.classList.add('hidden');
           this.elDriveSpeedVal.textContent = String(driveTel.speedKmh);
           this.elDriveGearBadge.textContent = driveTel.gear;
           this.elDriveRpmFill.style.width = `${Math.round(10 + driveTel.rpmFrac * 90)}%`;
