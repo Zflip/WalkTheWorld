@@ -32,6 +32,11 @@ export class SoundEngine {
     this._rushFilter = null;
     this._rushGain = null;
 
+    // Continuous aerosol spray-paint hiss loop
+    this._spraySrc = null;
+    this._sprayFilter = null;
+    this._sprayGain = null;
+
     this._lastStepMs = 0;
     this._lastSwimSplashMs = 0;
 
@@ -400,5 +405,42 @@ export class SoundEngine {
 
   playToggle(on = true) {
     this._playTone('sine', on ? 420 : 580, on ? 620 : 380, 0.08, 0.09);
+  }
+
+  // ── Aerosol Spray-Paint Can Foley (Rattle + Continuous Nozzle Hiss) ──────
+
+  playSprayRattle() {
+    // Classic spray-paint mixing ball rattle: chicka-chicka!
+    this._playNoiseBurst(0.04, { filterType: 'highpass', freq: 2600, vol: 0.12, delay: 0.0 });
+    this._playTone('triangle', 1450, 980, 0.03, 0.09, 0.0);
+    this._playNoiseBurst(0.04, { filterType: 'highpass', freq: 2900, vol: 0.13, delay: 0.08 });
+    this._playTone('triangle', 1620, 1120, 0.03, 0.09, 0.08);
+  }
+
+  setSpraySound(spraying) {
+    const ctx = spraying ? this._ensureContext() : this.ctx;
+    if (!ctx || !this._noiseBuf) return;
+
+    if (!this._sprayGain) {
+      this._spraySrc = ctx.createBufferSource();
+      this._spraySrc.buffer = this._noiseBuf;
+      this._spraySrc.loop = true;
+
+      this._sprayFilter = ctx.createBiquadFilter();
+      this._sprayFilter.type = 'bandpass';
+      this._sprayFilter.frequency.value = 3400;
+      this._sprayFilter.Q.value = 0.85;
+
+      this._sprayGain = ctx.createGain();
+      this._sprayGain.gain.value = 0.0001;
+
+      this._spraySrc.connect(this._sprayFilter);
+      this._sprayFilter.connect(this._sprayGain);
+      this._sprayGain.connect(this.masterGain);
+      this._spraySrc.start();
+    }
+
+    const target = spraying && !this.muted ? 0.15 : 0.0001;
+    this._sprayGain.gain.setTargetAtTime(target, ctx.currentTime, 0.025);
   }
 }

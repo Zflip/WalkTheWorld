@@ -57,6 +57,8 @@ export class InputController {
     this.mobileBlockHeld = false;
     this.inVehicle = false;
     this.inBoat = false;
+    this.graffitiMode = false;
+    this.graffitiPaintMode = false;
     this._scaleHoldTimer = null;
 
     // Pause input when a modal is open
@@ -128,6 +130,20 @@ export class InputController {
     this.refreshControlVisibility();
   }
 
+  setGraffitiMode(active, paintMode = true) {
+    this.graffitiMode = Boolean(active);
+    this.graffitiPaintMode = Boolean(active && paintMode);
+    if (this.graffitiMode && document.pointerLockElement === this.canvas) {
+      document.exitPointerLock?.();
+    }
+    this.isMouseDragging = false;
+    // On mobile, let finger touches pass straight through lookZone to the 3D canvas while painting!
+    if (this.elLookZone) {
+      this.elLookZone.style.pointerEvents = this.graffitiPaintMode ? 'none' : '';
+    }
+    this.refreshControlVisibility();
+  }
+
   shouldShowTouchUI() {
     return this.isTouchDevice || this.forceTouch;
   }
@@ -183,8 +199,8 @@ export class InputController {
     const showDesktop = !this.paused && !this.shouldShowTouchUI();
 
     this.elMobileControls.classList.toggle('hidden', !showTouch);
-    this.elDesktopHint.classList.toggle('hidden', !showDesktop || this.isPointerLocked || this.inVehicle);
-    this.elCrosshair.classList.toggle('hidden', !this.isPointerLocked || this.paused || this.inVehicle);
+    this.elDesktopHint.classList.toggle('hidden', !showDesktop || this.isPointerLocked || this.inVehicle || this.graffitiMode);
+    this.elCrosshair.classList.toggle('hidden', !this.isPointerLocked || this.paused || this.inVehicle || this.graffitiMode);
   }
 
   _bindDesktopEvents() {
@@ -211,6 +227,7 @@ export class InputController {
           else if (code === 'Digit5') this.callbacks.onSelectWeapon?.(4);
         }
         if (code === 'KeyE') this.callbacks.onInteractVehicle?.();
+        if (code === 'KeyY' && !this.inVehicle) this.callbacks.onToggleGraffiti?.();
         if (code === 'KeyV') this.callbacks.onToggleView?.();
         if (code === 'KeyF') this.callbacks.onToggleFly?.();
         if (code === 'KeyG') this.callbacks.onSnapGround?.();
@@ -256,7 +273,7 @@ export class InputController {
     let downY = 0;
 
     this.canvas.addEventListener('pointerdown', (e) => {
-      if (this.paused || e.pointerType !== 'mouse') return;
+      if (this.paused || e.pointerType !== 'mouse' || this.graffitiPaintMode) return;
 
       if (this.isPointerLocked && !this.inVehicle) {
         if (e.button === 0) {
@@ -287,7 +304,7 @@ export class InputController {
     });
 
     this.canvas.addEventListener('click', (e) => {
-      if (this.paused || this.shouldShowTouchUI()) return;
+      if (this.paused || this.shouldShowTouchUI() || this.graffitiMode) return;
       if (e.button !== 0 || this.isPointerLocked) return;
 
       // If user just dragged to look, don't unexpectedly lock on release

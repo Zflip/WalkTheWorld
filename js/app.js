@@ -9,22 +9,23 @@ import {
   DEMO_ORIGIN,
   PRESET_LOCATIONS,
   STORAGE_KEYS,
-} from './config.js?v=54';
-import { WorldManager } from './world.js?v=54';
-import { HumanAvatar } from './avatar.js?v=54';
-import { PlayerController } from './player.js?v=54';
-import { InputController } from './controls.js?v=54';
-import { WeatherManager } from './weather.js?v=54';
-import { WaterManager } from './water.js?v=54';
-import { MultiplayerManager, PLAYER_COLORS } from './multiplayer.js?v=54';
-import { CountryBordersManager } from './borders.js?v=54';
-import { VehicleManager } from './vehicles.js?v=54';
-import { BoatManager } from './boats.js?v=54';
-import { CombatManager } from './combat.js?v=54';
-import { PlanetaryOverlaysManager } from './overlays.js?v=54';
-import { SoundEngine } from './audio.js?v=54';
-import { ARCameraManager } from './ar-camera.js?v=54';
-import { WorldScanManager, SUPABASE_SETUP_SQL } from './scans.js?v=54';
+} from './config.js?v=55';
+import { WorldManager } from './world.js?v=55';
+import { HumanAvatar } from './avatar.js?v=55';
+import { PlayerController } from './player.js?v=55';
+import { InputController } from './controls.js?v=55';
+import { WeatherManager } from './weather.js?v=55';
+import { WaterManager } from './water.js?v=55';
+import { MultiplayerManager, PLAYER_COLORS } from './multiplayer.js?v=55';
+import { CountryBordersManager } from './borders.js?v=55';
+import { VehicleManager } from './vehicles.js?v=55';
+import { BoatManager } from './boats.js?v=55';
+import { CombatManager } from './combat.js?v=55';
+import { PlanetaryOverlaysManager } from './overlays.js?v=55';
+import { SoundEngine } from './audio.js?v=55';
+import { ARCameraManager } from './ar-camera.js?v=55';
+import { WorldScanManager, SUPABASE_SETUP_SQL } from './scans.js?v=55';
+import { GraffitiManager, GRAFFITI_COLORS } from './graffiti.js?v=55';
 
 const Cesium = window.Cesium;
 
@@ -48,6 +49,12 @@ class WalkTheWorldApp {
       onChange: () => this._syncScanUI(),
       onBroadcastScan: (meta) => this.multiplayer?.broadcastWorldScan(meta),
     });
+    this.graffiti = new GraffitiManager(this.world.viewer, this.world, this.audio, {
+      onStateChange: (active) => this._handleGraffitiStateChange(active),
+      onLook: (dYaw, dPitch) => this.player.addLookDelta(dYaw, dPitch),
+      getExcludedObjects: () => this.player.avatar.getExcludedObjects(),
+      onStrokeCreated: (stroke) => this.multiplayer?.broadcastGraffitiStroke(stroke),
+    });
     this.borders = new CountryBordersManager(this.world.viewer, this.world);
     this.vehicles = new VehicleManager(this.world.viewer, this.world, {
       onStateChange: (state, car) => this._handleVehicleStateChange(state, car, false),
@@ -59,6 +66,7 @@ class WalkTheWorldApp {
       onStateChange: () => this._syncMultiplayerUI(),
       onCombatHit: (data) => this.combat?.receiveNetworkHit(data),
       onPeerScan: (meta) => this.scans?.receivePeerScan(meta),
+      onPeerGraffiti: (stroke) => this.graffiti?.mountExternalStroke(stroke),
     });
     this.combat = new CombatManager(this.player, this.multiplayer, this.world, this.audio, this.overlays, {
       onCombatFeedback: (msg) => this._showCombatFeedback(msg),
@@ -84,6 +92,7 @@ class WalkTheWorldApp {
         }
       },
       onInteractVehicle: () => this._handleInteractVehicle(),
+      onToggleGraffiti: () => this._handleToggleGraffiti(),
       onSelectWeapon: (slotIdx) => this.combat.selectWeapon(slotIdx),
       onToggleView: () => this._handleToggleView(),
       onToggleFly: () => this._handleToggleFly(),
@@ -163,7 +172,18 @@ class WalkTheWorldApp {
 
     // Top HUD buttons
     this.btnLocation = document.getElementById('btnLocation');
+    this.btnGraffitiMode = document.getElementById('btnGraffitiMode');
     this.btnArMode = document.getElementById('btnArMode');
+
+    // Graffiti Spray Palette Bar
+    this.elGraffitiBar = document.getElementById('graffitiBar');
+    this.elGrafColors = document.getElementById('grafColors');
+    this.btnGrafDone = document.getElementById('btnGrafDone');
+    this.btnGrafStyle = document.getElementById('btnGrafStyle');
+    this.btnGrafToolToggle = document.getElementById('btnGrafToolToggle');
+    this.btnGrafUndo = document.getElementById('btnGrafUndo');
+    this.btnGrafClear = document.getElementById('btnGrafClear');
+    this.elGrafNozzles = this.elGraffitiBar ? Array.from(this.elGraffitiBar.querySelectorAll('.graf-nozzle')) : [];
     this.btnScanModal = document.getElementById('btnScanModal');
     this.btnMultiplayer = document.getElementById('btnMultiplayer');
     this.elOnlineCount = document.getElementById('hudOnlineCount');
@@ -254,7 +274,65 @@ class WalkTheWorldApp {
 
     // Events: HUD buttons
     this.btnLocation.addEventListener('click', () => this.openTeleportModal());
+    this.btnGraffitiMode?.addEventListener('click', () => this._handleToggleGraffiti());
     this.btnArMode?.addEventListener('click', () => this._handleToggleArMode());
+
+    // Populate & bind Freehand Spray-Paint Graffiti Palette
+    if (this.elGrafColors) {
+      this.elGrafColors.innerHTML = '';
+      for (const c of GRAFFITI_COLORS) {
+        const sw = document.createElement('button');
+        sw.type = 'button';
+        sw.className = 'graf-swatch' + (c.hex === this.graffiti.colorHex ? ' active' : '');
+        sw.style.backgroundColor = c.hex;
+        sw.title = c.name;
+        sw.dataset.hex = c.hex;
+        sw.addEventListener('click', (e) => {
+          e.stopPropagation();
+          this.graffiti.setColor(c.hex);
+          for (const b of this.elGrafColors.querySelectorAll('.graf-swatch')) {
+            b.classList.toggle('active', b.dataset.hex === c.hex);
+          }
+        });
+        this.elGrafColors.appendChild(sw);
+      }
+    }
+    for (const btn of this.elGrafNozzles) {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const idx = parseInt(btn.dataset.nozzle, 10) || 0;
+        this.graffiti.setNozzle(idx);
+        for (const b of this.elGrafNozzles) {
+          b.classList.toggle('active', parseInt(b.dataset.nozzle, 10) === idx);
+        }
+      });
+    }
+    this.btnGrafStyle?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const glow = this.graffiti.toggleStyle();
+      this.btnGrafStyle.textContent = glow ? '💨 Aerosol' : '🖊️ Marker';
+      this.btnGrafStyle.classList.toggle('active', glow);
+    });
+    this.btnGrafToolToggle?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const paint = !this.graffiti.paintToolActive;
+      this.graffiti.setPaintToolActive(paint);
+      this.input.setGraffitiMode(true, paint);
+      this.btnGrafToolToggle.textContent = paint ? '🎨 Paint' : '👀 Look';
+      this.btnGrafToolToggle.classList.toggle('active', paint);
+    });
+    this.btnGrafUndo?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.graffiti.undoLastStroke();
+    });
+    this.btnGrafClear?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.graffiti.clearMyStrokes();
+    });
+    this.btnGrafDone?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.graffiti.setActive(false);
+    });
     this.btnScanModal?.addEventListener('click', () => this.openScanModal());
     this.btnMultiplayer.addEventListener('click', () => this.openMultiplayerModal());
 
@@ -789,6 +867,22 @@ class WalkTheWorldApp {
     }
   }
 
+  _handleToggleGraffiti() {
+    if (!this.hasStarted) return;
+    if (this.vehicles.isControllingPlayer() || this.boats.isControllingPlayer()) return;
+    this.graffiti.toggle();
+  }
+
+  _handleGraffitiStateChange(active) {
+    this.btnGraffitiMode?.classList.toggle('active', active);
+    this.elGraffitiBar?.classList.toggle('hidden', !active);
+    this.input.setGraffitiMode(active, this.graffiti.paintToolActive);
+    if (active && this.btnGrafToolToggle) {
+      this.btnGrafToolToggle.textContent = '🎨 Paint';
+      this.btnGrafToolToggle.classList.add('active');
+    }
+  }
+
   async _handleToggleArMode() {
     if (!this.hasStarted) return;
     if (this.vehicles.isControllingPlayer()) this.vehicles.forceExit(this.player);
@@ -1304,7 +1398,7 @@ class WalkTheWorldApp {
       const inputState = this.input.pollFrameInput();
       const inVehicleOrBoat = this.vehicles.isControllingPlayer() || this.boats.isControllingPlayer();
       this.arCamera.update(dt);
-      this.combat.update(dt, inputState, inVehicleOrBoat || this.arCamera.isActive());
+      this.combat.update(dt, inputState, inVehicleOrBoat || this.arCamera.isActive() || this.graffiti.isActive());
       if (!inVehicleOrBoat) {
         this.player.update(dt, inputState);
       }
@@ -1347,10 +1441,10 @@ class WalkTheWorldApp {
         this.elCombatHitFlash.style.opacity = cHud.hitFlash > 0.01 ? String(cHud.hitFlash.toFixed(2)) : '0';
       }
       if (this.elWeaponBar) {
-        this.elWeaponBar.classList.toggle('hidden', inVehicleOrBoat || this.arCamera.isActive() || this.player.scale > 4.0);
+        this.elWeaponBar.classList.toggle('hidden', inVehicleOrBoat || this.arCamera.isActive() || this.graffiti.isActive() || this.player.scale > 4.0);
       }
       if (this.elCombatHud) {
-        this.elCombatHud.classList.toggle('hidden', !cHud.showBar || inVehicleOrBoat || this.arCamera.isActive());
+        this.elCombatHud.classList.toggle('hidden', !cHud.showBar || inVehicleOrBoat || this.arCamera.isActive() || this.graffiti.isActive());
         this.elCombatHpVal.textContent = String(cHud.hp);
         this.elCombatHpFill.style.width = `${Math.max(0, Math.min(100, cHud.hp))}%`;
         this.elCombatHpFill.classList.toggle('low', cHud.hp <= 35);

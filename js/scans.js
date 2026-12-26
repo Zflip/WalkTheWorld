@@ -17,7 +17,7 @@
  *        so scanning works immediately even before cloud keys are added!
  */
 
-import { DEFAULT_SUPABASE_URL, DEFAULT_SUPABASE_ANON_KEY, STORAGE_KEYS } from './config.js?v=54';
+import { DEFAULT_SUPABASE_URL, DEFAULT_SUPABASE_ANON_KEY, STORAGE_KEYS } from './config.js?v=55';
 
 const Cesium = window.Cesium;
 

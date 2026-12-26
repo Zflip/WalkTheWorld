@@ -12,8 +12,8 @@
  *   - Automatic Last Will & Testament (LWT) disconnect cleanup + stale timeout
  */
 
-import { HumanAvatar } from './avatar.js?v=54';
-import { formatLength } from './config.js?v=54';
+import { HumanAvatar } from './avatar.js?v=55';
+import { formatLength } from './config.js?v=55';
 
 const Cesium = window.Cesium;
 
@@ -427,6 +427,18 @@ export class MultiplayerManager {
     this.client.publish(topic, JSON.stringify({ t: 'scan', from: this.playerId, meta }));
   }
 
+  /**
+   * Broadcast a freshly sprayed 3D graffiti stroke live to all online players in the world!
+   */
+  broadcastGraffitiStroke(stroke) {
+    if (!this.client.connected || !stroke || !Array.isArray(stroke.pts) || stroke.pts.length === 0) return;
+    const topic = `${TOPIC_PREFIX}/${this.roomCode}/graf`;
+    const payload = JSON.stringify({ t: 'graf', from: this.playerId, stroke });
+    if (payload.length <= 24000) {
+      this.client.publish(topic, payload);
+    }
+  }
+
   _handleMessage(topic, rawPayload) {
     let data;
     try {
@@ -449,6 +461,14 @@ export class MultiplayerManager {
     if (data.t === 'scan') {
       if (data.from !== this.playerId && data.meta) {
         this.callbacks.onPeerScan?.(data.meta);
+      }
+      return;
+    }
+
+    // Handle live 3D graffiti strokes sprayed by other players
+    if (data.t === 'graf') {
+      if (data.from !== this.playerId && data.stroke) {
+        this.callbacks.onPeerGraffiti?.(data.stroke);
       }
       return;
     }
