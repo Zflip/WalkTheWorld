@@ -1844,3 +1844,191 @@ html, body {
     font-size: 10.5px;
   }
 }
+
+/* ==========================================================================
+   Phone Camera AR Pass-Through, Alignment Bar & World Photoscan Modal
+   ========================================================================== */
+.ar-camera-video {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  z-index: 0;
+  background: #000000;
+  pointer-events: none;
+}
+
+.ar-hud {
+  position: fixed;
+  bottom: calc(16px + var(--safe-bottom));
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(94vw, 430px);
+  z-index: 44;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 16px;
+  background: rgba(11, 16, 28, 0.84);
+  border: 1px solid rgba(96, 165, 250, 0.35);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  pointer-events: auto;
+}
+
+.ar-hud-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.ar-badge {
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  color: #60a5fa;
+  background: rgba(59, 130, 246, 0.18);
+  border: 1px solid rgba(96, 165, 250, 0.38);
+  padding: 3px 7px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.ar-gps-badge {
+  font-size: 11px;
+  color: #cbd5e1;
+  flex: 1;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ar-slider-wrap {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11.5px;
+  color: #e2e8f0;
+}
+
+.ar-slider-wrap span {
+  display: flex;
+  justify-content: space-between;
+}
+
+.ar-mini-btn {
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.08);
+  color: #f8fafc;
+  border-radius: 9px;
+  padding: 5px 8px;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.ar-mini-btn.active {
+  background: rgba(16, 185, 129, 0.28);
+  border-color: rgba(52, 211, 153, 0.6);
+  color: #a7f3d0;
+}
+
+.ar-exit-btn {
+  background: rgba(239, 68, 68, 0.26);
+  border-color: rgba(248, 113, 113, 0.55);
+  color: #fecaca;
+}
+
+.ar-val-pill {
+  font-size: 11.5px;
+  font-weight: 800;
+  min-width: 34px;
+  text-align: center;
+  color: #93c5fd;
+  font-variant-numeric: tabular-nums;
+}
+
+.ar-cal-row {
+  justify-content: center;
+}
+
+.ar-action-btn {
+  padding: 8px 10px;
+  font-size: 12px;
+}
+
+.scan-card {
+  max-width: 580px;
+}
+
+.scan-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.scan-btn-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.scan-file-label {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  cursor: pointer;
+}
+
+.scan-tip {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-muted);
+  line-height: 1.45;
+}
+
+.scan-tip code {
+  background: rgba(255, 255, 255, 0.1);
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+
+.scan-adjust-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.scan-del-btn {
+  grid-column: span 2;
+  background: rgba(239, 68, 68, 0.2);
+  border-color: rgba(248, 113, 113, 0.45);
+  color: #fecaca;
+}
+
+.scan-cloud-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.scan-cloud-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+@media (max-width: 540px) {
+  .scan-btn-grid {
+    grid-template-columns: 1fr;
+  }
+}

@@ -12,9 +12,12 @@
 
   <!-- CesiumJS 1.128.0 CDN (Official Google Photorealistic 3D Tiles support) -->
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/cesium@1.128.0/Build/Cesium/Widgets/widgets.css" />
-  <link rel="stylesheet" href="./styles.css?v=51" />
+  <link rel="stylesheet" href="./styles.css?v=53" />
 </head>
 <body>
+  <!-- Live Phone Rear Camera Feed (shown behind 50% transparent 3D world in AR Mode) -->
+  <video id="arCameraVideo" class="ar-camera-video hidden" autoplay playsinline muted></video>
+
   <!-- 3D Viewport -->
   <div id="cesiumContainer" class="viewport" aria-label="3D World Viewport"></div>
 
@@ -86,6 +89,12 @@
     </div>
 
     <div class="hud-group hud-right">
+      <button id="btnArMode" class="hud-icon-btn" type="button" title="Phone Camera AR Mode (50% Transparent Aligned 3D World)">
+        <span>📷</span>
+      </button>
+      <button id="btnScanModal" class="hud-icon-btn" type="button" title="Photoscan & Place 3D Interiors on World Map">
+        <span>📦</span>
+      </button>
       <button id="btnMultiplayer" class="hud-icon-btn hud-mp-btn" type="button" title="Multiplayer & Friends (P)">
         <span>👥</span>
         <span id="hudOnlineCount" class="mp-badge hidden">1</span>
@@ -161,6 +170,33 @@
     <span><kbd>F</kbd> Fly</span>
     <span><kbd>G</kbd> Ground</span>
     <span><kbd>M</kbd> Map</span>
+  </div>
+
+  <!-- Phone Camera AR Alignment & Quick-Scan Bar (shown while AR Camera Mode is active) -->
+  <div id="arHud" class="ar-hud hidden" aria-label="AR Camera alignment controls">
+    <div class="ar-hud-row">
+      <span class="ar-badge">📷 AR ALIGN</span>
+      <span id="arGpsBadge" class="ar-gps-badge">GPS syncing...</span>
+      <button id="btnArGpsLock" class="ar-mini-btn active" type="button" title="Toggle live GPS vs indoor anchor lock">🛰 GPS Live</button>
+      <button id="btnArExit" class="ar-mini-btn ar-exit-btn" type="button">✕ Exit AR</button>
+    </div>
+    <div class="ar-hud-row">
+      <label class="ar-slider-wrap">
+        <span>3D Opacity <strong id="arOpacityLabel">50%</strong></span>
+        <input id="sliderArOpacity" class="range-input" type="range" min="5" max="100" step="1" value="50" />
+      </label>
+    </div>
+    <div class="ar-hud-row ar-cal-row">
+      <button id="btnArHeadLeft" class="ar-mini-btn" type="button" title="Rotate 3D world left">◀ -2°</button>
+      <span id="arHeadLabel" class="ar-val-pill">0°</span>
+      <button id="btnArHeadRight" class="ar-mini-btn" type="button" title="Rotate 3D world right">+2° ▶</button>
+      <button id="btnArDown" class="ar-mini-btn" type="button" title="Lower 3D world">▼ H</button>
+      <button id="btnArUp" class="ar-mini-btn" type="button" title="Raise 3D world">▲ H</button>
+    </div>
+    <div class="ar-hud-row">
+      <button id="btnArStampWall" class="btn-primary ar-action-btn" type="button">📸 Stamp Photo Wall Here</button>
+      <button id="btnArOpenScans" class="btn-secondary ar-action-btn" type="button">📦 Place 3D Scan</button>
+    </div>
   </div>
 
   <!-- Enter Vehicle / Boat Prompt Pill (clickable on both PC & Mobile) -->
@@ -418,9 +454,81 @@
     </div>
   </div>
 
+  <!-- World Photoscan, 3D Room Scanner & Free-Tier Cloud Backend Modal -->
+  <div id="scanModal" class="modal-backdrop hidden">
+    <div class="modal-card scan-card" role="dialog" aria-modal="true" aria-labelledby="scanTitle">
+      <div class="modal-header">
+        <div>
+          <span id="scanCloudBadge" class="brand-badge">🟡 LOCAL + PEER SYNC</span>
+          <h2 id="scanTitle">World Photoscan &amp; 3D Detail</h2>
+          <p class="modal-subtitle">Lock position with GPS &amp; Camera AR, then stamp room walls or place 3D scans (.glb) onto the shared world map.</p>
+        </div>
+        <button id="btnCloseScan" class="modal-close" type="button" aria-label="Close">✕</button>
+      </div>
+
+      <div id="scanFeedback" class="search-feedback hidden"></div>
+
+      <div class="scan-section">
+        <label class="field-label" for="inputScanTitle">Scan / Room Label</label>
+        <input id="inputScanTitle" class="text-input" type="text" maxlength="32" placeholder="e.g. Living Room, Kitchen, Cafe Facade..." autocomplete="off" />
+
+        <div class="scan-btn-grid">
+          <button id="btnScanStartAr" class="btn-primary" type="button">📷 Align with AR Camera (50%)</button>
+          <button id="btnScanStampPhoto" class="btn-secondary" type="button">📸 Stamp Live Camera Wall</button>
+          <label class="btn-secondary scan-file-label">
+            <span>🖼️ Place Photo from Phone</span>
+            <input id="inputScanPhotoFile" type="file" accept="image/*" capture="environment" class="hidden" />
+          </label>
+          <label class="btn-secondary scan-file-label">
+            <span>📦 Upload 3D Scan (.GLB)</span>
+            <input id="inputScanGlbFile" type="file" accept=".glb,.gltf" class="hidden" />
+          </label>
+        </div>
+        <p class="scan-tip">Tip: For full 3D house interiors, scan with free apps like <strong>Scaniverse</strong>, <strong>Polycam</strong>, or <strong>KIRI Engine</strong>, export <code>.glb</code>, align in AR Camera mode, and upload here!</p>
+      </div>
+
+      <div id="scanAdjustBox" class="scan-section hidden">
+        <h3 class="section-title">Fine-Tune Selected Scan Alignment</h3>
+        <div class="scan-adjust-grid">
+          <button class="btn-ghost-pill" data-adj="scaleDown" type="button">➖ Smaller</button>
+          <button class="btn-ghost-pill" data-adj="scaleUp" type="button">➕ Larger</button>
+          <button class="btn-ghost-pill" data-adj="rotL" type="button">↺ -5°</button>
+          <button class="btn-ghost-pill" data-adj="rotR" type="button">↻ +5°</button>
+          <button class="btn-ghost-pill" data-adj="down" type="button">▼ Lower</button>
+          <button class="btn-ghost-pill" data-adj="up" type="button">▲ Raise</button>
+          <button class="btn-ghost-pill" data-adj="north" type="button">⬆ N 0.5m</button>
+          <button class="btn-ghost-pill" data-adj="south" type="button">⬇ S 0.5m</button>
+          <button class="btn-ghost-pill" data-adj="west" type="button">⬅ W 0.5m</button>
+          <button class="btn-ghost-pill" data-adj="east" type="button">➡ E 0.5m</button>
+          <button id="btnDeleteSelectedScan" class="btn-ghost-pill scan-del-btn" type="button">🗑 Delete Scan</button>
+        </div>
+      </div>
+
+      <div class="scan-section">
+        <h3 class="section-title">Placed World Scans (<span id="scanCountLabel">0</span>)</h3>
+        <div id="scanList" class="mp-player-list"></div>
+      </div>
+
+      <hr class="divider" />
+
+      <div class="scan-section">
+        <h3 class="section-title">Free-Tier Cloud Backend (Supabase)</h3>
+        <p class="scan-tip">Connect a free Supabase project so every 3D scan &amp; photo wall is permanently saved and visible to everyone on Earth.</p>
+        <div class="scan-cloud-fields">
+          <input id="inputSupabaseUrl" class="text-input" type="url" placeholder="https://your-project.supabase.co" autocomplete="off" />
+          <input id="inputSupabaseKey" class="text-input" type="password" placeholder="Supabase Anon / Publishable Key" autocomplete="off" />
+          <div class="scan-cloud-actions">
+            <button id="btnSaveSupabase" class="btn-primary btn-compact" type="button">☁️ Save &amp; Sync Cloud</button>
+            <button id="btnCopySupabaseSql" class="btn-ghost-pill" type="button">📋 Copy Free-Tier SQL Setup</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- CesiumJS Global Script -->
   <script src="https://cdn.jsdelivr.net/npm/cesium@1.128.0/Build/Cesium/Cesium.js"></script>
   <!-- App Entry Module -->
-  <script type="module" src="./js/app.js?v=52"></script>
+  <script type="module" src="./js/app.js?v=53"></script>
 </body>
 </html>
