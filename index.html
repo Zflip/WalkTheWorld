@@ -12,7 +12,7 @@
 
   <!-- CesiumJS 1.128.0 CDN (Official Google Photorealistic 3D Tiles support) -->
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/cesium@1.128.0/Build/Cesium/Widgets/widgets.css" />
-  <link rel="stylesheet" href="./styles.css?v=53" />
+  <link rel="stylesheet" href="./styles.css?v=54" />
 </head>
 <body>
   <!-- Live Phone Rear Camera Feed (shown behind 50% transparent 3D world in AR Mode) -->
@@ -194,8 +194,9 @@
       <button id="btnArUp" class="ar-mini-btn" type="button" title="Raise 3D world">▲ H</button>
     </div>
     <div class="ar-hud-row">
-      <button id="btnArStampWall" class="btn-primary ar-action-btn" type="button">📸 Stamp Photo Wall Here</button>
-      <button id="btnArOpenScans" class="btn-secondary ar-action-btn" type="button">📦 Place 3D Scan</button>
+      <button id="btnArAutoAlign" class="btn-primary ar-action-btn" type="button" title="Auto-align 3D buildings to live camera edges + GPS">🎯 Auto-Align 3D</button>
+      <button id="btnArStampWall" class="btn-secondary ar-action-btn" type="button">📸 Stamp Wall</button>
+      <button id="btnArOpenScans" class="btn-secondary ar-action-btn" type="button">📦 3D Scan</button>
     </div>
   </div>
 
@@ -488,7 +489,8 @@
       </div>
 
       <div id="scanAdjustBox" class="scan-section hidden">
-        <h3 class="section-title">Fine-Tune Selected Scan Alignment</h3>
+        <h3 class="section-title">Auto-Align &amp; Fine-Tune Selected Scan</h3>
+        <button id="btnAutoAlignScan" class="btn-primary" type="button">🎯 Auto-Align to GPS &amp; 3D Geometry</button>
         <div class="scan-adjust-grid">
           <button class="btn-ghost-pill" data-adj="scaleDown" type="button">➖ Smaller</button>
           <button class="btn-ghost-pill" data-adj="scaleUp" type="button">➕ Larger</button>
@@ -529,6 +531,6 @@
   <!-- CesiumJS Global Script -->
   <script src="https://cdn.jsdelivr.net/npm/cesium@1.128.0/Build/Cesium/Cesium.js"></script>
   <!-- App Entry Module -->
-  <script type="module" src="./js/app.js?v=53"></script>
+  <script type="module" src="./js/app.js?v=54"></script>
 </body>
 </html>
