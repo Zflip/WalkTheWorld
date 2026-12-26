@@ -117,15 +117,17 @@ export class WorldManager {
     scene.globe.baseColor = Cesium.Color.fromCssColorString('#1e293b');
     scene.backgroundColor = Cesium.Color.fromCssColorString('#02050d');
 
-    // Configure soft Sun ShadowMap (lightweight 512px on mobile, 1024px PCF on desktop)
+    // Configure ultra-clean soft Sun ShadowMap (tight human-scale range + tuned bias
+    // eliminates diagonal shadow-map self-shadowing triangle acne on 3D Tiles!)
     const sm = this.viewer.shadowMap;
     sm.enabled = true;
-    sm.softShadows = !this.isMobile;
-    sm.size = this.isMobile ? 512 : 1024;
-    sm.maximumDistance = this.isMobile ? 450.0 : 1200.0;
+    sm.softShadows = true;
+    sm.size = this.isMobile ? 1024 : 2048;
+    sm.maximumDistance = this.isMobile ? 160.0 : 280.0;
     sm.darkness = 0.78;
     sm.fadingEnabled = true;
-    sm.normalOffset = false;
+    sm.normalOffset = true;
+    this._tuneShadowBiases(sm);
 
     // Performance-optimized resolution scaling (avoids 3x Retina overdraw on phones)
     this.viewer.resolutionScale = this.isMobile
@@ -216,15 +218,40 @@ export class WorldManager {
           float nLen = length(n);
           vec3 normalEC = (nLen > 1e-6) ? (n / nLen) : vec3(0.0, 0.0, 1.0);
 
-          // Smooth half-Lambert wrap lighting prevents harsh flat-triangle shadow creases
-          // on photogrammetry meshes while preserving gentle sun directionality.
+          // Gentle half-Lambert wrap preserves natural sun directionality without
+          // accentuating tiny individual photogrammetry mesh facets up close.
           float rawDot = dot(normalEC, normalize(czm_sunDirectionEC));
-          float softWrap = smoothstep(-0.6, 1.0, rawDot);
-          vec3 lighting = u_ambientFloor + u_sunTint * (0.68 + 0.32 * softWrap);
+          float softWrap = smoothstep(-0.7, 1.0, rawDot);
+          vec3 lighting = u_ambientFloor + u_sunTint * (0.82 + 0.18 * softWrap);
           material.diffuse *= lighting;
         }
       `,
     });
+  }
+
+  /**
+   * Tune Cesium's internal primitive & terrain shadow biases so un-normalized Google
+   * Photorealistic 3D Tiles NEVER show diagonal sawtooth / triangle shadow acne at
+   * human scale, while keeping soft real sun shadows from buildings, avatar, cars & boats.
+   */
+  _tuneShadowBiases(sm) {
+    if (!sm) return;
+    if (sm._primitiveBias) {
+      sm._primitiveBias.polygonOffset = true;
+      sm._primitiveBias.polygonOffsetFactor = 3.2;
+      sm._primitiveBias.polygonOffsetUnits = 12.0;
+      sm._primitiveBias.depthBias = 0.00045;
+      sm._primitiveBias.normalOffset = true;
+      sm._primitiveBias.normalOffsetScale = 0.18;
+    }
+    if (sm._terrainBias) {
+      sm._terrainBias.polygonOffset = true;
+      sm._terrainBias.polygonOffsetFactor = 3.2;
+      sm._terrainBias.polygonOffsetUnits = 12.0;
+      sm._terrainBias.depthBias = 0.00045;
+      sm._terrainBias.normalOffset = true;
+      sm._terrainBias.normalOffsetScale = 0.18;
+    }
   }
 
   _applyTilesetLightingAndShadows(tileset) {
@@ -256,8 +283,9 @@ export class WorldManager {
         this.viewer.shadows = allowShadows;
       }
       if (allowShadows) {
-        const baseDist = this.isMobile ? 450 : 1200;
-        sm.maximumDistance = Math.min(14000, Math.max(baseDist, playerScale * baseDist));
+        const baseDist = this.isMobile ? 160 : 280;
+        sm.maximumDistance = Math.min(8000, Math.max(baseDist, playerScale * baseDist));
+        this._tuneShadowBiases(sm);
       }
     }
 

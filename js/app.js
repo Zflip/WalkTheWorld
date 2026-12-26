@@ -10,7 +10,7 @@ import {
   PRESET_LOCATIONS,
   STORAGE_KEYS,
 } from './config.js?v=55';
-import { WorldManager } from './world.js?v=55';
+import { WorldManager } from './world.js?v=56';
 import { HumanAvatar } from './avatar.js?v=55';
 import { PlayerController } from './player.js?v=55';
 import { InputController } from './controls.js?v=55';
@@ -19,7 +19,7 @@ import { WaterManager } from './water.js?v=55';
 import { MultiplayerManager, PLAYER_COLORS } from './multiplayer.js?v=55';
 import { CountryBordersManager } from './borders.js?v=55';
 import { VehicleManager } from './vehicles.js?v=55';
-import { BoatManager } from './boats.js?v=55';
+import { BoatManager } from './boats.js?v=56';
 import { CombatManager } from './combat.js?v=55';
 import { PlanetaryOverlaysManager } from './overlays.js?v=55';
 import { SoundEngine } from './audio.js?v=55';

@@ -421,12 +421,68 @@ class SovietProgressBoat {
   }
 
   /**
-   * Strict water-only hull footprint probe: returns true ONLY if the boat at offset (dFwd, dRight)
-   * stays completely inside water and clear of dry land, piers, rocks, or seawalls!
+   * Check whether a probe point is open water OR directly under a bridge deck spanning water
+   * (map tiles draw bridge road strips over rivers, so we look ahead across the bridge width
+   * while verifying there is NO dry land below boat headroom!).
+   */
+  _isPointWaterOrBridge(probeStep, forwardSign, excludeObjs) {
+    const latDeg = Cesium.Math.toDegrees(probeStep.carto.latitude);
+    const lonDeg = Cesium.Math.toDegrees(probeStep.carto.longitude);
+    if (this.water.isWaterPoint(latDeg, lonDeg)) {
+      return true;
+    }
+
+    // Not marked water on 2D map tile — could be a bridge road drawn over a river/canal!
+    // Require: (1) NO dry land ground below bridge headroom (waterH + 1.85 m), AND
+    //          (2) real water continuing on the far side of the bridge span (10..52 m ahead)!
+    if (typeof this.world.sampleGroundBelow === 'function') {
+      const belowH = this.world.sampleGroundBelow(probeStep.carto, this.waterH + 1.85, excludeObjs);
+      if (Number.isFinite(belowH) && belowH > this.waterH + 0.42) {
+        return false; // Genuine dry land bank, seawall, or shore — block!
+      }
+    }
+
+    const dir = forwardSign < 0 ? -1 : 1;
+    const lookAheads = [10, 18, 28, 40, 54];
+    for (let k = 0; k < lookAheads.length; k++) {
+      const ahead = this._stepGeodesic(dir * lookAheads[k], 0);
+      const aLat = Cesium.Math.toDegrees(ahead.carto.latitude);
+      const aLon = Cesium.Math.toDegrees(ahead.carto.longitude);
+      if (this.water.isWaterPoint(aLat, aLon)) {
+        return true; // Confirmed bridge over navigable water!
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Strict water-only + under-bridge hull footprint probe:
+   *  - Allows sailing cleanly UNDER overhead bridges & viaducts (ignores bridge decks above
+   *    1.85 m headroom AND passes through bridge road stripes drawn on 2D map tiles!)
+   *  - Still blocks dry land, shorelines, piers, rocks, and solid bridge pillars at waterline!
    */
   _isHullPositionInWater(dFwd, dRight, excludeObjs) {
     if (!this.water) return false;
-    // Probe 5 hull points: center, bow tip, port bow, starboard bow, stern
+
+    const { origin, up, forward } = this._getFrame();
+
+    // 1. Horizontal 3D waterline raycast (+0.65 m above water — safely BELOW overhead bridge decks!)
+    //    Catches solid bridge pillars, seawalls, piers, docks, and rocks right at hull height.
+    if (Math.abs(dFwd) > 0.01 && typeof this.world.pickFromRay3D === 'function') {
+      const moveSign = dFwd >= 0 ? 1 : -1;
+      const rayDir = new Cesium.Cartesian3(forward.x * moveSign, forward.y * moveSign, forward.z * moveSign);
+      const rayOrigin = new Cesium.Cartesian3(
+        origin.x + up.x * 0.65,
+        origin.y + up.y * 0.65,
+        origin.z + up.z * 0.65
+      );
+      const hit = this.world.pickFromRay3D(rayOrigin, rayDir, excludeObjs);
+      if (hit && hit.distance < Math.abs(dFwd) + 2.45) {
+        return false; // Solid obstacle (pillar/seawall/pier) right at hull level!
+      }
+    }
+
+    // 2. Probe 5 hull points: bow tip, port bow, starboard bow, center, stern
     const probes = [
       [dFwd + 2.45, dRight],
       [dFwd + 1.45, dRight - 0.85],
@@ -436,15 +492,14 @@ class SovietProgressBoat {
     ];
     for (let i = 0; i < probes.length; i++) {
       const st = this._stepGeodesic(probes[i][0], probes[i][1]);
-      const latDeg = Cesium.Math.toDegrees(st.carto.latitude);
-      const lonDeg = Cesium.Math.toDegrees(st.carto.longitude);
-      if (!this.water.isWaterPoint(latDeg, lonDeg)) {
+      if (!this._isPointWaterOrBridge(st, dFwd, excludeObjs)) {
         return false;
       }
-      // Also check solid 3D Tiles obstacles sticking above water (piers, bridge pillars, ships, rocks)
-      if (i <= 2) {
-        const gH = this.world.sampleGroundHeight(st.carto, excludeObjs, this.waterH);
-        if (Number.isFinite(gH) && gH > this.waterH + 0.45) {
+      // Check ONLY below 1.85 m boat headroom (so overhead bridges NEVER block the boat,
+      // while shallow banks, low piers, and dry ground below headroom still stop the hull!)
+      if (i <= 2 && typeof this.world.sampleGroundBelow === 'function') {
+        const gBelow = this.world.sampleGroundBelow(st.carto, this.waterH + 1.85, excludeObjs);
+        if (Number.isFinite(gBelow) && gBelow > this.waterH + 0.45) {
           return false;
         }
       }
