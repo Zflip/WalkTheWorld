@@ -12,8 +12,8 @@
  *   - Automatic Last Will & Testament (LWT) disconnect cleanup + stale timeout
  */
 
-import { HumanAvatar } from './avatar.js?v=55';
-import { formatLength } from './config.js?v=55';
+import { HumanAvatar } from './avatar.js?v=59';
+import { formatLength } from './config.js?v=59';
 
 const Cesium = window.Cesium;
 
@@ -439,6 +439,15 @@ export class MultiplayerManager {
     }
   }
 
+  /**
+   * Broadcast King of the Hill hold-time score or clinch victory to all online players.
+   */
+  broadcastKothUpdate(payload) {
+    if (!this.client.connected || !payload) return;
+    const topic = `${TOPIC_PREFIX}/${this.roomCode}/koth`;
+    this.client.publish(topic, JSON.stringify({ t: 'koth', from: this.playerId, ...payload }));
+  }
+
   _handleMessage(topic, rawPayload) {
     let data;
     try {
@@ -469,6 +478,14 @@ export class MultiplayerManager {
     if (data.t === 'graf') {
       if (data.from !== this.playerId && data.stroke) {
         this.callbacks.onPeerGraffiti?.(data.stroke);
+      }
+      return;
+    }
+
+    // Handle live King of the Hill score & clinch-victory broadcasts
+    if (data.t === 'koth') {
+      if (data.from !== this.playerId) {
+        this.callbacks.onKothUpdate?.(data);
       }
       return;
     }

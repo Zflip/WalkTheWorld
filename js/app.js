@@ -9,23 +9,25 @@ import {
   DEMO_ORIGIN,
   PRESET_LOCATIONS,
   STORAGE_KEYS,
-} from './config.js?v=55';
-import { WorldManager } from './world.js?v=56';
-import { HumanAvatar } from './avatar.js?v=55';
-import { PlayerController } from './player.js?v=55';
-import { InputController } from './controls.js?v=55';
-import { WeatherManager } from './weather.js?v=55';
-import { WaterManager } from './water.js?v=55';
-import { MultiplayerManager, PLAYER_COLORS } from './multiplayer.js?v=55';
-import { CountryBordersManager } from './borders.js?v=55';
-import { VehicleManager } from './vehicles.js?v=55';
-import { BoatManager } from './boats.js?v=56';
-import { CombatManager } from './combat.js?v=57';
-import { PlanetaryOverlaysManager } from './overlays.js?v=55';
-import { SoundEngine } from './audio.js?v=55';
-import { ARCameraManager } from './ar-camera.js?v=55';
-import { WorldScanManager, SUPABASE_SETUP_SQL } from './scans.js?v=55';
-import { GraffitiManager, GRAFFITI_COLORS } from './graffiti.js?v=55';
+} from './config.js?v=59';
+import { WorldManager } from './world.js?v=59';
+import { HumanAvatar } from './avatar.js?v=59';
+import { PlayerController } from './player.js?v=59';
+import { InputController } from './controls.js?v=59';
+import { WeatherManager } from './weather.js?v=59';
+import { WaterManager } from './water.js?v=59';
+import { MultiplayerManager, PLAYER_COLORS } from './multiplayer.js?v=59';
+import { CountryBordersManager } from './borders.js?v=59';
+import { VehicleManager } from './vehicles.js?v=59';
+import { BoatManager } from './boats.js?v=59';
+import { CombatManager } from './combat.js?v=59';
+import { PlanetaryOverlaysManager } from './overlays.js?v=59';
+import { SoundEngine } from './audio.js?v=59';
+import { ARCameraManager } from './ar-camera.js?v=59';
+import { WorldScanManager, SUPABASE_SETUP_SQL } from './scans.js?v=59';
+import { GraffitiManager, GRAFFITI_COLORS } from './graffiti.js?v=59';
+import { FpvDroneManager } from './drone.js?v=59';
+import { KingOfTheHillManager } from './koth.js?v=59';
 
 const Cesium = window.Cesium;
 
@@ -55,6 +57,9 @@ class WalkTheWorldApp {
       getExcludedObjects: () => this.player.avatar.getExcludedObjects(),
       onStrokeCreated: (stroke) => this.multiplayer?.broadcastGraffitiStroke(stroke),
     });
+    this.drone = new FpvDroneManager(this.world.viewer, this.world, this.audio, {
+      onStateChange: (active) => this._handleDroneStateChange(active),
+    });
     this.borders = new CountryBordersManager(this.world.viewer, this.world);
     this.vehicles = new VehicleManager(this.world.viewer, this.world, {
       onStateChange: (state, car) => this._handleVehicleStateChange(state, car, false),
@@ -67,7 +72,26 @@ class WalkTheWorldApp {
       onCombatHit: (data) => this.combat?.receiveNetworkHit(data),
       onPeerScan: (meta) => this.scans?.receivePeerScan(meta),
       onPeerGraffiti: (stroke) => this.graffiti?.mountExternalStroke(stroke),
+      onKothUpdate: (data) => this.koth?.receiveNetworkUpdate(data),
     });
+    this.koth = new KingOfTheHillManager(
+      this.world.viewer,
+      this.world,
+      this.multiplayer,
+      this.overlays,
+      this.audio,
+      {
+        onShecklesChange: (count) => {
+          if (this.elShecklesVal) this.elShecklesVal.textContent = String(count);
+        },
+        onEventAnnounce: (msg) => {
+          this._setStatusToast(msg, false);
+          setTimeout(() => {
+            if (!this.player.landingState) this._setStatusToast(null);
+          }, 5500);
+        },
+      }
+    );
     this.combat = new CombatManager(this.player, this.multiplayer, this.world, this.audio, this.overlays, {
       onCombatFeedback: (msg) => this._showCombatFeedback(msg),
       onKnockoutStart: (killer) => this._handleKnockoutStart(killer),
@@ -93,6 +117,10 @@ class WalkTheWorldApp {
       },
       onInteractVehicle: () => this._handleInteractVehicle(),
       onToggleGraffiti: () => this._handleToggleGraffiti(),
+      onToggleFpvDrone: () => this._handleToggleFpvDrone(),
+      onToggleDroneMode: () => this._syncDroneModeLabel(this.drone.toggleFlightMode()),
+      onResetDrone: () => this.drone.resetAtPilot(this.player),
+      onDroneTiltStep: (delta) => this._syncDroneTiltLabel(this.drone.adjustCamTilt(delta)),
       onSelectWeapon: (slotIdx) => this.combat.selectWeapon(slotIdx),
       onToggleView: () => this._handleToggleView(),
       onToggleFly: () => this._handleToggleFly(),
@@ -128,6 +156,13 @@ class WalkTheWorldApp {
     this.elTopHud = document.getElementById('topHud');
     this.elHudSubbar = document.getElementById('hudSubbar');
     this.elFps = document.getElementById('hudFps');
+    this.elShecklesVal = document.getElementById('hudShecklesVal');
+    if (this.elShecklesVal) this.elShecklesVal.textContent = String(this.koth.getSheckles());
+    this.elKothHud = document.getElementById('kothHud');
+    this.elKothBadge = document.getElementById('kothBadge');
+    this.elKothTitle = document.getElementById('kothTitle');
+    this.elKothTimer = document.getElementById('kothTimer');
+    this.elKothMeta = document.getElementById('kothMeta');
     this.btnTelemetryToggle = document.getElementById('btnTelemetryToggle');
     this.elTelemetry = document.getElementById('telemetryCard');
     this.elPlaceName = document.getElementById('hudPlaceName');
@@ -172,8 +207,31 @@ class WalkTheWorldApp {
 
     // Top HUD buttons
     this.btnLocation = document.getElementById('btnLocation');
+    this.btnFpvDrone = document.getElementById('btnFpvDrone');
     this.btnGraffitiMode = document.getElementById('btnGraffitiMode');
     this.btnArMode = document.getElementById('btnArMode');
+
+    // FPV Drone Betaflight OSD HUD elements
+    this.elFpvOsd = document.getElementById('fpvOsd');
+    this.elFpvHorizon = document.getElementById('fpvHorizon');
+    this.elFpvModeTag = document.getElementById('fpvModeTag');
+    this.elFpvGamepadTag = document.getElementById('fpvGamepadTag');
+    this.elFpvRssiTag = document.getElementById('fpvRssiTag');
+    this.elFpvHomeTag = document.getElementById('fpvHomeTag');
+    this.elFpvSpeedVal = document.getElementById('fpvSpeedVal');
+    this.elFpvAltVal = document.getElementById('fpvAltVal');
+    this.elFpvThrVal = document.getElementById('fpvThrVal');
+    this.elFpvBatVal = document.getElementById('fpvBatVal');
+    this.elFpvTiltVal = document.getElementById('fpvTiltVal');
+    this.elFpvStickDotL = document.getElementById('fpvStickDotL');
+    this.elFpvStickDotR = document.getElementById('fpvStickDotR');
+    this.btnFpvMode = document.getElementById('btnFpvMode');
+    this.btnFpvCam = document.getElementById('btnFpvCam');
+    this.btnFpvTiltDown = document.getElementById('btnFpvTiltDown');
+    this.btnFpvTiltUp = document.getElementById('btnFpvTiltUp');
+    this.btnFpvReset = document.getElementById('btnFpvReset');
+    this.btnFpvExit = document.getElementById('btnFpvExit');
+    this.btnLaunchDroneModal = document.getElementById('btnLaunchDroneModal');
 
     // Graffiti Spray Palette Bar
     this.elGraffitiBar = document.getElementById('graffitiBar');
@@ -274,8 +332,40 @@ class WalkTheWorldApp {
 
     // Events: HUD buttons
     this.btnLocation.addEventListener('click', () => this.openTeleportModal());
+    this.btnFpvDrone?.addEventListener('click', () => this._handleToggleFpvDrone());
     this.btnGraffitiMode?.addEventListener('click', () => this._handleToggleGraffiti());
     this.btnArMode?.addEventListener('click', () => this._handleToggleArMode());
+
+    // Events: FPV Drone OSD Buttons
+    this.btnFpvMode?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this._syncDroneModeLabel(this.drone.toggleFlightMode());
+    });
+    this.btnFpvCam?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const m = this.drone.toggleCameraMode();
+      this.btnFpvCam.textContent = m === 'fpv' ? '🎥 FPV' : '🎥 3P';
+    });
+    this.btnFpvTiltDown?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this._syncDroneTiltLabel(this.drone.adjustCamTilt(-5));
+    });
+    this.btnFpvTiltUp?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this._syncDroneTiltLabel(this.drone.adjustCamTilt(5));
+    });
+    this.btnFpvReset?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.drone.resetAtPilot(this.player);
+    });
+    this.btnFpvExit?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.drone.landAndExit(this.player);
+    });
+    this.btnLaunchDroneModal?.addEventListener('click', () => {
+      this.closeModals();
+      if (!this.drone.isActive()) this._handleToggleFpvDrone();
+    });
 
     // Populate & bind Freehand Spray-Paint Graffiti Palette
     if (this.elGrafColors) {
@@ -867,6 +957,42 @@ class WalkTheWorldApp {
     }
   }
 
+  _handleToggleFpvDrone() {
+    if (!this.hasStarted) return;
+    if (this.drone.isActive()) {
+      this.drone.landAndExit(this.player);
+      return;
+    }
+    if (this.vehicles.isControllingPlayer()) this.vehicles.forceExit(this.player);
+    if (this.boats.isControllingPlayer()) this.boats.forceExit(this.player);
+    if (this.arCamera.isActive()) this.arCamera.stop();
+    if (this.graffiti.isActive()) this.graffiti.setActive(false);
+    this.player.resetToHumanSize();
+    this.drone.launch(this.player);
+  }
+
+  _handleDroneStateChange(active) {
+    this.btnFpvDrone?.classList.toggle('active', active);
+    this.elFpvOsd?.classList.toggle('hidden', !active);
+    this.input.setFpvDroneMode(active);
+    if (active) {
+      this._syncDroneModeLabel(this.drone.flightMode);
+      this._syncDroneTiltLabel(this.drone.camTiltDeg);
+      if (this.btnFpvCam) this.btnFpvCam.textContent = this.drone.cameraMode === 'fpv' ? '🎥 FPV' : '🎥 3P';
+    }
+  }
+
+  _syncDroneModeLabel(mode) {
+    if (this.elFpvModeTag) {
+      this.elFpvModeTag.textContent = mode;
+      this.elFpvModeTag.classList.toggle('acro', mode === 'ACRO');
+    }
+  }
+
+  _syncDroneTiltLabel(deg) {
+    if (this.elFpvTiltVal) this.elFpvTiltVal.textContent = `${deg}°`;
+  }
+
   _handleToggleGraffiti() {
     if (!this.hasStarted) return;
     if (this.vehicles.isControllingPlayer() || this.boats.isControllingPlayer()) return;
@@ -1174,6 +1300,9 @@ class WalkTheWorldApp {
     this.currentPlaceName = loc.name;
     this.elPlaceName.textContent = loc.name;
     this.closeModals();
+    if (this.drone.isActive()) {
+      this.drone.landAndExit(this.player);
+    }
     if (this.vehicles.isControllingPlayer()) {
       this.vehicles.forceExit(this.player);
       this.input.setDrivingMode(false, false);
@@ -1257,6 +1386,9 @@ class WalkTheWorldApp {
     if (this.boats.isControllingPlayer()) {
       this.boats.toggleBoardExit(this.player);
       return;
+    }
+    if (this.drone.isActive()) {
+      this.drone.landAndExit(this.player);
     }
     if (this.vehicles.isControllingPlayer()) {
       this.vehicles.toggleEnterExit(this.player);
@@ -1345,6 +1477,11 @@ class WalkTheWorldApp {
   }
 
   _handleToggleView() {
+    if (this.drone.isActive()) {
+      const m = this.drone.toggleCameraMode();
+      if (this.btnFpvCam) this.btnFpvCam.textContent = m === 'fpv' ? '🎥 FPV' : '🎥 3P';
+      return;
+    }
     if (this.boats.isPiloting()) {
       const cam = this.boats.toggleCameraMode();
       this.elViewModeLabel.textContent = cam === 'chase' ? '3P' : '1P';
@@ -1397,9 +1534,12 @@ class WalkTheWorldApp {
 
       const inputState = this.input.pollFrameInput();
       const inVehicleOrBoat = this.vehicles.isControllingPlayer() || this.boats.isControllingPlayer();
+      const inDrone = this.drone.isActive();
       this.arCamera.update(dt);
-      this.combat.update(dt, inputState, inVehicleOrBoat || this.arCamera.isActive() || this.graffiti.isActive());
-      if (!inVehicleOrBoat) {
+      this.combat.update(dt, inputState, inVehicleOrBoat || inDrone || this.arCamera.isActive() || this.graffiti.isActive());
+      if (inDrone) {
+        this.drone.update(dt, inputState, this.player);
+      } else if (!inVehicleOrBoat) {
         this.player.update(dt, inputState);
       }
       this.vehicles.update(dt, inputState, this.player);
@@ -1423,6 +1563,7 @@ class WalkTheWorldApp {
       this.overlays.update();
       this.borders.update();
       this.multiplayer.update(dt, this.player, this.combat.getNetworkState());
+      this.koth.update(dt, this.player, this.combat.isDead, inDrone);
 
       // Continuous realistic engine / outboard / drift / water-wake audio synthesis
       const boatTelNow = this.boats.getDriveTelemetry();
@@ -1437,7 +1578,7 @@ class WalkTheWorldApp {
 
       // Live combat hit-flash, proximity-gated weapon/fists bar, mobile combat row & health bar
       const cHud = this.combat.getHudState();
-      const combatUiBlocked = inVehicleOrBoat || this.arCamera.isActive() || this.graffiti.isActive();
+      const combatUiBlocked = inVehicleOrBoat || inDrone || this.arCamera.isActive() || this.graffiti.isActive();
       if (this.elCombatHitFlash) {
         this.elCombatHitFlash.style.opacity = cHud.hitFlash > 0.01 ? String(cHud.hitFlash.toFixed(2)) : '0';
       }
@@ -1452,6 +1593,36 @@ class WalkTheWorldApp {
         this.elCombatHpVal.textContent = String(cHud.hp);
         this.elCombatHpFill.style.width = `${Math.max(0, Math.min(100, cHud.hp))}%`;
         this.elCombatHpFill.classList.toggle('low', cHud.hp <= 35);
+      }
+
+      // Live Betaflight FPV Drone OSD & Artificial Horizon
+      if (inDrone) {
+        const dtel = this.drone.getTelemetry();
+        if (this.elFpvHorizon) {
+          const pitchPx = Math.max(-72, Math.min(72, dtel.pitchDeg * 1.4));
+          this.elFpvHorizon.style.transform = `translateY(${pitchPx.toFixed(1)}px) rotate(${(-dtel.rollDeg).toFixed(1)}deg)`;
+        }
+        if (this.elFpvSpeedVal) this.elFpvSpeedVal.textContent = String(dtel.speedKmh);
+        if (this.elFpvAltVal) this.elFpvAltVal.textContent = String(dtel.altRelM);
+        if (this.elFpvThrVal) this.elFpvThrVal.textContent = `${dtel.throttlePct}%`;
+        if (this.elFpvBatVal) this.elFpvBatVal.textContent = `${dtel.batteryV}V`;
+        if (this.elFpvRssiTag) this.elFpvRssiTag.textContent = `RSSI ${dtel.rssiDbm} dBm`;
+        if (this.elFpvHomeTag) this.elFpvHomeTag.textContent = `HOME ${dtel.homeDistM} m`;
+        if (this.elFpvGamepadTag) {
+          this.elFpvGamepadTag.textContent = dtel.gamepadConnected
+            ? `🎮 ${dtel.gamepadName.slice(0, 18)}`
+            : (this.input.shouldShowTouchUI() ? '📱 Dual Stick' : '⌨️ KB / Mouse');
+        }
+        if (this.elFpvStickDotL) {
+          const lx = dtel.sticks.yaw * 16;
+          const ly = (1 - dtel.sticks.throttle * 2) * 16;
+          this.elFpvStickDotL.style.transform = `translate3d(${lx.toFixed(1)}px, ${ly.toFixed(1)}px, 0)`;
+        }
+        if (this.elFpvStickDotR) {
+          const rx = dtel.sticks.roll * 16;
+          const ry = -dtel.sticks.pitch * 16;
+          this.elFpvStickDotR.style.transform = `translate3d(${rx.toFixed(1)}px, ${ry.toFixed(1)}px, 0)`;
+        }
       }
       if (this.arCamera.isActive() && this.elArGpsBadge) {
         const at = this.arCamera.getTelemetry();
@@ -1484,6 +1655,67 @@ class WalkTheWorldApp {
           this.elSteps.textContent = t.steps.toLocaleString();
           this.elElevation.textContent = `${t.elevationM.toLocaleString()} m`;
           this.elWeather.textContent = this.weather.getSummary();
+        }
+
+        // Update King of the Hill (KOTH) event banner & Sheckles counter
+        if (this.elKothHud) {
+          const hideKoth = inDrone || this.arCamera.isActive() || this.graffiti.isActive() || this.world.mode === 'demo';
+          this.elKothHud.classList.toggle('hidden', hideKoth);
+          if (!hideKoth) {
+            const ks = this.koth.getHudState(this.player);
+            if (this.elShecklesVal) this.elShecklesVal.textContent = String(ks.sheckles);
+            this.elKothTimer.textContent = ks.timeLeftText;
+            this.elKothHud.classList.remove('koth-waiting', 'koth-holding', 'koth-contested', 'koth-enemy', 'koth-ended');
+
+            const fmtSec = (s) => {
+              const tot = Math.floor(s || 0);
+              return `${Math.floor(tot / 60)}:${String(tot % 60).padStart(2, '0')}`;
+            };
+
+            if (ks.status === 'waiting') {
+              this.elKothHud.classList.add('koth-waiting');
+              this.elKothBadge.textContent = '👑 KOTH';
+              this.elKothTitle.textContent = ks.onlineCount < 2
+                ? 'Need 2+ online to start'
+                : 'Starting event...';
+              this.elKothMeta.textContent = `Next 10-min slot in ${ks.timeLeftText} · Prize: 1 🪙 Sheckle`;
+            } else if (ks.status === 'loading') {
+              this.elKothBadge.textContent = '👑 KOTH';
+              this.elKothTitle.textContent = 'Scanning highest 500 m peak...';
+              this.elKothMeta.textContent = 'Selecting non-grayzone 3D hilltop';
+            } else if (ks.status === 'active' && ks.hill) {
+              if (ks.isContested) {
+                this.elKothHud.classList.add('koth-contested');
+                this.elKothBadge.textContent = '⚔️ CONTESTED';
+              } else if (ks.localInside) {
+                this.elKothHud.classList.add('koth-holding');
+                this.elKothBadge.textContent = '👑 HOLDING';
+              } else if (ks.holderName) {
+                this.elKothHud.classList.add('koth-enemy');
+                this.elKothBadge.textContent = '🔥 CAPTURED';
+              } else {
+                this.elKothBadge.textContent = '👑 KOTH LIVE';
+              }
+              this.elKothTitle.textContent = `${ks.hill.name} (${ks.distText})`;
+              const leaderTxt = ks.leader
+                ? `Leader: ${ks.leader.name} (${fmtSec(ks.leader.holdSec)})`
+                : 'Unclaimed — scale up to spot the gold sky beacon!';
+              this.elKothMeta.textContent = ks.isContested
+                ? `Zone contested! · ${leaderTxt}`
+                : ks.holderName
+                  ? `Held by ${ks.holderName} · ${leaderTxt}`
+                  : leaderTxt;
+            } else if (ks.status === 'ended') {
+              this.elKothHud.classList.add('koth-ended');
+              this.elKothBadge.textContent = ks.winner?.reason === 'CLINCH' ? '🏆 CLINCHED!' : '🏆 KOTH OVER';
+              this.elKothTitle.textContent = ks.winner?.id
+                ? `Winner: ${ks.winner.name} (+1 🪙)`
+                : 'No Winner This Round';
+              this.elKothMeta.textContent = ks.winner?.id
+                ? `Held ${fmtSec(ks.winner.holdSec)} · Next round in ${ks.timeLeftText}`
+                : `Next 10-min KOTH event in ${ks.timeLeftText}`;
+            }
+          }
         }
 
         // Refresh multiplayer roster distances once per second while modal is open

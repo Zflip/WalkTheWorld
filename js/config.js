@@ -81,6 +81,7 @@ export const STORAGE_KEYS = {
   AUDIO_MUTED: 'walktheworld_audio_muted',
   SUPABASE_URL: 'walktheworld_supabase_url',
   SUPABASE_ANON_KEY: 'walktheworld_supabase_anon_key',
+  SHECKLES: 'walktheworld_sheckles',
 };
 
 export const DEMO_ORIGIN = {

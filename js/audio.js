@@ -37,6 +37,15 @@ export class SoundEngine {
     this._sprayFilter = null;
     this._sprayGain = null;
 
+    // Continuous 4-motor brushless FPV drone prop whine nodes
+    this._droneOsc1 = null;
+    this._droneOsc2 = null;
+    this._droneFilter = null;
+    this._droneGain = null;
+    this._droneAirSrc = null;
+    this._droneAirFilter = null;
+    this._droneAirGain = null;
+
     this._lastStepMs = 0;
     this._lastSwimSplashMs = 0;
 
@@ -442,5 +451,81 @@ export class SoundEngine {
 
     const target = spraying && !this.muted ? 0.15 : 0.0001;
     this._sprayGain.gain.setTargetAtTime(target, ctx.currentTime, 0.025);
+  }
+
+  // ── FPV Brushless Quadcopter ESC Chime & Dynamic Prop Whine ──────────────
+
+  playDroneArmChime() {
+    // Classic BLHeli / Betaflight 5-tone ESC arming chime: do-re-mi ... LOW-HIGH!
+    this._playTone('square', 988, 988, 0.08, 0.08, 0.00);
+    this._playTone('square', 1175, 1175, 0.08, 0.08, 0.09);
+    this._playTone('square', 1480, 1480, 0.08, 0.08, 0.18);
+    this._playTone('square', 1109, 1109, 0.12, 0.09, 0.30);
+    this._playTone('square', 1661, 1661, 0.18, 0.10, 0.44);
+  }
+
+  updateFpvDroneAudio(active, throttle01 = 0, speedKmh = 0, propwash = 0) {
+    if (!active || this.muted || !this.ctx) {
+      if (this._droneGain && this.ctx) {
+        this._droneGain.gain.setTargetAtTime(0.0001, this.ctx.currentTime, 0.06);
+      }
+      if (this._droneAirGain && this.ctx) {
+        this._droneAirGain.gain.setTargetAtTime(0.0001, this.ctx.currentTime, 0.06);
+      }
+      return;
+    }
+
+    const ctx = this.ctx;
+    if (!this._droneOsc1) {
+      this._droneOsc1 = ctx.createOscillator();
+      this._droneOsc2 = ctx.createOscillator();
+      this._droneFilter = ctx.createBiquadFilter();
+      this._droneGain = ctx.createGain();
+
+      this._droneOsc1.type = 'sawtooth';
+      this._droneOsc2.type = 'triangle';
+      this._droneFilter.type = 'bandpass';
+      this._droneFilter.Q.value = 1.6;
+      this._droneGain.gain.value = 0.0001;
+
+      this._droneOsc1.connect(this._droneFilter);
+      this._droneOsc2.connect(this._droneFilter);
+      this._droneFilter.connect(this._droneGain);
+      this._droneGain.connect(this.masterGain);
+      this._droneOsc1.start();
+      this._droneOsc2.start();
+
+      if (this._noiseBuf) {
+        this._droneAirSrc = ctx.createBufferSource();
+        this._droneAirSrc.buffer = this._noiseBuf;
+        this._droneAirSrc.loop = true;
+        this._droneAirFilter = ctx.createBiquadFilter();
+        this._droneAirFilter.type = 'bandpass';
+        this._droneAirFilter.Q.value = 0.9;
+        this._droneAirGain = ctx.createGain();
+        this._droneAirGain.gain.value = 0.0001;
+        this._droneAirSrc.connect(this._droneAirFilter);
+        this._droneAirFilter.connect(this._droneAirGain);
+        this._droneAirGain.connect(this.masterGain);
+        this._droneAirSrc.start();
+      }
+    }
+
+    const now = ctx.currentTime;
+    const thr = Math.max(0.04, Math.min(1, throttle01));
+    const spd = Math.min(1, speedKmh / 140);
+    const pw = Math.min(1, propwash);
+
+    // Authentic 5-inch 6S prop RPM pitch sweep (260 Hz idle -> 1480 Hz full punch!)
+    const baseHz = 250 + Math.pow(thr, 0.85) * 1120 + spd * 180 + pw * 140;
+    this._droneOsc1.frequency.setTargetAtTime(baseHz, now, 0.025);
+    this._droneOsc2.frequency.setTargetAtTime(baseHz * 1.508, now, 0.025);
+    this._droneFilter.frequency.setTargetAtTime(baseHz * 1.35, now, 0.03);
+    this._droneGain.gain.setTargetAtTime(0.032 + thr * 0.075 + pw * 0.025, now, 0.03);
+
+    if (this._droneAirGain && this._droneAirFilter) {
+      this._droneAirFilter.frequency.setTargetAtTime(650 + thr * 2100 + spd * 1400, now, 0.04);
+      this._droneAirGain.gain.setTargetAtTime(0.022 + thr * 0.065 + spd * 0.055 + pw * 0.04, now, 0.04);
+    }
   }
 }

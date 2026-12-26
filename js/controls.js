@@ -57,9 +57,22 @@ export class InputController {
     this.mobileBlockHeld = false;
     this.inVehicle = false;
     this.inBoat = false;
+    this.fpvDroneMode = false;
     this.graffitiMode = false;
     this.graffitiPaintMode = false;
     this._scaleHoldTimer = null;
+
+    // Dual-Thumb Mode-2 Mobile FPV Touch Sticks + Desktop Mouse Pitch/Roll
+    this.fpvLeftPid = null;
+    this.fpvRightPid = null;
+    this.fpvLeftOrigin = { x: 0, y: 0, r: 52 };
+    this.fpvRightOrigin = { x: 0, y: 0, r: 52 };
+    this.fpvThrottle = 0.22; // 0..1
+    this.fpvYaw = 0;         // -1..1
+    this.fpvPitch = 0;       // -1..1
+    this.fpvRoll = 0;        // -1..1
+    this.fpvMousePitch = 0;
+    this.fpvMouseRoll = 0;
 
     // Pause input when a modal is open
     this.paused = true;
@@ -91,6 +104,15 @@ export class InputController {
     this.btnMobPunch = document.getElementById('mobBtnPunch');
     this.btnMobKick = document.getElementById('mobBtnKick');
     this.btnMobBlock = document.getElementById('mobBtnBlock');
+
+    // Dual-Thumb Mode-2 Mobile FPV Drone Sticks
+    this.elFpvMobileControls = document.getElementById('fpvMobileControls');
+    this.elFpvLeftZone = document.getElementById('fpvLeftStickZone');
+    this.elFpvLeftBase = document.getElementById('fpvLeftStickBase');
+    this.elFpvLeftKnob = document.getElementById('fpvLeftStickKnob');
+    this.elFpvRightZone = document.getElementById('fpvRightStickZone');
+    this.elFpvRightBase = document.getElementById('fpvRightStickBase');
+    this.elFpvRightKnob = document.getElementById('fpvRightStickKnob');
   }
 
   setPaused(paused) {
@@ -141,6 +163,21 @@ export class InputController {
     if (this.elLookZone) {
       this.elLookZone.style.pointerEvents = this.graffitiPaintMode ? 'none' : '';
     }
+    this.refreshControlVisibility();
+  }
+
+  setFpvDroneMode(active) {
+    this.fpvDroneMode = Boolean(active);
+    this.fpvLeftPid = null;
+    this.fpvRightPid = null;
+    this.fpvThrottle = 0.22;
+    this.fpvYaw = 0;
+    this.fpvPitch = 0;
+    this.fpvRoll = 0;
+    this.fpvMousePitch = 0;
+    this.fpvMouseRoll = 0;
+    if (this.elFpvLeftKnob) this.elFpvLeftKnob.style.transform = 'translate3d(0, 26px, 0)';
+    if (this.elFpvRightKnob) this.elFpvRightKnob.style.transform = 'translate3d(0, 0, 0)';
     this.refreshControlVisibility();
   }
 
@@ -198,9 +235,10 @@ export class InputController {
     const showTouch = !this.paused && this.shouldShowTouchUI();
     const showDesktop = !this.paused && !this.shouldShowTouchUI();
 
-    this.elMobileControls.classList.toggle('hidden', !showTouch);
-    this.elDesktopHint.classList.toggle('hidden', !showDesktop || this.isPointerLocked || this.inVehicle || this.graffitiMode);
-    this.elCrosshair.classList.toggle('hidden', !this.isPointerLocked || this.paused || this.inVehicle || this.graffitiMode);
+    this.elMobileControls.classList.toggle('hidden', !showTouch || this.fpvDroneMode);
+    this.elFpvMobileControls?.classList.toggle('hidden', !showTouch || !this.fpvDroneMode);
+    this.elDesktopHint.classList.toggle('hidden', !showDesktop || this.isPointerLocked || this.inVehicle || this.graffitiMode || this.fpvDroneMode);
+    this.elCrosshair.classList.toggle('hidden', !this.isPointerLocked || this.paused || this.inVehicle || this.graffitiMode || this.fpvDroneMode);
   }
 
   _bindDesktopEvents() {
@@ -216,6 +254,17 @@ export class InputController {
 
       if (!this.keys.has(code)) {
         if (code === 'Space') this.jumpQueued = true;
+        if (code === 'KeyU' && !this.inVehicle) this.callbacks.onToggleFpvDrone?.();
+        if (this.fpvDroneMode) {
+          if (code === 'KeyC') this.callbacks.onToggleDroneMode?.();
+          if (code === 'KeyV') this.callbacks.onToggleView?.();
+          if (code === 'KeyR') this.callbacks.onResetDrone?.();
+          if (code === 'KeyE') this.callbacks.onToggleFpvDrone?.();
+          if (code === 'BracketRight' || code === 'Equal') this.callbacks.onDroneTiltStep?.(5);
+          if (code === 'BracketLeft' || code === 'Minus') this.callbacks.onDroneTiltStep?.(-5);
+          this.keys.add(code);
+          return;
+        }
         if (code === 'KeyQ' && !this.inVehicle) this.punchQueued = true;
         if (code === 'KeyK' && !this.inVehicle) this.kickQueued = true;
         if (code === 'KeyT' && !this.inVehicle) this.reloadQueued = true;
@@ -236,7 +285,7 @@ export class InputController {
       }
 
       // Allow holding or tapping [ / - to shrink and ] / = to grow (on foot only)
-      if (!this.inVehicle) {
+      if (!this.inVehicle && !this.fpvDroneMode) {
         if (code === 'BracketRight' || code === 'Equal' || code === 'NumpadAdd') {
           this.callbacks.onScaleStep?.(1.6);
         } else if (code === 'BracketLeft' || code === 'Minus' || code === 'NumpadSubtract') {
@@ -370,14 +419,24 @@ export class InputController {
 
         const dYaw = Math.max(-0.22, Math.min(0.22, dx * sensitivity));
         const dPitch = Math.max(-0.22, Math.min(0.22, -dy * sensitivity));
-        this.callbacks.onLook?.(dYaw, dPitch);
+        if (this.fpvDroneMode) {
+          this.fpvMouseRoll = Math.max(-1, Math.min(1, this.fpvMouseRoll + dx * 0.008));
+          this.fpvMousePitch = Math.max(-1, Math.min(1, this.fpvMousePitch - dy * 0.008));
+        } else {
+          this.callbacks.onLook?.(dYaw, dPitch);
+        }
       } else if (this.isMouseDragging) {
         const dx = e.clientX - this.lastMouseX;
         const dy = e.clientY - this.lastMouseY;
         this.lastMouseX = e.clientX;
         this.lastMouseY = e.clientY;
         if (Math.abs(dx) > 160 || Math.abs(dy) > 160) return;
-        this.callbacks.onLook?.(dx * sensitivity * 1.6, -dy * sensitivity * 1.6);
+        if (this.fpvDroneMode) {
+          this.fpvMouseRoll = Math.max(-1, Math.min(1, this.fpvMouseRoll + dx * 0.011));
+          this.fpvMousePitch = Math.max(-1, Math.min(1, this.fpvMousePitch - dy * 0.011));
+        } else {
+          this.callbacks.onLook?.(dx * sensitivity * 1.6, -dy * sensitivity * 1.6);
+        }
       }
     });
   }
@@ -614,6 +673,104 @@ export class InputController {
       this.btnMobBlock.addEventListener('pointercancel', endBlock);
       this.btnMobBlock.addEventListener('pointerleave', endBlock);
     }
+
+    // --- Dual-Thumb Mode-2 Mobile FPV Drone Virtual Sticks ---
+    const updateFpvLeft = (clientX, clientY) => {
+      const o = this.fpvLeftOrigin;
+      let dx = clientX - o.x;
+      let dy = clientY - o.y;
+      const maxR = o.r;
+      const dist = Math.hypot(dx, dy);
+      if (dist > maxR) { dx = (dx / dist) * maxR; dy = (dy / dist) * maxR; }
+      if (this.elFpvLeftKnob) {
+        this.elFpvLeftKnob.style.transform = `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0)`;
+      }
+      // Mode 2 Left Stick: X = Yaw (-1..1), Y = Throttle (0 bottom .. 1 top!)
+      const nx = dx / maxR;
+      const ny = -dy / maxR;
+      this.fpvYaw = Math.abs(nx) < 0.08 ? 0 : nx;
+      this.fpvThrottle = Math.max(0.02, Math.min(1, (ny + 1) * 0.5));
+    };
+
+    const updateFpvRight = (clientX, clientY) => {
+      const o = this.fpvRightOrigin;
+      let dx = clientX - o.x;
+      let dy = clientY - o.y;
+      const maxR = o.r;
+      const dist = Math.hypot(dx, dy);
+      if (dist > maxR) { dx = (dx / dist) * maxR; dy = (dy / dist) * maxR; }
+      if (this.elFpvRightKnob) {
+        this.elFpvRightKnob.style.transform = `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0)`;
+      }
+      // Mode 2 Right Stick: X = Roll (-1..1), Y = Pitch (-1..1)
+      const nx = dx / maxR;
+      const ny = -dy / maxR;
+      this.fpvRoll = Math.abs(nx) < 0.06 ? 0 : nx;
+      this.fpvPitch = Math.abs(ny) < 0.06 ? 0 : ny;
+    };
+
+    if (this.elFpvLeftZone) {
+      this.elFpvLeftZone.addEventListener('pointerdown', (e) => {
+        if (this.paused || !this.fpvDroneMode || this.fpvLeftPid !== null) return;
+        e.preventDefault();
+        e.stopPropagation();
+        this.fpvLeftPid = e.pointerId;
+        this.elFpvLeftZone.setPointerCapture?.(e.pointerId);
+        const rect = this.elFpvLeftBase.getBoundingClientRect();
+        this.fpvLeftOrigin = { x: rect.left + rect.width * 0.5, y: rect.top + rect.height * 0.5, r: rect.width * 0.39 };
+        this.elFpvLeftBase.classList.add('active');
+        updateFpvLeft(e.clientX, e.clientY);
+      });
+      this.elFpvLeftZone.addEventListener('pointermove', (e) => {
+        if (e.pointerId !== this.fpvLeftPid) return;
+        e.preventDefault();
+        updateFpvLeft(e.clientX, e.clientY);
+      });
+      const endLeft = (e) => {
+        if (e.pointerId !== this.fpvLeftPid) return;
+        this.fpvLeftPid = null;
+        this.fpvYaw = 0;
+        this.fpvThrottle = 0.21;
+        this.elFpvLeftBase.classList.remove('active');
+        if (this.elFpvLeftKnob) {
+          const yHover = (1 - this.fpvThrottle * 2) * this.fpvLeftOrigin.r;
+          this.elFpvLeftKnob.style.transform = `translate3d(0, ${yHover.toFixed(1)}px, 0)`;
+        }
+      };
+      this.elFpvLeftZone.addEventListener('pointerup', endLeft);
+      this.elFpvLeftZone.addEventListener('pointercancel', endLeft);
+    }
+
+    if (this.elFpvRightZone) {
+      this.elFpvRightZone.addEventListener('pointerdown', (e) => {
+        if (this.paused || !this.fpvDroneMode || this.fpvRightPid !== null) return;
+        e.preventDefault();
+        e.stopPropagation();
+        this.fpvRightPid = e.pointerId;
+        this.elFpvRightZone.setPointerCapture?.(e.pointerId);
+        const rect = this.elFpvRightBase.getBoundingClientRect();
+        this.fpvRightOrigin = { x: rect.left + rect.width * 0.5, y: rect.top + rect.height * 0.5, r: rect.width * 0.39 };
+        this.elFpvRightBase.classList.add('active');
+        updateFpvRight(e.clientX, e.clientY);
+      });
+      this.elFpvRightZone.addEventListener('pointermove', (e) => {
+        if (e.pointerId !== this.fpvRightPid) return;
+        e.preventDefault();
+        updateFpvRight(e.clientX, e.clientY);
+      });
+      const endRight = (e) => {
+        if (e.pointerId !== this.fpvRightPid) return;
+        this.fpvRightPid = null;
+        this.fpvPitch = 0;
+        this.fpvRoll = 0;
+        this.elFpvRightBase.classList.remove('active');
+        if (this.elFpvRightKnob) {
+          this.elFpvRightKnob.style.transform = 'translate3d(0, 0, 0)';
+        }
+      };
+      this.elFpvRightZone.addEventListener('pointerup', endRight);
+      this.elFpvRightZone.addEventListener('pointercancel', endRight);
+    }
   }
 
   _stopScaleHold() {
@@ -731,9 +888,33 @@ export class InputController {
     const fireHeld = this.mouseFireHeld || this.mobileFireHeld || this.keys.has('KeyQ');
     const blockHeld = this.keys.has('KeyB') || this.mobileBlockHeld;
 
+    const kbPitch =
+      (this.keys.has('ArrowUp') || this.keys.has('KeyI') ? 1 : 0) -
+      (this.keys.has('ArrowDown') || this.keys.has('KeyK') ? 1 : 0);
+    const kbRoll =
+      (this.keys.has('ArrowRight') || this.keys.has('KeyL') ? 1 : 0) -
+      (this.keys.has('ArrowLeft') || this.keys.has('KeyJ') ? 1 : 0);
+
+    // Smoothly spring-center desktop mouse pitch/roll when not moving mouse
+    this.fpvMousePitch *= 0.84;
+    this.fpvMouseRoll *= 0.84;
+    if (Math.abs(this.fpvMousePitch) < 0.01) this.fpvMousePitch = 0;
+    if (Math.abs(this.fpvMouseRoll) < 0.01) this.fpvMouseRoll = 0;
+
+    const fpvTouchActive = this.fpvDroneMode && this.shouldShowTouchUI();
+    const fpvPitch = fpvTouchActive
+      ? this.fpvPitch
+      : Math.max(-1, Math.min(1, kbPitch + this.fpvMousePitch));
+    const fpvRoll = fpvTouchActive
+      ? this.fpvRoll
+      : Math.max(-1, Math.min(1, kbRoll + this.fpvMouseRoll));
+
+    const fpvKbFwd = (this.keys.has('KeyW') ? 1 : 0) - (this.keys.has('KeyS') ? 1 : 0);
+    const fpvKbRight = (this.keys.has('KeyD') ? 1 : 0) - (this.keys.has('KeyA') ? 1 : 0);
+
     return {
-      forward,
-      right,
+      forward: this.fpvDroneMode ? fpvKbFwd : forward,
+      right: this.fpvDroneMode ? fpvKbRight : right,
       sprint,
       crouch,
       jumpPressed,
@@ -745,6 +926,11 @@ export class InputController {
       fireHeld,
       reloadPressed,
       blockHeld,
+      fpvTouchActive,
+      fpvThrottle: this.fpvThrottle,
+      fpvYaw: this.fpvYaw,
+      fpvPitch,
+      fpvRoll,
     };
   }
 }

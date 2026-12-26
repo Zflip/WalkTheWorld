@@ -1,0 +1,709 @@
+/**
+ * WalkTheWorld — Realistic 5-Inch Freestyle / Racing FPV Quadcopter Simulator
+ *
+ * True 6-DOF Rigid-Body Quadcopter Physics + Gamepad/FPV Radio Controller Support:
+ *   - Singularity-free 3D Quaternion attitude (full Powerloops, Split-S, Barrel Rolls, Inverted dives!)
+ *   - Two authentic Betaflight-inspired flight modes:
+ *       * ANGLE (Stabilized): self-levels up to ±52° tilt with smooth hover assist — super easy on phone/KB
+ *       * ACRO  (Freestyle):  uncapped 3D angular rates with Betaflight RC Expo/SuperRate + Air Mode!
+ *   - Realistic 5-inch 6S quadcopter thrust-to-weight (~5.5:1 TWR, > 155 km/h sprints), quadratic drag,
+ *     propwash oscillation on steep descents, adjustable FPV camera uptilt (0°..45°), and 3D Tiles collision
+ *   - HTML5 Gamepad API support for real FPV Radios (RadioMaster, TBS Tango 2, BetaFPV, FrSky USB HID)
+ *     AND standard Xbox / PlayStation controllers (Mode 2 sticks + mode/cam/reset buttons!)
+ *   - Sculpted 3D carbon-fiber 5-inch quadcopter model with spinning prop discs for 3P Chase / LOS view
+ */
+
+const Cesium = window.Cesium;
+
+// Betaflight-style RC Rate curve: silky smooth around center, snappy flips at full stick!
+function applyBetaflightRates(stick, maxDegPerSec = 660, expo = 0.42) {
+  const s = Cesium.Math.clamp(stick, -1, 1);
+  const absS = Math.abs(s);
+  const curved = s * (1 - expo) + (s * absS * absS) * expo;
+  return Cesium.Math.toRadians(curved * maxDegPerSec);
+}
+
+function makeDroneBox(sx, sy, sz, tx, ty, tz, colorCss, rotX = 0, rotY = 0, rotZ = 0) {
+  let m = Cesium.Matrix4.fromTranslation(new Cesium.Cartesian3(tx, ty, tz));
+  if (rotX !== 0 || rotY !== 0 || rotZ !== 0) {
+    let r = Cesium.Matrix3.IDENTITY;
+    if (rotZ !== 0) r = Cesium.Matrix3.fromRotationZ(rotZ);
+    if (rotX !== 0) {
+      const rx = Cesium.Matrix3.fromRotationX(rotX);
+      r = rotZ !== 0 ? Cesium.Matrix3.multiply(r, rx, new Cesium.Matrix3()) : rx;
+    }
+    if (rotY !== 0) {
+      const ry = Cesium.Matrix3.fromRotationY(rotY);
+      r = Cesium.Matrix3.multiply(r, ry, new Cesium.Matrix3());
+    }
+    m = Cesium.Matrix4.multiply(m, Cesium.Matrix4.fromRotationTranslation(r), new Cesium.Matrix4());
+  }
+  return new Cesium.GeometryInstance({
+    geometry: Cesium.BoxGeometry.fromDimensions({
+      dimensions: new Cesium.Cartesian3(sx, sy, sz),
+      vertexFormat: Cesium.PerInstanceColorAppearance.VERTEX_FORMAT,
+    }),
+    modelMatrix: m,
+    attributes: {
+      color: Cesium.ColorGeometryInstanceAttribute.fromColor(
+        Cesium.Color.fromCssColorString(colorCss)
+      ),
+    },
+  });
+}
+
+function makeDroneCyl(len, rTop, rBot, tx, ty, tz, colorCss) {
+  return new Cesium.GeometryInstance({
+    geometry: new Cesium.CylinderGeometry({
+      length: len,
+      topRadius: rTop,
+      bottomRadius: rBot,
+      slices: 16,
+      vertexFormat: Cesium.PerInstanceColorAppearance.VERTEX_FORMAT,
+    }),
+    modelMatrix: Cesium.Matrix4.fromTranslation(new Cesium.Cartesian3(tx, ty, tz)),
+    attributes: {
+      color: Cesium.ColorGeometryInstanceAttribute.fromColor(
+        Cesium.Color.fromCssColorString(colorCss)
+      ),
+    },
+  });
+}
+
+export class FpvDroneManager {
+  constructor(viewer, world, audio = null, callbacks = {}) {
+    this.viewer = viewer;
+    this.world = world;
+    this.audio = audio;
+    this.callbacks = callbacks;
+
+    this.active = false;
+    this.flightMode = 'ANGLE';   // 'ANGLE' (self-leveling) | 'ACRO' (full freestyle flips & rolls)
+    this.cameraMode = 'fpv';     // 'fpv' (goggles 1P) | 'chase' (3P behind quadcopter)
+    this.camTiltDeg = 24;        // Authentic 24° FPV action-cam uptilt (0°..45°)
+
+    // World anchor (local ENU coordinate frame anchored at launch point for precision 6-DOF physics!)
+    this.homeLatRad = 0;
+    this.homeLonRad = 0;
+    this.homeAltM = 0;
+    this.homeOrigin = new Cesium.Cartesian3();
+    this.homeEnu = Cesium.Matrix4.clone(Cesium.Matrix4.IDENTITY);
+
+    // Local ENU meters relative to homeOrigin (+X East, +Y North, +Z Up)
+    this.posX = 0;
+    this.posY = 0;
+    this.posZ = 1.6;
+    this.velX = 0;
+    this.velY = 0;
+    this.velZ = 0;
+
+    // 3D Quaternion attitude mapping Quad-Local (+X right, +Y nose forward, +Z thrust up) -> Home ENU
+    this.attitude = new Cesium.Quaternion(0, 0, 0, 1);
+    this.angVelPitch = 0; // rad/s around local +X (nose up/down)
+    this.angVelRoll = 0;  // rad/s around local +Y (right wing down/up)
+    this.angVelYaw = 0;   // rad/s around local +Z (left/right yaw)
+
+    // Flight telemetry & battery state
+    this.throttle01 = 0.22;
+    this.batteryV = 25.2; // 6S LiPo (25.2V full -> 21.0V low)
+    this.propwash = 0;
+    this.crashed = false;
+    this.crashTimer = 0;
+    this.propSpin = 0;
+
+    // Last live sticks for OSD stick-box visualizers (-1..1, throttle 0..1)
+    this.sticks = { throttle: 0.22, yaw: 0, pitch: 0, roll: 0 };
+
+    // Gamepad / FPV Radio Controller state
+    this.gamepadName = '';
+    this.gamepadConnected = false;
+    this.isRadioThrottleMode = false; // Auto-detected uncentered throttle (RadioMaster / TBS / BetaFPV)
+    this._prevGpButtons = [];
+
+    // 3D Quadcopter primitives
+    this.framePrim = null;
+    this.propsPrim = null;
+    this.primitives = [];
+    this._buildQuadcopterMesh();
+
+    // Reusable scratch objects
+    this._rotMat = new Cesium.Matrix3();
+    this._camPos = new Cesium.Cartesian3();
+    this._camDir = new Cesium.Cartesian3();
+    this._camUp = new Cesium.Cartesian3();
+    this._viewOpts = {
+      destination: this._camPos,
+      orientation: { direction: this._camDir, up: this._camUp },
+    };
+
+    window.addEventListener('gamepadconnected', (e) => {
+      this.gamepadConnected = true;
+      this.gamepadName = e.gamepad?.id || 'Controller';
+      this._detectRadioController(this.gamepadName);
+    });
+    window.addEventListener('gamepaddisconnected', () => {
+      this._refreshGamepadStatus();
+    });
+  }
+
+  _detectRadioController(name) {
+    const n = String(name || '').toLowerCase();
+    // Dedicated FPV radios have uncentered full-throw throttle (-1 bottom .. +1 top)
+    this.isRadioThrottleMode =
+      /radiomaster|edgetx|opentx|tango|frsky|betafpv|jumper|tbs|spektrum|dji fpv|flysky|elrs/.test(n);
+  }
+
+  _refreshGamepadStatus() {
+    const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+    for (const gp of pads) {
+      if (gp && gp.connected) {
+        this.gamepadConnected = true;
+        this.gamepadName = gp.id || 'Controller';
+        this._detectRadioController(this.gamepadName);
+        return gp;
+      }
+    }
+    this.gamepadConnected = false;
+    this.gamepadName = '';
+    return null;
+  }
+
+  _buildQuadcopterMesh() {
+    const carbon = '#181c22';
+    const alumRed = '#dc2626';
+    const lipo = '#eab308';
+    const lens = '#0ea5e9';
+    const ledFront = '#22c55e';
+    const ledRear = '#ef4444';
+
+    // Scaled slightly (1.45x real 5" frame) so it reads crisply in 3P chase & beside the pilot
+    const frameParts = [
+      // Central carbon-fiber top & bottom plates
+      makeDroneBox(0.11, 0.28, 0.018, 0, 0, -0.025, carbon),
+      makeDroneBox(0.10, 0.24, 0.014, 0, 0,  0.032, carbon),
+      // Red anodized aluminum standoffs
+      makeDroneCyl(0.056, 0.008, 0.008, -0.04,  0.10, 0.004, alumRed),
+      makeDroneCyl(0.056, 0.008, 0.008,  0.04,  0.10, 0.004, alumRed),
+      makeDroneCyl(0.056, 0.008, 0.008, -0.04, -0.10, 0.004, alumRed),
+      makeDroneCyl(0.056, 0.008, 0.008,  0.04, -0.10, 0.004, alumRed),
+      // 4 Carbon-fiber X-arms
+      makeDroneBox(0.034, 0.44, 0.016, 0, 0, -0.024, carbon, 0, 0,  Math.PI * 0.25),
+      makeDroneBox(0.034, 0.44, 0.016, 0, 0, -0.024, carbon, 0, 0, -Math.PI * 0.25),
+      // 4 Brushless Motor bells (2207 motors at arm tips)
+      makeDroneCyl(0.038, 0.026, 0.026, -0.155,  0.155, 0.004, alumRed),
+      makeDroneCyl(0.038, 0.026, 0.026,  0.155,  0.155, 0.004, alumRed),
+      makeDroneCyl(0.038, 0.026, 0.026, -0.155, -0.155, 0.004, alumRed),
+      makeDroneCyl(0.038, 0.026, 0.026,  0.155, -0.155, 0.004, alumRed),
+      // Top-mounted 6S LiPo battery pack + black strap
+      makeDroneBox(0.072, 0.145, 0.056, 0, -0.02, 0.068, lipo),
+      makeDroneBox(0.078, 0.032, 0.062, 0, -0.02, 0.068, '#111827'),
+      // Tilted front FPV action camera + glowing lens
+      makeDroneBox(0.068, 0.048, 0.058, 0, 0.115, 0.066, '#1f2937', -0.42, 0, 0),
+      makeDroneBox(0.034, 0.022, 0.034, 0, 0.142, 0.074, lens, -0.42, 0, 0),
+      // Rear VTX lollipop antenna & bright orientation LEDs
+      makeDroneCyl(0.11, 0.006, 0.006, 0, -0.155, 0.065, '#334155'),
+      makeDroneBox(0.08, 0.014, 0.014, 0,  0.14, -0.02, ledFront),
+      makeDroneBox(0.08, 0.014, 0.014, 0, -0.14, -0.02, ledRear),
+    ];
+
+    const safeOrigin = Cesium.Cartesian3.fromDegrees(0, 0, 0);
+    this.framePrim = this.viewer.scene.primitives.add(
+      new Cesium.Primitive({
+        geometryInstances: frameParts,
+        appearance: new Cesium.PerInstanceColorAppearance({ translucent: false, closed: true }),
+        modelMatrix: Cesium.Transforms.eastNorthUpToFixedFrame(safeOrigin),
+        shadows: !this.world.isMobile ? Cesium.ShadowMode.ENABLED : Cesium.ShadowMode.DISABLED,
+        allowPicking: false,
+        asynchronous: false,
+        show: false,
+      })
+    );
+    this.primitives.push(this.framePrim);
+
+    // Translucent high-RPM spinning 5-inch prop discs
+    const propColor = 'rgba(186, 230, 253, 0.42)';
+    const propParts = [
+      makeDroneCyl(0.006, 0.115, 0.115, -0.155,  0.155, 0.028, propColor),
+      makeDroneCyl(0.006, 0.115, 0.115,  0.155,  0.155, 0.028, propColor),
+      makeDroneCyl(0.006, 0.115, 0.115, -0.155, -0.155, 0.028, propColor),
+      makeDroneCyl(0.006, 0.115, 0.115,  0.155, -0.155, 0.028, propColor),
+    ];
+    this.propsPrim = this.viewer.scene.primitives.add(
+      new Cesium.Primitive({
+        geometryInstances: propParts,
+        appearance: new Cesium.PerInstanceColorAppearance({ translucent: true, closed: false }),
+        modelMatrix: Cesium.Transforms.eastNorthUpToFixedFrame(safeOrigin),
+        shadows: Cesium.ShadowMode.DISABLED,
+        allowPicking: false,
+        asynchronous: false,
+        show: false,
+      })
+    );
+    this.primitives.push(this.propsPrim);
+  }
+
+  isActive() {
+    return this.active;
+  }
+
+  launch(player) {
+    if (!player) return;
+    this.homeLatRad = player.latRad;
+    this.homeLonRad = player.lonRad;
+    this.homeAltM = player.feetHeight;
+
+    Cesium.Cartesian3.fromRadians(this.homeLonRad, this.homeLatRad, this.homeAltM, undefined, this.homeOrigin);
+    Cesium.Transforms.eastNorthUpToFixedFrame(this.homeOrigin, undefined, this.homeEnu);
+
+    // Match initial drone yaw to pilot's current facing heading
+    const up = Cesium.Ellipsoid.WGS84.geodeticSurfaceNormal(this.homeOrigin, new Cesium.Cartesian3());
+    const north = new Cesium.Cartesian3(-up.x * up.z, -up.y * up.z, 1 - up.z * up.z);
+    Cesium.Cartesian3.normalize(north, north);
+    const east = Cesium.Cartesian3.cross(north, up, new Cesium.Cartesian3());
+    Cesium.Cartesian3.normalize(east, east);
+    const headingRad = Math.atan2(
+      Cesium.Cartesian3.dot(player.forwardEcef, east),
+      Cesium.Cartesian3.dot(player.forwardEcef, north)
+    );
+
+    // Spawn hovering 2.2 m directly in front of the pilot at eye level!
+    this.posX = Math.sin(headingRad) * 2.2;
+    this.posY = Math.cos(headingRad) * 2.2;
+    this.posZ = 1.9;
+    this.velX = 0;
+    this.velY = 0;
+    this.velZ = 0;
+    this.angVelPitch = 0;
+    this.angVelRoll = 0;
+    this.angVelYaw = 0;
+    this.throttle01 = 0.22; // Hover equilibrium (~18-20% on 5.5:1 TWR quad)
+    this.batteryV = 25.2;
+    this.crashed = false;
+    this.crashTimer = 0;
+
+    // Quaternion yaw: +Y nose aligned to headingRad (clockwise from +Y North = -headingRad around +Z)
+    Cesium.Quaternion.fromAxisAngle(Cesium.Cartesian3.UNIT_Z, -headingRad, this.attitude);
+
+    this.active = true;
+    this._syncVisibility();
+    this.audio?.playDroneArmChime();
+    this.callbacks.onStateChange?.(true);
+  }
+
+  landAndExit(player) {
+    if (!this.active) return;
+    this.active = false;
+    this._syncVisibility();
+    this.audio?.updateFpvDroneAudio(false);
+    // Restore player camera FOV cleanly
+    this.world.updateFov();
+    if (player) {
+      player.avatar.setFirstPersonMode(player.viewMode === '1p');
+      player.avatar.setVisible(true);
+    }
+    this.callbacks.onStateChange?.(false);
+  }
+
+  resetAtPilot(player) {
+    if (!this.active) return;
+    this.launch(player);
+  }
+
+  toggleFlightMode() {
+    this.flightMode = this.flightMode === 'ANGLE' ? 'ACRO' : 'ANGLE';
+    this.audio?.playToggle(this.flightMode === 'ACRO');
+    return this.flightMode;
+  }
+
+  toggleCameraMode() {
+    this.cameraMode = this.cameraMode === 'fpv' ? 'chase' : 'fpv';
+    this.audio?.playToggle(this.cameraMode === 'fpv');
+    this._syncVisibility();
+    return this.cameraMode;
+  }
+
+  adjustCamTilt(deltaDeg) {
+    this.camTiltDeg = Cesium.Math.clamp(this.camTiltDeg + deltaDeg, 0, 45);
+    this.audio?.playToggle(true);
+    return this.camTiltDeg;
+  }
+
+  _syncVisibility() {
+    const showModel = this.active && this.cameraMode === 'chase';
+    if (this.framePrim) this.framePrim.show = showModel;
+    if (this.propsPrim) this.propsPrim.show = showModel;
+  }
+
+  /**
+   * Poll connected HTML5 Gamepad / USB FPV Radio Controller (Mode 2):
+   *   - Left Stick Y  = Throttle
+   *   - Left Stick X  = Yaw
+   *   - Right Stick Y = Pitch
+   *   - Right Stick X = Roll
+   * Returns null if no controller is connected or sticks are idle.
+   */
+  _pollGamepad(player) {
+    const gp = this._refreshGamepadStatus();
+    if (!gp) return null;
+
+    const deadzone = (v, dz = 0.05) => (Math.abs(v) < dz ? 0 : (v - Math.sign(v) * dz) / (1 - dz));
+    const axes = gp.axes || [];
+
+    // Standard Gamepad / Mode-2 Radio axis layout
+    const lx = deadzone(axes[0] || 0, 0.06);
+    const ly = -(axes[1] || 0); // Up = +1
+    const rx = deadzone(axes[2] || 0, 0.06);
+    const ry = deadzone(-(axes[3] || 0), 0.06);
+
+    // Handle edge-triggered gamepad buttons
+    const btns = gp.buttons || [];
+    const pressed = (i) => Boolean(btns[i]?.pressed) && !this._prevGpButtons[i];
+    if (pressed(0)) this.toggleFlightMode();    // A / Cross -> ACRO / ANGLE
+    if (pressed(3)) this.toggleCameraMode();    // Y / Triangle -> FPV / 3P Chase
+    if (pressed(1)) this.resetAtPilot(player);  // B / Circle -> Reset at Pilot
+    if (pressed(4)) this.adjustCamTilt(-5);     // LB -> Cam Tilt -5°
+    if (pressed(5)) this.adjustCamTilt(5);      // RB -> Cam Tilt +5°
+    this._prevGpButtons = btns.map((b) => Boolean(b?.pressed));
+
+    // Convert Left Stick Y into 0..1 throttle:
+    //  - FPV Radios (uncentered stick): -1 bottom = 0%, +1 top = 100%
+    //  - Xbox/PS Spring-Centered sticks: center (0) = smooth hover (~0.20), push up = climb, pull down = descend!
+    let throttle;
+    if (this.isRadioThrottleMode) {
+      throttle = Cesium.Math.clamp((ly + 1) * 0.5, 0, 1);
+    } else {
+      const hoverT = 0.195;
+      const lyDz = deadzone(ly, 0.08);
+      throttle = lyDz >= 0
+        ? hoverT + lyDz * (1.0 - hoverT)
+        : Math.max(0.02, hoverT + lyDz * hoverT);
+    }
+
+    return {
+      throttle,
+      yaw: lx,
+      pitch: ry,
+      roll: rx,
+      active: Math.abs(lx) > 0 || Math.abs(rx) > 0 || Math.abs(ry) > 0 || Math.abs(ly) > 0.12 || this.isRadioThrottleMode,
+    };
+  }
+
+  /**
+   * Main 6-DOF Quadcopter physics & camera update called every frame from app.js.
+   */
+  update(dt, input, player) {
+    if (!this.active) return;
+    const safeDt = Math.min(dt, 0.04);
+
+    // Keep the standing human pilot avatar visible on the ground where you launched!
+    if (player) {
+      player.avatar.setFirstPersonMode(false);
+      player.avatar.setVisible(true);
+    }
+
+    // 1. Merge Inputs: Gamepad/FPV Radio > Mobile Dual FPV Sticks > Keyboard+Mouse
+    const gp = this._pollGamepad(player);
+    let throttleIn = this.throttle01;
+    let yawIn = 0;
+    let pitchIn = 0;
+    let rollIn = 0;
+
+    if (gp && gp.active) {
+      throttleIn = gp.throttle;
+      yawIn = gp.yaw;
+      pitchIn = gp.pitch;
+      rollIn = gp.roll;
+    } else if (input.fpvTouchActive) {
+      // Mobile Dual-Thumb Mode-2 FPV Sticks!
+      throttleIn = input.fpvThrottle;
+      yawIn = input.fpvYaw;
+      pitchIn = input.fpvPitch;
+      rollIn = input.fpvRoll;
+    } else {
+      // Desktop Keyboard + Mouse FPV controls:
+      //  - W/S: Throttle up/down (in ANGLE mode: W climbs, S descends, neutral auto-hovers; in ACRO: W/S adjusts throttle smoothly!)
+      //  - A/D: Yaw left/right
+      //  - Arrow Up/Down or Mouse Y: Pitch forward/back
+      //  - Arrow Left/Right or Mouse X: Roll left/right
+      const hoverT = 0.195;
+      if (this.flightMode === 'ANGLE') {
+        const thrDelta = (input.forward || 0);
+        if (thrDelta > 0.05) {
+          throttleIn = Cesium.Math.lerp(this.throttle01, 0.78, Math.min(1, safeDt * 6));
+        } else if (thrDelta < -0.05) {
+          throttleIn = Cesium.Math.lerp(this.throttle01, 0.04, Math.min(1, safeDt * 6));
+        } else {
+          // Smooth altitude-hold assist when hands off W/S in beginner-friendly ANGLE mode!
+          const vzCorr = Cesium.Math.clamp(-this.velZ * 0.06, -0.14, 0.22);
+          throttleIn = Cesium.Math.clamp(hoverT + vzCorr, 0.04, 0.55);
+        }
+      } else {
+        // ACRO mode: direct throttle control via W/S (plus Space = full punch!)
+        if (input.jumpHeld) {
+          throttleIn = Cesium.Math.lerp(this.throttle01, 0.96, Math.min(1, safeDt * 9));
+        } else if ((input.forward || 0) !== 0) {
+          throttleIn = Cesium.Math.clamp(this.throttle01 + input.forward * safeDt * 0.85, 0.02, 1.0);
+        }
+      }
+      yawIn = input.right || 0;
+      pitchIn = Cesium.Math.clamp((input.fpvPitch || 0), -1, 1);
+      rollIn = Cesium.Math.clamp((input.fpvRoll || 0), -1, 1);
+    }
+
+    this.throttle01 = Cesium.Math.lerp(this.throttle01, Cesium.Math.clamp(throttleIn, 0.02, 1.0), Math.min(1, safeDt * 18));
+    this.sticks.throttle = this.throttle01;
+    this.sticks.yaw = yawIn;
+    this.sticks.pitch = pitchIn;
+    this.sticks.roll = rollIn;
+
+    // 2. Attitude Integration (Quaternion 6-DOF)
+    const rotMat = Cesium.Matrix3.fromQuaternion(this.attitude, this._rotMat);
+    // Columns of rotMat = quad's Right (col 0), Forward/Nose (col 1), Thrust Up (col 2) in Home ENU
+    const qRightX = rotMat[0], qRightY = rotMat[1], qRightZ = rotMat[2];
+    const qFwdX   = rotMat[3], qFwdY   = rotMat[4], qFwdZ   = rotMat[5];
+    const qUpX    = rotMat[6], qUpY    = rotMat[7], qUpZ    = rotMat[8];
+
+    if (this.flightMode === 'ACRO') {
+      // Full Betaflight Acro Rates (660°/s Pitch/Roll, 520°/s Yaw — effortless flips, powerloops & rolls!)
+      const targetPitchRate = applyBetaflightRates(-pitchIn, 660, 0.44);
+      const targetRollRate  = applyBetaflightRates(rollIn, 660, 0.44);
+      const targetYawRate   = applyBetaflightRates(-yawIn, 520, 0.35);
+
+      const resp = Math.min(1, safeDt * 18);
+      this.angVelPitch = Cesium.Math.lerp(this.angVelPitch, targetPitchRate, resp);
+      this.angVelRoll  = Cesium.Math.lerp(this.angVelRoll, targetRollRate, resp);
+      this.angVelYaw   = Cesium.Math.lerp(this.angVelYaw, targetYawRate, resp);
+    } else {
+      // Stabilized ANGLE mode: self-levels to ±52° max pitch/roll while preserving crisp snappy banking!
+      const maxTiltRad = Cesium.Math.toRadians(52);
+      const curPitch = Math.asin(Cesium.Math.clamp(qFwdZ, -1, 1));
+      const curRoll  = Math.asin(Cesium.Math.clamp(-qRightZ, -1, 1));
+
+      const targetPitch = -pitchIn * maxTiltRad;
+      const targetRoll  = rollIn * maxTiltRad;
+
+      this.angVelPitch = Cesium.Math.clamp((targetPitch - curPitch) * 7.5, -5.5, 5.5);
+      this.angVelRoll  = Cesium.Math.clamp((targetRoll - curRoll) * 7.5, -5.5, 5.5);
+      this.angVelYaw   = applyBetaflightRates(-yawIn, 320, 0.25);
+
+      // Extra upright recovery if drone was inverted when switching ACRO -> ANGLE
+      if (qUpZ < 0.2) {
+        this.angVelRoll = 6.5;
+      }
+    }
+
+    // Apply incremental local-body rotation (dq = R_yaw * R_pitch * R_roll) directly to attitude quaternion
+    const dqP = Cesium.Quaternion.fromAxisAngle(Cesium.Cartesian3.UNIT_X, this.angVelPitch * safeDt);
+    const dqR = Cesium.Quaternion.fromAxisAngle(Cesium.Cartesian3.UNIT_Y, this.angVelRoll * safeDt);
+    const dqY = Cesium.Quaternion.fromAxisAngle(Cesium.Cartesian3.UNIT_Z, this.angVelYaw * safeDt);
+    const dq1 = Cesium.Quaternion.multiply(dqY, dqP, new Cesium.Quaternion());
+    const dq  = Cesium.Quaternion.multiply(dq1, dqR, new Cesium.Quaternion());
+    Cesium.Quaternion.multiply(this.attitude, dq, this.attitude);
+    Cesium.Quaternion.normalize(this.attitude, this.attitude);
+
+    // Recompute exact rotated thrust vector after attitude step
+    Cesium.Matrix3.fromQuaternion(this.attitude, rotMat);
+    const uX = rotMat[6], uY = rotMat[7], uZ = rotMat[8];
+
+    // 3. Linear 3D Aerodynamics: Thrust + Gravity + Quadratic Air Drag + Propwash
+    const GRAVITY = 9.81;
+    const MAX_THRUST = 52.0; // ~5.3:1 TWR -> realistic 6S freestyle quadcopter punch!
+    // Nonlinear motor thrust curve (quad thrust scales ~throttle^1.35)
+    const thrustAccel = Math.pow(this.throttle01, 1.28) * MAX_THRUST;
+
+    // Subtle propwash flutter when dropping steeply into own downwash (velZ < -6 m/s)
+    this.propwash = Cesium.Math.clamp((-this.velZ - 5.5) / 14.0, 0, 1);
+    const washJitter = this.propwash > 0.1 ? Math.sin(performance.now() * 0.045) * this.propwash * 0.06 : 0;
+
+    const speed = Math.hypot(this.velX, this.velY, this.velZ);
+    const dragCoeff = 0.011 + 0.0025 * Math.min(speed, 60); // Caps top sprint naturally ~150-165 km/h
+    const ax = uX * thrustAccel - this.velX * (0.28 + dragCoeff * speed) + washJitter;
+    const ay = uY * thrustAccel - this.velY * (0.28 + dragCoeff * speed);
+    const az = uZ * thrustAccel - GRAVITY - this.velZ * (0.24 + dragCoeff * speed);
+
+    this.velX += ax * safeDt;
+    this.velY += ay * safeDt;
+    this.velZ += az * safeDt;
+
+    // 4. Advance Position with Real 3D Tiles Collision Detection!
+    const nextX = this.posX + this.velX * safeDt;
+    const nextY = this.posY + this.velY * safeDt;
+    const nextZ = this.posZ + this.velZ * safeDt;
+
+    const curWorld = this._localToWorld(this.posX, this.posY, this.posZ);
+    const nextWorld = this._localToWorld(nextX, nextY, nextZ);
+    const moveVec = Cesium.Cartesian3.subtract(nextWorld, curWorld, new Cesium.Cartesian3());
+    const moveDist = Cesium.Cartesian3.magnitude(moveVec);
+
+    let collided = false;
+    const exclude = this._getAllExcluded(player);
+
+    if (moveDist > 0.01 && typeof this.world.pickFromRay3D === 'function') {
+      const moveDir = Cesium.Cartesian3.normalize(moveVec, new Cesium.Cartesian3());
+      const hit = this.world.pickFromRay3D(curWorld, moveDir, exclude);
+      if (hit && hit.distance < moveDist + 0.35) {
+        collided = true;
+      }
+    }
+
+    // Also clamp gently above ground so the drone can land & skid smoothly on rooftops/streets!
+    const nextCarto = Cesium.Cartographic.fromCartesian(nextWorld);
+    if (!collided && nextCarto) {
+      const gH = this.world.sampleGroundHeight(nextCarto, exclude, this.homeAltM + this.posZ);
+      if (Number.isFinite(gH) && nextCarto.height < gH + 0.22) {
+        const liftNeeded = (gH + 0.22) - nextCarto.height;
+        if (this.velZ < -8.0) {
+          this.audio?.playCrash(Math.min(1, Math.abs(this.velZ) / 18));
+        }
+        this.posX = nextX;
+        this.posY = nextY;
+        this.posZ = nextZ + liftNeeded;
+        this.velX *= 0.65;
+        this.velY *= 0.65;
+        this.velZ = Math.max(0, -this.velZ * 0.22);
+      } else {
+        this.posX = nextX;
+        this.posY = nextY;
+        this.posZ = nextZ;
+      }
+    } else if (collided) {
+      // Carbon-fiber bounce off building wall / tree / bridge!
+      const impactSpd = Math.hypot(this.velX, this.velY, this.velZ);
+      if (impactSpd > 2.5) {
+        this.audio?.playCrash(Math.min(1, impactSpd / 16));
+      }
+      this.velX *= -0.32;
+      this.velY *= -0.32;
+      this.velZ = Math.max(-2.0, this.velZ * -0.25);
+    } else {
+      this.posX = nextX;
+      this.posY = nextY;
+      this.posZ = nextZ;
+    }
+
+    // Realistic slow 6S LiPo voltage sag & drain (auto-recharges on reset!)
+    this.batteryV = Math.max(21.0, this.batteryV - safeDt * (0.004 + this.throttle01 * 0.018));
+
+    // 5. Update 3D Quadcopter visual transform, FPV Camera & Brushless Motor Audio!
+    this._syncQuadVisuals(rotMat);
+    this._applyFpvCamera(rotMat);
+
+    const speedKmh = Math.hypot(this.velX, this.velY, this.velZ) * 3.6;
+    this.audio?.updateFpvDroneAudio(true, this.throttle01, speedKmh, this.propwash);
+  }
+
+  _localToWorld(lx, ly, lz) {
+    return Cesium.Matrix4.multiplyByPoint(
+      this.homeEnu,
+      new Cesium.Cartesian3(lx, ly, lz),
+      new Cesium.Cartesian3()
+    );
+  }
+
+  _getAllExcluded(player) {
+    const out = [...this.primitives];
+    if (player?.avatar) out.push(...player.avatar.getExcludedObjects());
+    return out;
+  }
+
+  _syncQuadVisuals(rotMat) {
+    if (!this.framePrim || !this.framePrim.show) return;
+    const localMat = Cesium.Matrix4.fromRotationTranslation(
+      rotMat,
+      new Cesium.Cartesian3(this.posX, this.posY, this.posZ)
+    );
+    const worldMat = Cesium.Matrix4.multiply(this.homeEnu, localMat, new Cesium.Matrix4());
+    Cesium.Matrix4.clone(worldMat, this.framePrim.modelMatrix);
+    if (this.propsPrim) {
+      Cesium.Matrix4.clone(worldMat, this.propsPrim.modelMatrix);
+    }
+  }
+
+  _applyFpvCamera(rotMat) {
+    const droneWorld = this._localToWorld(this.posX, this.posY, this.posZ);
+    const enuRot = Cesium.Matrix4.getMatrix3(this.homeEnu, new Cesium.Matrix3());
+    const worldRot = Cesium.Matrix3.multiply(enuRot, rotMat, new Cesium.Matrix3());
+
+    // Quad local axes in ECEF: col 0 = Right, col 1 = Forward, col 2 = Up
+    const fwdEcef = new Cesium.Cartesian3(worldRot[3], worldRot[4], worldRot[5]);
+    const upEcef  = new Cesium.Cartesian3(worldRot[6], worldRot[7], worldRot[8]);
+
+    // Apply authentic FPV Camera Uptilt (rotates camera upward around quad's local Right axis!)
+    const tiltRad = Cesium.Math.toRadians(this.camTiltDeg);
+    const cosT = Math.cos(tiltRad);
+    const sinT = Math.sin(tiltRad);
+
+    const camDir = this._camDir;
+    camDir.x = fwdEcef.x * cosT + upEcef.x * sinT;
+    camDir.y = fwdEcef.y * cosT + upEcef.y * sinT;
+    camDir.z = fwdEcef.z * cosT + upEcef.z * sinT;
+    Cesium.Cartesian3.normalize(camDir, camDir);
+
+    const camUp = this._camUp;
+    camUp.x = upEcef.x * cosT - fwdEcef.x * sinT;
+    camUp.y = upEcef.y * cosT - fwdEcef.y * sinT;
+    camUp.z = upEcef.z * cosT - fwdEcef.z * sinT;
+    Cesium.Cartesian3.normalize(camUp, camUp);
+
+    const camPos = this._camPos;
+    if (this.cameraMode === 'chase') {
+      // Dynamic 3rd-person chase camera hovering right behind the carbon-fiber quadcopter
+      const backDist = 1.65;
+      const liftUp = 0.48;
+      camPos.x = droneWorld.x - fwdEcef.x * backDist + upEcef.x * liftUp;
+      camPos.y = droneWorld.y - fwdEcef.y * backDist + upEcef.y * liftUp;
+      camPos.z = droneWorld.z - fwdEcef.z * backDist + upEcef.z * liftUp;
+    } else {
+      // Authentic 1st-person FPV action-cam lens mounted on front nose
+      camPos.x = droneWorld.x + fwdEcef.x * 0.14 + upEcef.x * 0.06;
+      camPos.y = droneWorld.y + fwdEcef.y * 0.14 + upEcef.y * 0.06;
+      camPos.z = droneWorld.z + fwdEcef.z * 0.14 + upEcef.z * 0.06;
+    }
+
+    // Wide cinematic 110° FPV GoPro lens FOV!
+    const frustum = this.viewer.camera.frustum;
+    frustum.near = 0.08;
+    frustum.far = 220000;
+    frustum.fov = Cesium.Math.toRadians(108);
+
+    const droneCarto = Cesium.Cartographic.fromCartesian(droneWorld);
+    if (droneCarto) {
+      this.world.updateRealWorldSun(droneCarto.latitude, droneCarto.longitude, 1.0);
+    }
+
+    this.viewer.camera.setView(this._viewOpts);
+  }
+
+  getTelemetry() {
+    const rotMat = Cesium.Matrix3.fromQuaternion(this.attitude, this._rotMat);
+    const qFwdX = rotMat[3], qFwdY = rotMat[4], qFwdZ = rotMat[5];
+    const qRightZ = rotMat[2];
+    const qUpZ = rotMat[8];
+
+    const pitchDeg = Cesium.Math.toDegrees(Math.asin(Cesium.Math.clamp(qFwdZ, -1, 1)));
+    const rollDeg = Cesium.Math.toDegrees(Math.atan2(-qRightZ, qUpZ));
+    const headingDeg = ((Cesium.Math.toDegrees(Math.atan2(qFwdX, qFwdY)) % 360) + 360) % 360;
+    const speedKmh = Math.round(Math.hypot(this.velX, this.velY, this.velZ) * 3.6);
+    const homeDistM = Math.round(Math.hypot(this.posX, this.posY, this.posZ));
+    // Realistic 5.8 GHz / ELRS RSSI curve (-42 dBm close -> -96 dBm at 2.5 km)
+    const rssiDbm = Math.max(-99, Math.round(-42 - Math.log10(Math.max(1, homeDistM)) * 16));
+
+    return {
+      flightMode: this.flightMode,
+      cameraMode: this.cameraMode,
+      camTiltDeg: this.camTiltDeg,
+      speedKmh,
+      altRelM: Math.round(this.posZ),
+      throttlePct: Math.round(this.throttle01 * 100),
+      batteryV: this.batteryV.toFixed(1),
+      homeDistM,
+      rssiDbm,
+      pitchDeg,
+      rollDeg,
+      headingDeg: Math.round(headingDeg),
+      gamepadConnected: this.gamepadConnected,
+      gamepadName: this.gamepadName,
+      sticks: this.sticks,
+    };
+  }
+}

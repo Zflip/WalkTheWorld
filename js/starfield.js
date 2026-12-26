@@ -13,7 +13,7 @@
  * and live UTC time.
  */
 
-import { REAL_STARS } from './stars-data.js?v=55';
+import { REAL_STARS } from './stars-data.js?v=59';
 
 const Cesium = window.Cesium;
 
