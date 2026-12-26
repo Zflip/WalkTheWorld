@@ -13,7 +13,11 @@
 
 const Cesium = window.Cesium;
 
-const NIGHT_LIGHTS_URLS = [
+// Official NASA GIBS VIIRS Black Marble (500 m native resolution, up to WebMercator Z8 = 65,536 x 65,536 px!)
+const NASA_BM_TILE_URL =
+  'https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/VIIRS_Black_Marble/default/2016-01-01/GoogleMapsCompatible_Level8';
+
+const NIGHT_LIGHTS_FALLBACK_URLS = [
   'https://cdn.jsdelivr.net/npm/three-globe/example/img/earth-night.jpg',
   'https://unpkg.com/three-globe/example/img/earth-night.jpg',
 ];
@@ -160,8 +164,8 @@ czm_material czm_getMaterial(czm_materialInput materialInput) {
   vec3 sunDir = normalize(vec3(u_sunX, u_sunY, u_sunZ));
   float sunDot = dot(surfN, sunDir);
 
-  // Strictly visible on the twilight & dark/night hemisphere of Earth!
-  float nightMask = smoothstep(0.08, -0.16, sunDot);
+  // Smoothly emerge at civil/nautical dusk and glow richly across the night hemisphere
+  float nightMask = smoothstep(0.05, -0.14, sunDot);
   if (nightMask <= 0.004) {
     material.alpha = 0.0;
     return material;
@@ -169,27 +173,60 @@ czm_material czm_getMaterial(czm_materialInput materialInput) {
 
   float lat = asin(clamp(surfN.z, -1.0, 1.0));
   float lon = atan(surfN.y, surfN.x);
-  vec2 eqUv = vec2(fract(lon / 6.28318530 + 0.5), clamp(lat / 3.14159265 + 0.5, 0.001, 0.999));
 
-  vec3 tex = textureLod(u_nightTex, eqUv, 0.0).rgb;
-  float lum = dot(tex, vec3(0.30, 0.59, 0.11));
+  // Exact WebMercator [0..1] coordinates matching NASA GIBS GoogleMapsCompatible_Level8 tiles
+  float mercX = fract(lon / 6.28318530718 + 0.5);
+  float sinLat = clamp(sin(lat), -0.9958, 0.9958);
+  float mercY = clamp(0.5 - log((1.0 + sinLat) / (1.0 - sinLat)) / 12.56637061436, 0.0005, 0.9995);
 
-  // Cut out background dark ocean/land noise so only genuine glowing cities & highways shine!
-  float cityMask = smoothstep(0.09, 0.42, lum);
-  if (cityMask <= 0.004) {
+  vec2 baseUv = vec2(mercX, clamp(1.0 - mercY, 0.0005, 0.9995));
+  vec3 tex = textureLod(u_nightTex, baseUv, 0.0).rgb;
+
+  // Blend in dynamic camera-centered Ultra-HD NASA Black Marble detail patch (Z4..Z8 = up to 500 m/px!)
+  if (u_hasDetail > 0.5 && u_dSpanX > 0.0001 && u_dSpanY > 0.0001) {
+    float dx = fract(mercX - u_dOriginX);
+    float dy = mercY - u_dOriginY;
+    float du = dx / u_dSpanX;
+    float dv = 1.0 - (dy / u_dSpanY);
+    if (du > 0.0 && du < 1.0 && dv > 0.0 && dv < 1.0) {
+      float edge = min(min(du, 1.0 - du), min(dv, 1.0 - dv));
+      float blend = smoothstep(0.0, 0.06, edge);
+      vec3 detailTex = textureLod(u_detailTex, vec2(du, dv), 0.0).rgb;
+      tex = mix(tex, detailTex, blend);
+    }
+  }
+
+  // NASA Black Marble pixel separation:
+  //   - Unlit oceans & unlit desert/mountains are cool navy (B > R) -> cleanly stripped out!
+  //   - Even tiny rural towns & highway corridors are warm amber/white (R > 0.145 & R >= B) -> preserved as crisp sparkling pinpoints!
+  float warmth = tex.r - tex.b * 0.93;
+  float warmGate = clamp(smoothstep(0.004, 0.042, warmth) + smoothstep(0.46, 0.72, tex.r), 0.0, 1.0);
+  float rawLight = clamp((tex.r - 0.135) / 0.865, 0.0, 1.0);
+  float lightVal = rawLight * warmGate;
+
+  // Preserve delicate rural towns while giving cities rich golden dynamic range
+  float intensity = pow(lightVal, 0.82);
+  if (intensity <= 0.012) {
     material.alpha = 0.0;
     return material;
   }
 
-  // Warm sodium-vapor golden-amber outer glow -> brilliant pale-gold city cores
-  vec3 outerGold = vec3(1.0, 0.62, 0.18);
-  vec3 coreGold  = vec3(1.0, 0.94, 0.74);
-  vec3 glowCol = mix(outerGold, coreGold, smoothstep(0.28, 0.85, lum)) * (1.25 + 0.65 * cityMask);
+  // Photorealistic golden-amber palette matching ISS/Astronomy night Earth photography:
+  //   dim towns -> deep burnt amber | mid cities -> vibrant warm gold | urban cores -> bright creamy incandescent gold
+  vec3 deepAmber  = vec3(0.86, 0.40, 0.05);
+  vec3 warmGold   = vec3(1.00, 0.67, 0.14);
+  vec3 brightCore = vec3(1.00, 0.94, 0.72);
+
+  vec3 col = mix(deepAmber, warmGold, smoothstep(0.04, 0.36, intensity));
+  col = mix(col, brightCore, smoothstep(0.44, 0.92, intensity));
+  col *= (1.10 + 0.75 * smoothstep(0.18, 0.90, intensity));
+
+  float cityAlpha = smoothstep(0.012, 0.24, intensity) * 0.94 + smoothstep(0.24, 0.85, intensity) * 0.06;
 
   material.diffuse = vec3(0.0);
   material.specular = 0.0;
-  material.emission = clamp(glowCol, 0.0, 1.5);
-  material.alpha = clamp(cityMask * nightMask * u_alpha * 0.96, 0.0, 0.96);
+  material.emission = clamp(col, 0.0, 1.75);
+  material.alpha = clamp(cityAlpha * nightMask * u_alpha, 0.0, 0.98);
   return material;
 }
 `;
@@ -332,10 +369,16 @@ export class PlanetaryOverlaysManager {
     this.world = world;
     this.isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || window.innerWidth <= 768;
 
-    // 1. Night City Lights shell
+    // 1. Night City Lights shell (Dual-layer: Global NASA Black Marble Z3 + Dynamic Ultra-HD Z4..Z8 Detail Patch)
     this.nightPrimitive = null;
     this.nightMaterial = null;
     this._nightStarted = false;
+    this._tileCache = new Map(); // "z/y/x" -> HTMLImageElement
+    this._detailZoom = -1;
+    this._detailCenterX = -999;
+    this._detailCenterY = -999;
+    this._detailRequestId = 0;
+    this._lastDetailCheckMs = 0;
 
     // 2. Gray Zones (50% transparent gray over 2D-satellite-only areas)
     this.grayZonesEnabled = false;
@@ -373,46 +416,114 @@ export class PlanetaryOverlaysManager {
     }
   }
 
+  _loadNasaTile(z, y, x) {
+    const n = 1 << z;
+    const wx = ((x % n) + n) % n;
+    if (y < 0 || y >= n) return Promise.resolve(null);
+    const key = `${z}/${y}/${wx}`;
+    const cached = this._tileCache.get(key);
+    if (cached) {
+      // LRU refresh
+      this._tileCache.delete(key);
+      this._tileCache.set(key, cached);
+      return Promise.resolve(cached);
+    }
+
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = () => {
+        this._tileCache.set(key, img);
+        if (this._tileCache.size > 260) {
+          const oldestKey = this._tileCache.keys().next().value;
+          this._tileCache.delete(oldestKey);
+        }
+        resolve(img);
+      };
+      img.onerror = () => resolve(null);
+      img.src = `${NASA_BM_TILE_URL}/${z}/${y}/${wx}.png`;
+    });
+  }
+
+  async _buildGlobalBaseCanvas(z) {
+    const n = 1 << z;
+    const tilePx = 256;
+    const canvas = document.createElement('canvas');
+    canvas.width = n * tilePx;
+    canvas.height = n * tilePx;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#070914';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    const tasks = [];
+    for (let y = 0; y < n; y++) {
+      // Skip extreme unpopulated polar rows on Z3+ (y=0 north of 79°N, y=n-1 Antarctica)
+      if (z >= 3 && (y === 0 || y === n - 1)) continue;
+      for (let x = 0; x < n; x++) {
+        tasks.push(
+          this._loadNasaTile(z, y, x).then((img) => {
+            if (img) ctx.drawImage(img, x * tilePx, y * tilePx, tilePx, tilePx);
+            return Boolean(img);
+          })
+        );
+      }
+    }
+    const results = await Promise.all(tasks);
+    const loadedCount = results.filter(Boolean).length;
+    return loadedCount > 0 ? canvas : null;
+  }
+
   async _ensureNightLightsShell() {
     if (this._nightStarted) return;
     this._nightStarted = true;
 
-    const loadImg = (url) =>
-      new Promise((resolve, reject) => {
-        const img = new Image();
-        img.crossOrigin = 'anonymous';
-        img.onload = () => resolve(img);
-        img.onerror = () => reject(new Error('night tex failed'));
-        img.src = url;
-      });
+    // Fast initial global NASA Black Marble Z2 base (16 tiles = 1024x1024, loads in ~200ms)
+    let baseCanvas = await this._buildGlobalBaseCanvas(2);
 
-    let img = null;
-    for (const u of NIGHT_LIGHTS_URLS) {
-      try {
-        img = await loadImg(u);
-        break;
-      } catch {
-        // try next CDN mirror
+    // Fallback to static mirror only if NASA GIBS is completely blocked by a firewall
+    if (!baseCanvas) {
+      const loadImg = (url) =>
+        new Promise((resolve, reject) => {
+          const img = new Image();
+          img.crossOrigin = 'anonymous';
+          img.onload = () => resolve(img);
+          img.onerror = () => reject(new Error('night tex failed'));
+          img.src = url;
+        });
+      let fallbackImg = null;
+      for (const u of NIGHT_LIGHTS_FALLBACK_URLS) {
+        try {
+          fallbackImg = await loadImg(u);
+          break;
+        } catch {}
       }
-    }
-    if (!img) {
-      this._nightStarted = false;
-      return;
+      if (!fallbackImg) {
+        this._nightStarted = false;
+        return;
+      }
+      baseCanvas = document.createElement('canvas');
+      baseCanvas.width = 1024;
+      baseCanvas.height = 1024;
+      baseCanvas.getContext('2d').drawImage(fallbackImg, 0, 0, 1024, 1024);
     }
 
-    const canvas = document.createElement('canvas');
-    canvas.width = this.isMobile ? 1024 : 2048;
-    canvas.height = this.isMobile ? 512 : 1024;
-    const ctx = canvas.getContext('2d');
-    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    const dummyDetail = document.createElement('canvas');
+    dummyDetail.width = 4;
+    dummyDetail.height = 4;
 
-    const geometry = createCubeSphere(1600, this.isMobile ? 56 : 72);
+    const geometry = createCubeSphere(3200, this.isMobile ? 64 : 84);
     const sf = this.world?.sunFixedDir || { x: 1, y: 0, z: 0 };
 
     this.nightMaterial = new Cesium.Material({
       fabric: {
         uniforms: {
-          u_nightTex: canvas,
+          u_nightTex: baseCanvas,
+          u_detailTex: dummyDetail,
+          u_hasDetail: 0.0,
+          u_dOriginX: 0.0,
+          u_dOriginY: 0.0,
+          u_dSpanX: 1.0,
+          u_dSpanY: 1.0,
           u_alpha: 0.0,
           u_sunX: sf.x,
           u_sunY: sf.y,
@@ -448,6 +559,106 @@ export class PlanetaryOverlaysManager {
     );
 
     this.world?.addExtraHeightExclusions?.([this.nightPrimitive]);
+
+    // Immediately upgrade the global base canvas in the background to crisp NASA Black Marble Z3 (2048x2048)!
+    if (!this.isMobile) {
+      this._buildGlobalBaseCanvas(3).then((z3Canvas) => {
+        if (z3Canvas && this.nightMaterial) {
+          this.nightMaterial.uniforms.u_nightTex = z3Canvas;
+        }
+      });
+    }
+  }
+
+  /**
+   * Streams an ultra-crisp camera-centered NASA Black Marble VIIRS detail mosaic (Z4..Z8, up to 500 m/px!)
+   * covering the exact continent/region the player is looking at — zero seams, instant LRU cache!
+   */
+  _maybeUpdateNightDetailPatch(camAltM) {
+    if (!this.nightMaterial) return;
+    const now = performance.now();
+    if (now - this._lastDetailCheckMs < 400) return;
+    this._lastDetailCheckMs = now;
+
+    // Pick center of screen on Earth ellipsoid so detail follows what you're looking at
+    const canvas = this.viewer.scene.canvas;
+    const centerPx = new Cesium.Cartesian2(canvas.clientWidth * 0.5, canvas.clientHeight * 0.5);
+    const picked = this.viewer.camera.pickEllipsoid(centerPx, Cesium.Ellipsoid.WGS84);
+    const targetCarto = picked
+      ? Cesium.Cartographic.fromCartesian(picked)
+      : this.viewer.camera.positionCartographic;
+    if (!targetCarto) return;
+
+    const lat = Cesium.Math.clamp(targetCarto.latitude, -1.44, 1.44);
+    const lon = targetCarto.longitude;
+
+    // Select NASA Black Marble tile zoom level matching current camera altitude:
+    //   Z4 (4K eq) > 5500km | Z5 (8K eq) 2000-5500km | Z6 (16K eq) 700-2000km | Z7 (32K eq) 220-700km | Z8 (65K / 500m native!) < 220km
+    let z = 4;
+    if (camAltM < 220000) z = 8;
+    else if (camAltM < 700000) z = 7;
+    else if (camAltM < 2000000) z = 6;
+    else if (camAltM < 5500000) z = 5;
+    else z = 4;
+
+    const n = 1 << z;
+    const mercX = ((lon / (Math.PI * 2)) + 0.5 + 1.0) % 1.0;
+    const sinLat = Math.max(-0.9958, Math.min(0.9958, Math.sin(lat)));
+    const mercY = Math.max(0.0005, Math.min(0.9995, 0.5 - Math.log((1 + sinLat) / (1 - sinLat)) / (4 * Math.PI)));
+
+    const gridTiles = this.isMobile ? 6 : 8; // 1536x1536 mobile / 2048x2048 desktop!
+    const half = Math.floor(gridTiles / 2);
+    const cx = Math.floor(mercX * n);
+    const cy = Math.floor(mercY * n);
+
+    // Avoid redundant rebuilds while camera stays near the current high-res patch center
+    const dxTiles = Math.min(Math.abs(cx - this._detailCenterX), n - Math.abs(cx - this._detailCenterX));
+    const dyTiles = Math.abs(cy - this._detailCenterY);
+    if (z === this._detailZoom && dxTiles < 2 && dyTiles < 2) return;
+
+    this._detailZoom = z;
+    this._detailCenterX = cx;
+    this._detailCenterY = cy;
+    const reqId = ++this._detailRequestId;
+
+    const startX = ((cx - half) % n + n) % n;
+    const startY = Math.max(0, Math.min(n - gridTiles, cy - half));
+    const tilePx = 256;
+
+    const detailCanvas = document.createElement('canvas');
+    detailCanvas.width = gridTiles * tilePx;
+    detailCanvas.height = gridTiles * tilePx;
+    const ctx = detailCanvas.getContext('2d');
+    ctx.fillStyle = '#070914';
+    ctx.fillRect(0, 0, detailCanvas.width, detailCanvas.height);
+
+    const tasks = [];
+    for (let gy = 0; gy < gridTiles; gy++) {
+      const ty = startY + gy;
+      for (let gx = 0; gx < gridTiles; gx++) {
+        const tx = (startX + gx) % n;
+        tasks.push(
+          this._loadNasaTile(z, ty, tx).then((img) => {
+            if (img) ctx.drawImage(img, gx * tilePx, gy * tilePx, tilePx, tilePx);
+            return Boolean(img);
+          })
+        );
+      }
+    }
+
+    Promise.all(tasks).then((results) => {
+      if (reqId !== this._detailRequestId || !this.nightMaterial) return;
+      if (!results.some(Boolean)) return;
+
+      // Assign brand-new canvas reference so Cesium uploads the sharp WebGL texture immediately!
+      const u = this.nightMaterial.uniforms;
+      u.u_detailTex = detailCanvas;
+      u.u_dOriginX = startX / n;
+      u.u_dOriginY = startY / n;
+      u.u_dSpanX = gridTiles / n;
+      u.u_dSpanY = gridTiles / n;
+      u.u_hasDetail = 1.0;
+    });
   }
 
   _buildGrayZonesShell() {
@@ -544,20 +755,23 @@ export class PlanetaryOverlaysManager {
     const camCarto = this.viewer.camera.positionCartographic;
     const camAltM = camCarto ? camCarto.height : 5.0;
 
-    // 1. Night City Lights — eagerly preload once ascending > 4 km; shine brightly above 12 km!
-    if (camAltM > 4000) {
+    // 1. Night City Lights — eagerly preload once ascending > 3 km; shine crisply above 6 km!
+    if (camAltM > 3000) {
       this._ensureNightLightsShell();
     }
 
     if (this.nightPrimitive && this.nightMaterial) {
-      const t = Cesium.Math.clamp((camAltM - 10000) / 38000, 0, 1);
+      const t = Cesium.Math.clamp((camAltM - 6000) / 16000, 0, 1);
       const alpha = t * t * (3 - 2 * t);
       const showNight = alpha > 0.008;
       this.nightPrimitive.show = showNight;
 
       if (showNight) {
+        // Dynamically stream ultra-detailed NASA Black Marble VIIRS tiles (Z4..Z8 up to 500 m/px) for the viewed region!
+        this._maybeUpdateNightDetailPatch(camAltM);
+
         // Stay cleanly above coarse orbital terrain & global water shell, below clouds
-        const liftT = Cesium.Math.clamp((camAltM - 30000) / 680000, 0, 1);
+        const liftT = Cesium.Math.clamp((camAltM - 12000) / 680000, 0, 1);
         const radialScale = 1.0 + liftT * 0.0084;
         Cesium.Matrix4.fromUniformScale(radialScale, this.nightPrimitive.modelMatrix);
 
