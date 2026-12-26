@@ -2032,3 +2032,110 @@ html, body {
     grid-template-columns: 1fr;
   }
 }
+
+/* ==========================================================================
+   3D Freehand Spray-Paint Graffiti Palette Toolbar
+   ========================================================================== */
+.graffiti-bar {
+  position: fixed;
+  bottom: calc(16px + var(--safe-bottom));
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(95vw, 520px);
+  z-index: 45;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 16px;
+  background: rgba(11, 16, 28, 0.86);
+  border: 1px solid rgba(255, 46, 136, 0.42);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.55);
+  pointer-events: auto;
+}
+
+.graf-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.graf-badge {
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  color: #f472b6;
+  background: rgba(255, 46, 136, 0.16);
+  border: 1px solid rgba(244, 114, 182, 0.4);
+  padding: 3px 8px;
+  border-radius: 999px;
+}
+
+.graf-hint {
+  font-size: 11px;
+  color: #cbd5e1;
+  flex: 1;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.graf-colors {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.graf-swatch {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.35);
+  cursor: pointer;
+  transition: transform 0.1s ease, box-shadow 0.12s ease, border-color 0.12s ease;
+}
+
+.graf-swatch:active {
+  transform: scale(0.9);
+}
+
+.graf-swatch.active {
+  transform: scale(1.16);
+  border-color: #ffffff;
+  box-shadow: 0 0 14px rgba(255, 255, 255, 0.72);
+}
+
+.graf-tools-row {
+  justify-content: center;
+}
+
+.graf-nozzles {
+  display: flex;
+  gap: 4px;
+}
+
+@media (max-width: 768px) {
+  .graffiti-bar {
+    bottom: auto;
+    top: calc(56px + var(--safe-top));
+    width: min(94vw, 400px);
+    padding: 8px 10px;
+    gap: 6px;
+  }
+
+  .graf-hint {
+    display: none;
+  }
+
+  .graf-swatch {
+    width: 24px;
+    height: 24px;
+  }
+}

@@ -12,7 +12,7 @@
 
   <!-- CesiumJS 1.128.0 CDN (Official Google Photorealistic 3D Tiles support) -->
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/cesium@1.128.0/Build/Cesium/Widgets/widgets.css" />
-  <link rel="stylesheet" href="./styles.css?v=54" />
+  <link rel="stylesheet" href="./styles.css?v=55" />
 </head>
 <body>
   <!-- Live Phone Rear Camera Feed (shown behind 50% transparent 3D world in AR Mode) -->
@@ -89,6 +89,9 @@
     </div>
 
     <div class="hud-group hud-right">
+      <button id="btnGraffitiMode" class="hud-icon-btn" type="button" title="Freehand Spray Graffiti Anywhere (Y)">
+        <span>🎨</span>
+      </button>
       <button id="btnArMode" class="hud-icon-btn" type="button" title="Phone Camera AR Mode (50% Transparent Aligned 3D World)">
         <span>📷</span>
       </button>
@@ -161,6 +164,7 @@
     <span><kbd>Scroll</kbd> / <kbd>[ ]</kbd> Size</span>
     <span><kbd>R</kbd> 180 cm</span>
     <span><kbd>E</kbd> Car/Boat</span>
+    <span><kbd>Y</kbd> Graffiti</span>
     <span><kbd>1-5</kbd> Weapons</span>
     <span><kbd>Q</kbd>/<kbd>LMB</kbd> Fire/Punch</span>
     <span><kbd>T</kbd> Reload</span>
@@ -170,6 +174,27 @@
     <span><kbd>F</kbd> Fly</span>
     <span><kbd>G</kbd> Ground</span>
     <span><kbd>M</kbd> Map</span>
+  </div>
+
+  <!-- Freehand 3D Spray-Paint Graffiti Toolbar (Desktop & Mobile) -->
+  <div id="graffitiBar" class="graffiti-bar hidden" aria-label="Spray paint graffiti palette">
+    <div class="graf-row">
+      <span class="graf-badge">🎨 GRAFFITI</span>
+      <span class="graf-hint">Drag on any 3D wall/ground to spray (Right-drag to look)</span>
+      <button id="btnGrafDone" class="ar-mini-btn ar-exit-btn" type="button">✕ Done</button>
+    </div>
+    <div id="grafColors" class="graf-colors" role="radiogroup" aria-label="Spray paint colors"></div>
+    <div class="graf-row graf-tools-row">
+      <div class="graf-nozzles">
+        <button class="ar-mini-btn graf-nozzle" data-nozzle="0" type="button">Fine</button>
+        <button class="ar-mini-btn graf-nozzle active" data-nozzle="1" type="button">Med</button>
+        <button class="ar-mini-btn graf-nozzle" data-nozzle="2" type="button">Fat Cap</button>
+      </div>
+      <button id="btnGrafStyle" class="ar-mini-btn active" type="button" title="Toggle soft aerosol glow vs solid paint">💨 Aerosol</button>
+      <button id="btnGrafToolToggle" class="ar-mini-btn active" type="button" title="Toggle Paint vs Look on touchscreens">🎨 Paint</button>
+      <button id="btnGrafUndo" class="ar-mini-btn" type="button" title="Undo last stroke">↩️ Undo</button>
+      <button id="btnGrafClear" class="ar-mini-btn" type="button" title="Clear my strokes">🗑️</button>
+    </div>
   </div>
 
   <!-- Phone Camera AR Alignment & Quick-Scan Bar (shown while AR Camera Mode is active) -->
@@ -531,6 +556,6 @@
   <!-- CesiumJS Global Script -->
   <script src="https://cdn.jsdelivr.net/npm/cesium@1.128.0/Build/Cesium/Cesium.js"></script>
   <!-- App Entry Module -->
-  <script type="module" src="./js/app.js?v=54"></script>
+  <script type="module" src="./js/app.js?v=55"></script>
 </body>
 </html>
