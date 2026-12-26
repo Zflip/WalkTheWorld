@@ -21,7 +21,7 @@ import { CountryBordersManager } from './borders.js?v=59';
 import { VehicleManager } from './vehicles.js?v=59';
 import { BoatManager } from './boats.js?v=59';
 import { CombatManager } from './combat.js?v=59';
-import { PlanetaryOverlaysManager } from './overlays.js?v=60';
+import { PlanetaryOverlaysManager } from './overlays.js?v=61';
 import { SoundEngine } from './audio.js?v=59';
 import { ARCameraManager } from './ar-camera.js?v=59';
 import { WorldScanManager, SUPABASE_SETUP_SQL } from './scans.js?v=59';
@@ -1560,7 +1560,7 @@ class WalkTheWorldApp {
         this.world.moonEnu,
         this.player.getWaterInteractionState()
       );
-      this.overlays.update();
+      this.overlays.update(this.player);
       this.borders.update();
       this.multiplayer.update(dt, this.player, this.combat.getNetworkState());
       this.koth.update(dt, this.player, this.combat.isDead, inDrone);
