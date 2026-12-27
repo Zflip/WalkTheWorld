@@ -12,7 +12,7 @@
 
   <!-- CesiumJS 1.128.0 CDN (Official Google Photorealistic 3D Tiles support) -->
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/cesium@1.128.0/Build/Cesium/Widgets/widgets.css" />
-  <link rel="stylesheet" href="./styles.css?v=69" />
+  <link rel="stylesheet" href="./styles.css?v=70" />
 </head>
 <body>
   <!-- Live Phone Rear Camera Feed (shown behind 50% transparent 3D world in AR Mode) -->
@@ -92,6 +92,9 @@
       <button id="btnFpvDrone" class="hud-icon-btn" type="button" title="Launch Realistic FPV Drone (U)">
         <span>🛸</span>
       </button>
+      <button id="btnHouseBuilder" class="hud-icon-btn" type="button" title="Place Openable Door, House Interior & See-Through Windows (H)">
+        <span>🚪</span>
+      </button>
       <button id="btnGraffitiMode" class="hud-icon-btn" type="button" title="Freehand Spray Graffiti Anywhere (Y)">
         <span>🎨</span>
       </button>
@@ -120,6 +123,9 @@
       </button>
       <button id="btnAudioMute" class="hud-icon-btn" type="button" title="Toggle Sound Effects">
         <span id="audioMuteLabel">🔊</span>
+      </button>
+      <button id="btnGoogleAuth" class="hud-icon-btn hud-google-btn" type="button" title="Sign in with Google">
+        <span id="googleAuthBtnInner" class="google-g-badge">G</span>
       </button>
       <button id="btnApiSettings" class="hud-icon-btn" type="button" title="Settings">
         <span>⚙️</span>
@@ -191,6 +197,7 @@
     <span><kbd>R</kbd> 180 cm</span>
     <span><kbd>E</kbd> Car/Boat</span>
     <span><kbd>U</kbd> FPV Drone</span>
+    <span><kbd>H</kbd> House Door</span>
     <span><kbd>Y</kbd> Graffiti</span>
     <span><kbd>1-5</kbd> Weapons</span>
     <span><kbd>Q</kbd>/<kbd>LMB</kbd> Fire/Punch</span>
@@ -293,6 +300,24 @@
         <span class="fpv-stick-axis-label">PITCH / ROLL</span>
         <div id="fpvRightStickKnob" class="fpv-stick-knob"></div>
       </div>
+    </div>
+  </div>
+
+  <!-- House Interior Builder Toolbar (Place Openable Door -> Auto Floor/Walls/Ceiling -> Add See-Through Windows) -->
+  <div id="houseBuilderBar" class="house-builder-bar hidden" aria-label="House door and interior builder">
+    <div class="graf-row">
+      <span class="graf-badge">🏠 HOUSE BUILDER</span>
+      <span class="graf-hint">Aim at any house wall &amp; place an openable door, then add see-through windows!</span>
+      <button id="btnHouseBuilderDone" class="ar-mini-btn ar-exit-btn" type="button">✕ Done</button>
+    </div>
+    <div class="graf-row graf-tools-row">
+      <button id="btnPlaceDoor" class="ar-mini-btn house-primary-btn" type="button">🚪 Place Door &amp; Interior</button>
+      <button id="btnAddWindow" class="ar-mini-btn house-win-btn" type="button">🪟 Add See-Through Window</button>
+      <button id="btnHouseWMinus" class="ar-mini-btn" type="button" title="Narrower room">W-</button>
+      <button id="btnHouseWPlus" class="ar-mini-btn" type="button" title="Wider room">W+</button>
+      <button id="btnHouseDMinus" class="ar-mini-btn" type="button" title="Shorter depth">D-</button>
+      <button id="btnHouseDPlus" class="ar-mini-btn" type="button" title="Deeper room">D+</button>
+      <button id="btnDeleteHouse" class="ar-mini-btn" type="button" title="Remove nearby house interior">🗑️</button>
     </div>
   </div>
 
@@ -457,6 +482,18 @@
       <div id="setupError" class="error-banner hidden" role="alert"></div>
 
       <div id="inAppSettings" class="settings-section">
+        <!-- Google Account Sign-In Quick Row -->
+        <div id="settingsGoogleCard" class="settings-google-card">
+          <div class="settings-google-info">
+            <img id="settingsGoogleAvatar" class="google-avatar-img hidden" alt="" />
+            <div>
+              <strong id="settingsGoogleName">Not signed in</strong>
+              <small id="settingsGoogleSub">Sign in with Google to sync your profile across sessions</small>
+            </div>
+          </div>
+          <button id="btnSettingsGoogleAction" class="btn-ghost-pill" type="button">Sign in with Google</button>
+        </div>
+
         <div class="settings-grid">
           <label class="setting-item">
             <span>Walking Speed Multiplier</span>
@@ -555,12 +592,26 @@
 
           <div class="gp-actions">
             <button id="btnGpRecenter" class="btn-ghost-pill" type="button">🎯 Recenter Sticks</button>
+            <button id="btnGpDetectRStick" class="btn-ghost-pill" type="button">🧭 Detect Right Stick</button>
             <button id="btnGpCalRange" class="btn-ghost-pill" type="button">🔄 Calibrate Range</button>
             <button id="btnGpReset" class="btn-ghost-pill" type="button">↺ Reset</button>
           </div>
+          <div id="gpAllAxesStrip" class="gp-raw-axes-strip">Raw Axes: connect controller to inspect</div>
           <div id="gpCalHint" class="gp-cal-hint hidden"></div>
 
           <div class="settings-grid" style="margin-top:10px;">
+            <label class="setting-item">
+              <span>Right Stick Axes (Fix Stuck Up/Side)</span>
+              <select id="selectGpRStickAxes" class="select-input">
+                <option value="auto" selected>Auto-Detect (Recommended)</option>
+                <option value="2_3">Axes 2 &amp; 3 (Standard Xbox / PS)</option>
+                <option value="2_5">Axes 2 &amp; 5 (PS4 / PS5 / HID)</option>
+                <option value="3_4">Axes 3 &amp; 4 (DirectInput / USB)</option>
+                <option value="4_5">Axes 4 &amp; 5 (Alt HID)</option>
+                <option value="custom">Custom (Detected)</option>
+              </select>
+            </label>
+
             <label class="setting-item">
               <span class="setting-slider-label">
                 <span>Stick Deadzone</span>
@@ -751,9 +802,61 @@
     </div>
   </div>
 
+  <!-- Google Account Sign-In Modal -->
+  <div id="authModal" class="modal-backdrop hidden">
+    <div class="modal-card auth-card" role="dialog" aria-modal="true" aria-labelledby="authTitle">
+      <div class="modal-header">
+        <div>
+          <span class="brand-badge">GOOGLE ACCOUNT</span>
+          <h2 id="authTitle">Sign in to WalkTheWorld</h2>
+          <p class="modal-subtitle">Use your Google account for your explorer profile, avatar &amp; multiplayer name.</p>
+        </div>
+        <button id="btnCloseAuth" class="modal-close" type="button" aria-label="Close">✕</button>
+      </div>
+
+      <div id="authFeedback" class="search-feedback hidden"></div>
+
+      <!-- Signed-Out View -->
+      <div id="authSignedOutBox" class="auth-body">
+        <div id="gisBtnContainer" class="gis-btn-container"></div>
+        <button id="btnGoogleSignInPrimary" class="google-signin-btn" type="button">
+          <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true">
+            <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/>
+            <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/>
+            <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/>
+            <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/>
+          </svg>
+          <span>Continue with Google</span>
+        </button>
+
+        <details id="authClientSetup" class="auth-client-setup">
+          <summary>⚙️ Google OAuth Client ID Setup (1-time free setup)</summary>
+          <p class="scan-tip">
+            Create a free Web OAuth Client ID in <strong>Google Cloud Console → Credentials</strong>, add
+            <code id="authOriginCode">https://zflip.github.io</code> under <em>Authorized JavaScript origins</em>, and paste the Client ID below (or connect Supabase in 📦 Scans):
+          </p>
+          <div class="auth-client-row">
+            <input id="inputGoogleClientId" class="text-input" type="text" placeholder="1234567890-abc.apps.googleusercontent.com" autocomplete="off" />
+            <button id="btnSaveGoogleClientId" class="btn-primary btn-compact" type="button">Save</button>
+          </div>
+        </details>
+      </div>
+
+      <!-- Signed-In View -->
+      <div id="authSignedInBox" class="auth-profile-box hidden">
+        <img id="authUserAvatar" class="google-avatar-lg" alt="" />
+        <div class="auth-profile-meta">
+          <strong id="authUserName">Explorer</strong>
+          <small id="authUserEmail"></small>
+        </div>
+        <button id="btnGoogleSignOut" class="btn-ghost-pill scan-del-btn" type="button">Sign Out</button>
+      </div>
+    </div>
+  </div>
+
   <!-- CesiumJS Global Script -->
   <script src="https://cdn.jsdelivr.net/npm/cesium@1.128.0/Build/Cesium/Cesium.js"></script>
   <!-- App Entry Module -->
-  <script type="module" src="./js/app.js?v=69"></script>
+  <script type="module" src="./js/app.js?v=70"></script>
 </body>
 </html>
