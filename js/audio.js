@@ -534,7 +534,7 @@ export class SoundEngine {
    */
   playZipper(opening = true) {
     if (this.muted) return;
-    const ctx = this._ensureCtx();
+    const ctx = this._ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
     const steps = 16;
