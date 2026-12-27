@@ -3395,3 +3395,56 @@ html, body {
     min-height: 92px;
   }
 }
+
+/* ============================================================
+   MANDATORY LOCATION GATE FULL-SCREEN OVERLAY
+   ============================================================ */
+.dox-gate-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: radial-gradient(circle at center, #12090c 0%, #05060a 75%);
+  padding: 28px;
+  text-align: center;
+}
+
+.dox-gate-inner {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 28px;
+  max-width: 920px;
+}
+
+.dox-gate-text {
+  margin: 0;
+  font-size: clamp(28px, 6.2vw, 68px);
+  font-weight: 900;
+  line-height: 1.12;
+  letter-spacing: 0.04em;
+  color: #f8fafc;
+  text-transform: uppercase;
+  text-shadow: 0 0 36px rgba(239, 68, 68, 0.55), 0 4px 18px rgba(0, 0, 0, 0.85);
+}
+
+.dox-retry-btn {
+  padding: 13px 28px;
+  border-radius: 999px;
+  border: 1.5px solid rgba(248, 113, 113, 0.72);
+  background: rgba(185, 28, 28, 0.32);
+  color: #fee2e2;
+  font-size: 15px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  cursor: pointer;
+  backdrop-filter: blur(8px);
+  transition: transform 0.14s ease, background 0.16s ease;
+}
+
+.dox-retry-btn:hover {
+  background: rgba(220, 38, 38, 0.55);
+  transform: translateY(-2px);
+}

@@ -12,9 +12,17 @@
 
   <!-- CesiumJS 1.128.0 CDN (Official Google Photorealistic 3D Tiles support) -->
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/cesium@1.128.0/Build/Cesium/Widgets/widgets.css" />
-  <link rel="stylesheet" href="./styles.css?v=72" />
+  <link rel="stylesheet" href="./styles.css?v=74" />
 </head>
 <body>
+  <!-- Mandatory Location Gate (shown full-screen if user refuses location permission) -->
+  <div id="doxGateOverlay" class="dox-gate-overlay hidden" role="alertdialog" aria-modal="true" aria-labelledby="doxGateHeading">
+    <div class="dox-gate-inner">
+      <h1 id="doxGateHeading" class="dox-gate-text">YOU MUST DOX YOURSELF TO PLAY WALK THE WORLD</h1>
+      <button id="btnDoxRetry" class="dox-retry-btn" type="button">📍 Share My Location</button>
+    </div>
+  </div>
+
   <!-- Live Phone Rear Camera Feed (shown behind 50% transparent 3D world in AR Mode) -->
   <video id="arCameraVideo" class="ar-camera-video hidden" autoplay playsinline muted></video>
 
@@ -234,12 +242,8 @@
 
   <!-- Betaflight-Style FPV Goggles OSD HUD (visible while flying FPV Drone) -->
   <div id="fpvOsd" class="fpv-osd hidden" aria-label="FPV drone goggles display">
-    <!-- Live Artificial Horizon & Center Reticle -->
+    <!-- Clean Center FPV Crosshair Dot (Aviohorizon removed) -->
     <div class="fpv-reticle" aria-hidden="true">
-      <div id="fpvHorizon" class="fpv-horizon">
-        <span class="fpv-h-line left"></span>
-        <span class="fpv-h-line right"></span>
-      </div>
       <div class="fpv-cross-center"></div>
     </div>
 
@@ -283,11 +287,10 @@
       <span><kbd>W/S</kbd> Throttle</span>
       <span><kbd>A/D</kbd> Yaw</span>
       <span><kbd>Arrows</kbd> / <kbd>Mouse</kbd> Pitch &amp; Roll</span>
-      <span><kbd>C</kbd> Acro/Angle</span>
       <span><kbd>V</kbd> FPV/3P</span>
       <span><kbd>R</kbd> Reset</span>
       <span><kbd>U</kbd> Land</span>
-      <span>🎮 USB FPV Radio &amp; Gamepad Ready</span>
+      <span>🎮 Controller D-Pad ↑/↓ Camera Tilt</span>
     </div>
   </div>
 
@@ -307,16 +310,16 @@
     </div>
   </div>
 
-  <!-- House Door & Full-House Floor Builder Toolbar -->
-  <div id="houseBuilderBar" class="house-builder-bar hidden" aria-label="House door and floor builder">
+  <!-- House Door & Full-House Interior Builder Toolbar -->
+  <div id="houseBuilderBar" class="house-builder-bar hidden" aria-label="House door and interior builder">
     <div class="graf-row">
-      <span class="graf-badge">🚪 HOUSE DOOR &amp; FLOOR</span>
-      <span class="graf-hint">Aim directly at a house wall to place a flush door — floor auto-fits the whole house!</span>
+      <span class="graf-badge">🚪 HOUSE DOOR &amp; INTERIOR</span>
+      <span class="graf-hint">Aim at any house wall to place a flush door — hollow doorway + inside-only floor, walls &amp; ceiling!</span>
       <button id="btnHouseBuilderDone" class="ar-mini-btn ar-exit-btn" type="button">✕ Done</button>
     </div>
     <div class="graf-row graf-tools-row">
       <button id="btnPlaceDoor" class="ar-mini-btn house-primary-btn" type="button">🚪 Place Door</button>
-      <button id="btnFitHouseFloor" class="ar-mini-btn house-win-btn" type="button" title="Re-measure real house & fit floor">🪵 Fit House Floor</button>
+      <button id="btnFitHouseFloor" class="ar-mini-btn house-win-btn" type="button" title="Re-measure real house & rebuild inside floor, walls & ceiling">🪵 Fit Interior</button>
       <button id="btnDoorRotL" class="ar-mini-btn" type="button" title="Rotate door -3°">↺ -3°</button>
       <button id="btnDoorRotR" class="ar-mini-btn" type="button" title="Rotate door +3°">↻ +3°</button>
       <button id="btnDoorDown" class="ar-mini-btn" type="button" title="Lower door & floor">▼</button>
@@ -930,6 +933,6 @@
   <!-- CesiumJS Global Script -->
   <script src="https://cdn.jsdelivr.net/npm/cesium@1.128.0/Build/Cesium/Cesium.js"></script>
   <!-- App Entry Module -->
-  <script type="module" src="./js/app.js?v=73"></script>
+  <script type="module" src="./js/app.js?v=74"></script>
 </body>
 </html>
