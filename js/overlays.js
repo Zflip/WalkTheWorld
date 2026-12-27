@@ -27,8 +27,8 @@ const GLOBAL_WATER_MASK_URLS = [
   'https://unpkg.com/three-globe/example/img/earth-water.png',
 ];
 
-// Satellite vendor copyrights that Google Photorealistic 3D Tiles tags specifically on 2D-only DEM tiles
-const VENDOR_2D_REGEX = /landsat|copernicus|airbus|maxar|cnes|terrametrics|data sio|gebco|u\.s\. navy|nga|noaa|digitalglobe|vexcel|usgs|spot/i;
+// Satellite/aerial 2D vendor copyrights that Google Photorealistic 3D Tiles attaches to 2D-only DEM tiles
+const VENDOR_2D_REGEX = /landsat|copernicus|airbus|maxar|cnes|terrametrics|data sio|gebco|u\.s\. navy|nga|noaa|digitalglobe|vexcel|usgs|spot|bluesky|infoterra|getmapping|geocontent|aerowest|nearmap|sanborn|pictometry|ibge|inegi|kartverket|lantm|estonian land|lgia|ign\b|bkg\b|linz/i;
 
 /**
  * Verified Google Photorealistic 3D Tiles Country & Macro-Region Envelopes:
@@ -829,33 +829,47 @@ export class PlanetaryOverlaysManager {
 
   /**
    * Extract Google's own per-tile copyright attribution string from loaded glTF/3DTiles content.
+   * In CesiumJS 1.128, glTF `asset.copyright` is parsed into `components.asset.credits` (Credit[]).
    * Real 3D photogrammetry tiles are credited exclusively to "Google", whereas 2D-only satellite
-   * tiles carry vendor attributions ("Airbus", "Landsat / Copernicus", "Maxar", "Data SIO", etc.)!
+   * tiles carry vendor attributions ("Airbus", "Maxar", "Landsat / Copernicus", "Vexcel", etc.)!
    */
   _getTileCopyright(tile) {
     try {
       const c = tile?.content;
       if (!c) return '';
       const m = c._model;
-      const assetCopy =
+      const parts = [];
+      const pushCredits = (arr) => {
+        if (!Array.isArray(arr)) return;
+        for (let i = 0; i < arr.length; i++) {
+          const cr = arr[i];
+          const txt = cr?.html || cr?.text || (typeof cr === 'string' ? cr : '');
+          if (txt) parts.push(txt);
+        }
+      };
+
+      // Primary CesiumJS 1.128 glTF asset credits paths!
+      pushCredits(m?._sceneGraph?._components?.asset?.credits);
+      pushCredits(m?._loader?._components?.asset?.credits);
+      pushCredits(m?._credits);
+      pushCredits(c._credits);
+      pushCredits(tile._credits);
+
+      const directCopy =
         m?._sceneGraph?._components?.asset?.copyright ||
+        m?._loader?._components?.asset?.copyright ||
         m?._loader?._gltfJson?.asset?.copyright ||
         m?._loader?.gltfJson?.asset?.copyright ||
-        m?._loader?._gltf?.asset?.copyright ||
-        m?.gltf?.asset?.copyright ||
-        m?._gltf?.asset?.copyright ||
-        c._gltf?.asset?.copyright ||
         m?._credit?.html ||
         m?.credit?.html ||
+        c._credit?.html ||
+        tile?.extras?.copyright ||
         '';
-      if (assetCopy) return String(assetCopy);
-      // Fallback: check tile credit strings attached by CesiumJS 1.128
-      const credits = tile._credits || c._credits || tile.content?._credits;
-      if (Array.isArray(credits) && credits.length > 0) {
-        return credits.map((cr) => cr?.html || cr?.text || '').filter(Boolean).join(' ');
+      if (directCopy) parts.push(String(directCopy));
+
+      if (parts.length > 0) {
+        return parts.join('; ');
       }
-      const extrasCopy = tile?.extras?.copyright || tile?._header?.extras?.copyright;
-      if (extrasCopy) return String(extrasCopy);
     } catch {}
     return '';
   }
@@ -951,20 +965,23 @@ export class PlanetaryOverlaysManager {
     const isLeaf = kids === 0 || ge <= 4.5;
 
     // Signal 1: Google's exact per-tile copyright attribution (highest accuracy!)
+    // Real 3D photogrammetry tiles have ONLY "Google" (no 2D satellite/aerial imagery vendors).
     const copyStr = this._getTileCopyright(tile);
     const has2DVendor = Boolean(copyStr && VENDOR_2D_REGEX.test(copyStr));
     const isPureGoogle3DCopy = Boolean(copyStr && /google/i.test(copyStr) && !has2DVendor);
 
-    // Signal 2: Real 3D photogrammetry vs flat 2D satellite DEM geometry complexity
-    // (2D satellite tiles carry a vendor copyright OR have very low triangle/geometry density per m²!)
+    // Signal 2: Real 3D photogrammetry vs 2D satellite DEM geometry complexity!
+    // Live verified on Google Photorealistic 3D Tiles:
+    //   - 2D satellite DEM leaf tiles stop refining at ge ≈ 2.01 m with tris = 32..270 (td <= 0.24, gM2 <= 3.85)
+    //   - Real 3D photogrammetry tiles refine below ge < 1.45 m OR have dense 3D meshes (td >= 0.48, gM2 >= 6.5)!
     let cls = 'unknown';
     if (has2DVendor) {
       cls = '2D';
-    } else if (isPureGoogle3DCopy && obb.rM <= 850) {
+    } else if (isPureGoogle3DCopy && (obb.rM <= 850 || ge <= 2.5)) {
       cls = '3D';
-    } else if (obb.rM <= 650 && (triDensity >= 0.055 || geomPerM2 >= 3.2 || (obb.vertHalfM >= 8.0 && triDensity >= 0.025))) {
+    } else if (obb.rM <= 650 && (ge < 1.45 || triDensity >= 0.48 || geomPerM2 >= 6.5)) {
       cls = '3D';
-    } else if (isLeaf && obb.rM <= 1600 && triDensity < 0.028 && geomPerM2 < 1.8) {
+    } else if (isLeaf && obb.rM <= 1600 && ge >= 1.75 && triDensity < 0.38 && geomPerM2 < 5.5) {
       cls = '2D';
     }
 
@@ -1044,10 +1061,10 @@ export class PlanetaryOverlaysManager {
       if (!info) continue;
       if (!firstKeyDump && !info.copyStr && t.content?._model) {
         const m = t.content._model;
-        const mKeys = Object.keys(m).slice(0, 14).join(',');
-        const lKeys = m._loader ? Object.keys(m._loader).slice(0, 10).join(',') : 'none';
+        const sgKeys = m._sceneGraph?._components?.asset ? Object.keys(m._sceneGraph._components.asset).join(',') : 'no-sg-asset';
+        const lKeys = m._loader ? Object.keys(m._loader).slice(0, 12).join(',') : 'no-loader';
         const cKeys = Object.keys(t.content).slice(0, 12).join(',');
-        firstKeyDump = `mKeys=[${mKeys}] lKeys=[${lKeys}] cKeys=[${cKeys}]`;
+        firstKeyDump = `sgAsset=[${sgKeys}] lKeys=[${lKeys}] cKeys=[${cKeys}]`;
       }
       rows.push(info);
     }
@@ -1287,7 +1304,7 @@ export class PlanetaryOverlaysManager {
           // Solve u * (aE, aN) + v * (bE, bN) = (dE, dN) -> exact OBB rectangular footprint!
           const u = (dE * obs.bN - dN * obs.bE) * invDet;
           const v = (obs.aE * dN - obs.aN * dE) * invDet;
-          if (Math.abs(u) <= 1.04 && Math.abs(v) <= 1.04) {
+          if (Math.abs(u) <= 1.06 && Math.abs(v) <= 1.06) {
             const idx = rowOff + px;
             if (obs.rM <= bestRadGrid[idx] * 1.05) {
               bestRadGrid[idx] = obs.rM;
@@ -1295,6 +1312,40 @@ export class PlanetaryOverlaysManager {
             }
           }
         }
+      }
+    }
+
+    // 2b. Fill tiny inter-tile cracks (up to ~6 px) strictly from nearest observed tile so approximate
+    //     background ovals NEVER peek through between real loaded Google 3D vs 2D OBB tiles!
+    if (localObs.length >= 6) {
+      const obsMask = new Uint8Array(sz * sz);
+      for (let i = 0; i < sz * sz; i++) {
+        if (bestRadGrid[i] < 1e8) obsMask[i] = 1;
+      }
+      const nextGray = isGrayGrid.slice();
+      const nextMask = obsMask.slice();
+      for (let pass = 0; pass < 5; pass++) {
+        let filledAny = false;
+        for (let y = 1; y < sz - 1; y++) {
+          const row = y * sz;
+          for (let x = 1; x < sz - 1; x++) {
+            const k = row + x;
+            if (obsMask[k]) continue;
+            let gCnt = 0, cCnt = 0;
+            if (obsMask[k - 1]) { if (isGrayGrid[k - 1]) gCnt++; else cCnt++; }
+            if (obsMask[k + 1]) { if (isGrayGrid[k + 1]) gCnt++; else cCnt++; }
+            if (obsMask[k - sz]) { if (isGrayGrid[k - sz]) gCnt++; else cCnt++; }
+            if (obsMask[k + sz]) { if (isGrayGrid[k + sz]) gCnt++; else cCnt++; }
+            if (gCnt + cCnt > 0) {
+              nextGray[k] = gCnt > cCnt ? 1 : 0;
+              nextMask[k] = 1;
+              filledAny = true;
+            }
+          }
+        }
+        isGrayGrid.set(nextGray);
+        obsMask.set(nextMask);
+        if (!filledAny) break;
       }
     }
 
