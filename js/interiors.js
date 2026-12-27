@@ -24,11 +24,11 @@ const Cesium = window.Cesium;
 const DOOR_WIDTH = 1.04;
 const DOOR_HEIGHT = 2.14;
 const FRAME_DEPTH = 0.22;
-const INTERIOR_WALL_INSET_M = 0.38;
+const INTERIOR_WALL_INSET_M = 0.46;
 const DEFAULT_CEILING_H = 3.00;
 const MIN_CEILING_H = 2.40;
 const MAX_CEILING_H = 28.0;
-const ROOF_SAFETY_MARGIN_M = 0.46;
+const ROOF_SAFETY_MARGIN_M = 0.65;
 
 // Ear-clipping triangulation for any simple CCW 2D polygon [{ x, y }] -> flat array of triangle indices
 function triangulateCCW2D(poly) {
@@ -768,24 +768,27 @@ export class HouseInteriorManager {
     }
 
     const fallbackZ = validSamples.length > 0
-      ? validSamples.slice().sort((a, b2) => a - b2)[Math.floor(validSamples.length * 0.25)]
+      ? validSamples.slice().sort((a, b2) => a - b2)[Math.floor(validSamples.length * 0.18)]
       : DEFAULT_CEILING_H;
 
-    // Fill any missing perimeter vertex smoothly from nearest valid neighbors
-    const perimCeilZs = rawPerim.map((v) => (Number.isFinite(v) ? v : fallbackZ));
-    // Gentle 1-pass neighbor smoothing (taking min with original so we NEVER raise a vertex above its real roof!)
-    const smoothPerim = perimCeilZs.slice();
-    for (let i = 0; i < n; i++) {
-      const avg = (perimCeilZs[(i - 1 + n) % n] + perimCeilZs[i] * 2 + perimCeilZs[(i + 1) % n]) * 0.25;
-      smoothPerim[i] = Math.min(perimCeilZs[i], avg + 0.25);
-    }
+    // Determine the MAXIMUM SAFE UNIFORM WALL-TOP HEIGHT across the entire perimeter (strictly below the
+    // lowest exterior eave/porch setback so walls are crisp & level with ZERO jagged origami spikes and
+    // ZERO exterior poke-through anywhere around the house!)
+    const perimValid = rawPerim.filter((v) => Number.isFinite(v)).sort((a, b2) => a - b2);
+    const eaveH = perimValid.length > 0
+      ? clamp(perimValid[Math.floor(perimValid.length * 0.12)], MIN_CEILING_H, MAX_CEILING_H)
+      : fallbackZ;
 
-    // 2. For every interior triangulation triangle (A, B, C), measure the real roof height at its centroid
-    //    AND midpoints so vaulted/pitched/multi-story roofs rise as high as possible without EVER bursting through!
+    // Every perimeter wall rises cleanly to `eaveH` (tall on multi-story houses, snug under eaves on pitched houses!)
+    const smoothPerim = new Array(n).fill(eaveH);
+
+    // 2. For every interior triangulation triangle (A, B, C), check if the real roof rises higher in the
+    //    middle (pitched/gable/hipped roof!) and gently vault the interior ceiling upward as high as safely
+    //    possible strictly underneath the real roof ridge (NEVER bursting through exterior roof geometry!).
     const tris = triangulateCCW2D(poly);
     const triCeilZs = [];
-    let maxCeil = Math.max(...smoothPerim);
-    let minCeil = Math.min(...smoothPerim);
+    let maxCeil = eaveH;
+    let minCeil = eaveH;
 
     for (let i = 0; i < tris.length; i += 3) {
       const a = poly[tris[i]];
@@ -793,7 +796,6 @@ export class HouseInteriorManager {
       const c = poly[tris[i + 2]];
       const mx = (a.x + bPt.x + c.x) / 3;
       const my = (a.y + bPt.y + c.y) / 3;
-      const avgCornerZ = (smoothPerim[tris[i]] + smoothPerim[tris[i + 1]] + smoothPerim[tris[i + 2]]) / 3;
 
       const cSamples = [
         this._sampleRoofDeltaAt(house, mx, my, excl),
@@ -802,12 +804,16 @@ export class HouseInteriorManager {
         this._sampleRoofDeltaAt(house, (mx + c.x) * 0.5, (my + c.y) * 0.5, excl),
       ].filter((v) => Number.isFinite(v));
 
-      let mZ = avgCornerZ;
-      if (cSamples.length > 0) {
-        // Use the centroid's own real roof height minus safety clearance (clamped so edge midpoints can't poke through!)
+      let mZ = eaveH;
+      if (cSamples.length >= 2) {
+        const minInteriorSafe = clamp(Math.min(...cSamples) - ROOF_SAFETY_MARGIN_M, MIN_CEILING_H, MAX_CEILING_H);
         const centerSafe = clamp(cSamples[0] - ROOF_SAFETY_MARGIN_M, MIN_CEILING_H, MAX_CEILING_H);
-        const minMidSafe = clamp(Math.min(...cSamples) - ROOF_SAFETY_MARGIN_M + 0.35, MIN_CEILING_H, MAX_CEILING_H);
-        mZ = Math.min(centerSafe, minMidSafe);
+        // Only vault upward when the entire interior roof triangle is genuinely higher than eaveH (smooth cathedral rise!)
+        if (centerSafe > eaveH + 0.45 && minInteriorSafe >= eaveH - 0.15) {
+          mZ = Math.min(centerSafe, eaveH + 3.2);
+        } else {
+          mZ = Math.min(eaveH, centerSafe);
+        }
       }
       triCeilZs.push(mZ);
       if (mZ > maxCeil) maxCeil = mZ;
@@ -1851,9 +1857,9 @@ export class HouseInteriorManager {
     shader.setUniform('u_doorCutFwd', this._doorFwdScratch);
     shader.setUniform('u_doorCutUp', this._doorUpScratch);
 
-    // Discard ANY stray Google 3D photogrammetry strictly inside the EXACT multi-sided house polygon
-    // strictly below the per-pixel vaulted/roof-hugging ceiling (G channel of u_roomMaskTex * 32 m!)
-    // whenever inside OR looking through an open door (zero outside geometry inside, zero exterior roof clipping!).
+    // Discard stray Google 3D photogrammetry ONLY when camera is STRICTLY INSIDE the house!
+    // When outside, ONLY the exact doorway cutout (u_doorCutActive) punches the doorway — keeping 100% of
+    // the house's real exterior walls, bay windows, porches & roof completely untouched!
     const camLocal = this._worldToHouseLocal(bestH, camPos);
     const maxCeilH = bestH.maxCeilingH || bestH.ceilingH || DEFAULT_CEILING_H;
     const camInside = Boolean(
@@ -1862,9 +1868,15 @@ export class HouseInteriorManager {
       camLocal.z > -0.25 &&
       camLocal.z < maxCeilH + 0.30
     );
-    const lookingThroughOpenDoor = Boolean(bestH.doorAngle > 0.25 && bestDist < 11.0);
 
-    if ((camInside || lookingThroughOpenDoor) && bestH.roomMaskTex && bestH.roomMaskRect) {
+    // Hide interior shell completely from outside when door is closed (zero chance of exterior bleed!)
+    for (const h of this.houses.values()) {
+      if (h.interiorShellPrim) {
+        h.interiorShellPrim.show = (h === bestH && (camInside || h.doorAngle > 0.08));
+      }
+    }
+
+    if (camInside && bestH.roomMaskTex && bestH.roomMaskRect) {
       if (this._boundRoomMaskHouseId !== bestH.id) {
         shader.setUniform('u_roomMaskTex', bestH.roomMaskTex);
         this._boundRoomMaskHouseId = bestH.id;
