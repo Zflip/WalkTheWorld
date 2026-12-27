@@ -12,11 +12,11 @@ import {
 } from './config.js?v=70';
 import { WorldManager } from './world.js?v=70';
 import { HumanAvatar } from './avatar.js?v=66';
-import { PlayerController } from './player.js?v=70';
+import { PlayerController } from './player.js?v=71';
 import { InputController } from './controls.js?v=70';
 import { GamepadManager } from './gamepad.js?v=70';
 import { GoogleAuthManager } from './auth.js?v=70';
-import { HouseInteriorManager } from './interiors.js?v=70';
+import { HouseInteriorManager } from './interiors.js?v=71';
 import { WeatherManager } from './weather.js?v=69';
 import { WaterManager } from './water.js?v=66';
 import { MultiplayerManager, PLAYER_COLORS } from './multiplayer.js?v=70';
@@ -266,15 +266,15 @@ class WalkTheWorldApp {
     this.btnGoogleAuth = document.getElementById('btnGoogleAuth');
     this.elGoogleAuthBtnInner = document.getElementById('googleAuthBtnInner');
 
-    // House Interior Builder toolbar elements
+    // House Door & Full-House Floor toolbar elements
     this.elHouseBuilderBar = document.getElementById('houseBuilderBar');
     this.btnHouseBuilderDone = document.getElementById('btnHouseBuilderDone');
     this.btnPlaceDoor = document.getElementById('btnPlaceDoor');
-    this.btnAddWindow = document.getElementById('btnAddWindow');
-    this.btnHouseWMinus = document.getElementById('btnHouseWMinus');
-    this.btnHouseWPlus = document.getElementById('btnHouseWPlus');
-    this.btnHouseDMinus = document.getElementById('btnHouseDMinus');
-    this.btnHouseDPlus = document.getElementById('btnHouseDPlus');
+    this.btnFitHouseFloor = document.getElementById('btnFitHouseFloor');
+    this.btnDoorRotL = document.getElementById('btnDoorRotL');
+    this.btnDoorRotR = document.getElementById('btnDoorRotR');
+    this.btnDoorDown = document.getElementById('btnDoorDown');
+    this.btnDoorUp = document.getElementById('btnDoorUp');
     this.btnDeleteHouse = document.getElementById('btnDeleteHouse');
 
     // Google Sign-In modal & Settings quick card
@@ -457,34 +457,34 @@ class WalkTheWorldApp {
     this.btnGraffitiMode?.addEventListener('click', () => this._handleToggleGraffiti());
     this.btnGoogleAuth?.addEventListener('click', () => this.openAuthModal());
 
-    // Events: House Interior Builder toolbar
+    // Events: House Door & Full-House Floor Builder toolbar
     this.btnHouseBuilderDone?.addEventListener('click', (e) => {
       e.stopPropagation();
       this.interiors.setBuilderActive(false);
     });
     this.btnPlaceDoor?.addEventListener('click', (e) => {
       e.stopPropagation();
-      this.interiors.placeDoorInFrontOfPlayer(this.player);
+      this.interiors.placeDoorOnHouse(this.player);
     });
-    this.btnAddWindow?.addEventListener('click', (e) => {
+    this.btnFitHouseFloor?.addEventListener('click', (e) => {
       e.stopPropagation();
-      this.interiors.addWindowAtPlayerAim(this.player);
+      this.interiors.rebuildNearbyHouseFloor(this.player);
     });
-    this.btnHouseWMinus?.addEventListener('click', (e) => {
+    this.btnDoorRotL?.addEventListener('click', (e) => {
       e.stopPropagation();
-      this.interiors.adjustNearbyHouseSize(this.player, -1.2, 0);
+      this.interiors.nudgeNearbyDoor(this.player, { dHeadingDeg: -3 });
     });
-    this.btnHouseWPlus?.addEventListener('click', (e) => {
+    this.btnDoorRotR?.addEventListener('click', (e) => {
       e.stopPropagation();
-      this.interiors.adjustNearbyHouseSize(this.player, 1.2, 0);
+      this.interiors.nudgeNearbyDoor(this.player, { dHeadingDeg: 3 });
     });
-    this.btnHouseDMinus?.addEventListener('click', (e) => {
+    this.btnDoorDown?.addEventListener('click', (e) => {
       e.stopPropagation();
-      this.interiors.adjustNearbyHouseSize(this.player, 0, -1.2);
+      this.interiors.nudgeNearbyDoor(this.player, { dFloorM: -0.15 });
     });
-    this.btnHouseDPlus?.addEventListener('click', (e) => {
+    this.btnDoorUp?.addEventListener('click', (e) => {
       e.stopPropagation();
-      this.interiors.adjustNearbyHouseSize(this.player, 0, 1.2);
+      this.interiors.nudgeNearbyDoor(this.player, { dFloorM: 0.15 });
     });
     this.btnDeleteHouse?.addEventListener('click', (e) => {
       e.stopPropagation();

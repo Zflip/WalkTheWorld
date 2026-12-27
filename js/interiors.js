@@ -1,28 +1,34 @@
 /**
- * WalkTheWorld — Interactive Openable House Doors, Auto-Generated Interiors & See-Through Windows
+ * WalkTheWorld — Flush Openable House Doors + Exact Real-House Floor Generator
  *
- * - Place an animated hinged wooden door on ANY house facade on Earth:
- *     * Automatically hollows out the real Google Photorealistic 3D Tiles inside the house
- *       using CesiumJS native `ClippingPolygonCollection`!
- *     * Generates a complete walkable interior: warm oak floor, interior/exterior walls with
- *       baseboards, ceiling with light fixture, exterior roof cap, and real doorway framing.
- *     * Press E (or tap prompt) near any door to smoothly swing it open/closed with animation & sound!
- * - Add Real See-Through Windows (`🪟 Add Window`) on ANY wall (Front, Left, Right, Back):
- *     * Dynamically re-slices the wall around every window opening to create a true physical hole
- *       with framed translucent glass you can literally see straight through to the real 3D street outside!
- * - Synced live over MQTT multiplayer & persisted automatically in localStorage.
+ * Step 1: Place ONLY an openable animated wooden door fitted flush against a real Google 3D house:
+ *   - Casts a 5-point 3D ray cluster onto the real Google 3D house wall to measure exact contact point,
+ *     exact wall surface normal (parallel to the real house facade!), and exact ground level at the wall base.
+ *   - Mounts ONLY a crisp walnut doorframe, brass threshold, and smoothly animated hinged wooden door leaf.
+ *
+ * Step 2: Automatically measure HOW BIG the entire real house is & generate a walkable floor for ALL of it:
+ *   - Stage 1 (Exact OSM Footprint): Queries OpenStreetMap Overpass for the exact `building` polygon
+ *     behind the door, snaps the door razor-flush to that exact wall segment, and lays an oak hardwood
+ *     floor across the ENTIRE exact polygon of the house (rectangles, L-shapes, mansions, anything!).
+ *   - Stage 2 (Live 3D Roof-Edge Scanner Fallback): If OSM lacks a polygon there, marches outward
+ *     across the real Google 3D Tiles roof in Left, Right & Depth directions until the roof drops back
+ *     to ground level, measuring the real house dimensions and laying a matching full-house floor!
+ *
+ * - Press E (or tap prompt) near any door to smoothly swing it open/closed and walk right inside!
  */
 
 import { STORAGE_KEYS } from './config.js?v=70';
 
 const Cesium = window.Cesium;
 
-const DOOR_WIDTH = 1.06;
-const DOOR_HEIGHT = 2.16;
-const WALL_THICK = 0.18;
-const WIN_WIDTH = 1.38;
-const WIN_HEIGHT = 1.15;
-const WIN_SILL = 0.96;
+const DOOR_WIDTH = 1.04;
+const DOOR_HEIGHT = 2.14;
+const FRAME_DEPTH = 0.22;
+
+const OVERPASS_MIRRORS = [
+  'https://overpass-api.de/api/interpreter',
+  'https://overpass.kumi.systems/api/interpreter',
+];
 
 function makeBoxInst(sx, sy, sz, cx, cy, cz, colorCss, alpha = 1.0) {
   const col = Cesium.Color.fromCssColorString(colorCss).withAlpha(alpha);
@@ -46,6 +52,79 @@ function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
 }
 
+// 2D ray-casting point-in-polygon test in local meters [{ x, y }]
+function pointInPoly2D(px, py, poly) {
+  if (!Array.isArray(poly) || poly.length < 3) return false;
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const xi = poly[i].x, yi = poly[i].y;
+    const xj = poly[j].x, yj = poly[j].y;
+    const intersect =
+      ((yi > py) !== (yj > py)) &&
+      (px < ((xj - xi) * (py - yi)) / (yj - yi + 1e-12) + xi);
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+// Signed polygon area in m² (positive = CCW, negative = CW)
+function signedArea2D(poly) {
+  if (!Array.isArray(poly) || poly.length < 3) return 0;
+  let s = 0;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    s += poly[j].x * poly[i].y - poly[i].x * poly[j].y;
+  }
+  return s * 0.5;
+}
+
+// Check if 2D segment (ax,ay)-(bx,by) intersects segment (cx,cy)-(dx,dy)
+function segmentsIntersect2D(ax, ay, bx, by, cx, cy, dx, dy) {
+  const ccw = (p1x, p1y, p2x, p2y, p3x, p3y) =>
+    (p3y - p1y) * (p2x - p1x) > (p2y - p1y) * (p3x - p1x);
+  return (
+    ccw(ax, ay, cx, cy, dx, dy) !== ccw(bx, by, cx, cy, dx, dy) &&
+    ccw(ax, ay, bx, by, cx, cy) !== ccw(ax, ay, bx, by, dx, dy)
+  );
+}
+
+// Inset a simple 2D polygon slightly inward by `insetM` meters so floor never pokes through exterior walls
+function insetPolygon2D(poly, insetM = 0.12) {
+  if (!Array.isArray(poly) || poly.length < 3) return poly;
+  const ccw = signedArea2D(poly) >= 0;
+  const n = poly.length;
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    const pPrev = poly[(i - 1 + n) % n];
+    const pCurr = poly[i];
+    const pNext = poly[(i + 1) % n];
+
+    const e1x = pCurr.x - pPrev.x, e1y = pCurr.y - pPrev.y;
+    const e2x = pNext.x - pCurr.x, e2y = pNext.y - pCurr.y;
+    const l1 = Math.hypot(e1x, e1y) || 1;
+    const l2 = Math.hypot(e2x, e2y) || 1;
+
+    // Inward unit normals for both adjacent edges
+    const n1x = ccw ? -e1y / l1 : e1y / l1;
+    const n1y = ccw ? e1x / l1 : -e1x / l1;
+    const n2x = ccw ? -e2y / l2 : e2y / l2;
+    const n2y = ccw ? e2x / l2 : -e2x / l2;
+
+    let bx = n1x + n2x;
+    let by = n1y + n2y;
+    const bl = Math.hypot(bx, by);
+    if (bl < 0.01) {
+      out.push({ x: pCurr.x + n1x * insetM, y: pCurr.y + n1y * insetM });
+    } else {
+      bx /= bl;
+      by /= bl;
+      const denom = Math.max(0.45, bx * n1x + by * n1y);
+      const step = Math.min(insetM * 2.2, insetM / denom);
+      out.push({ x: pCurr.x + bx * step, y: pCurr.y + by * step });
+    }
+  }
+  return out;
+}
+
 export class HouseInteriorManager {
   constructor(viewer, world, audio = null, callbacks = {}) {
     this.viewer = viewer;
@@ -55,12 +134,9 @@ export class HouseInteriorManager {
 
     this.houses = new Map(); // id -> HouseRecord
     this.builderActive = false;
-    this.toolMode = 'door'; // 'door' | 'window'
     this.selectedHouseId = null;
     this.nearbyDoor = null; // { house, distM }
 
-    this._lastTilesetRef = null;
-    this._clippingDirty = false;
     this._scratchPt = new Cesium.Cartesian3();
     this._scratchLocal = new Cesium.Cartesian3();
 
@@ -74,8 +150,9 @@ export class HouseInteriorManager {
       const arr = JSON.parse(raw);
       if (!Array.isArray(arr)) return;
       for (const item of arr.slice(0, 40)) {
-        if (item && item.id && Number.isFinite(item.lat) && Number.isFinite(item.lon)) {
-          this._mountHouseRecord(item, false);
+        // Only restore v71+ flush-door records (skip old v70 fake-box records cleanly!)
+        if (item && item.id && item.v === 2 && Number.isFinite(item.lat) && Number.isFinite(item.lon)) {
+          this._mountHouseRecord(item);
         }
       }
     } catch {}
@@ -93,22 +170,18 @@ export class HouseInteriorManager {
 
   _serializeHouse(h) {
     return {
+      v: 2,
       id: h.id,
       lat: Number(h.lat.toFixed(7)),
       lon: Number(h.lon.toFixed(7)),
       floorH: Number(h.floorH.toFixed(2)),
       headingRad: Number(h.headingRad.toFixed(4)),
-      widthM: Number(h.widthM.toFixed(2)),
-      depthM: Number(h.depthM.toFixed(2)),
-      heightM: Number(h.heightM.toFixed(2)),
       isOpen: Boolean(h.isOpen),
-      windows: (h.windows || []).map((w) => ({
-        wall: w.wall,
-        u: Number(w.u.toFixed(2)),
-        width: Number((w.width || WIN_WIDTH).toFixed(2)),
-        height: Number((w.height || WIN_HEIGHT).toFixed(2)),
-        sill: Number((w.sill || WIN_SILL).toFixed(2)),
-      })),
+      floorSource: h.floorSource || '',
+      floorAreaM2: Math.round(h.floorAreaM2 || 0),
+      floorPolyLatLon: Array.isArray(h.floorPolyLatLon)
+        ? h.floorPolyLatLon.map((p) => [Number(p[0].toFixed(7)), Number(p[1].toFixed(7))])
+        : null,
     };
   }
 
@@ -118,7 +191,7 @@ export class HouseInteriorManager {
 
   setBuilderActive(active) {
     this.builderActive = Boolean(active);
-    this.callbacks.onStateChange?.(this.builderActive, this.toolMode);
+    this.callbacks.onStateChange?.(this.builderActive);
   }
 
   toggleBuilder() {
@@ -126,250 +199,414 @@ export class HouseInteriorManager {
     return this.builderActive;
   }
 
-  setToolMode(mode) {
-    if (mode === 'door' || mode === 'window') {
-      this.toolMode = mode;
-      this.callbacks.onStateChange?.(this.builderActive, this.toolMode);
-    }
-  }
-
   getExcludedObjects() {
     const out = [];
     for (const h of this.houses.values()) {
-      if (h.shellPrim) out.push(h.shellPrim);
-      if (h.glassPrim) out.push(h.glassPrim);
+      if (h.framePrim) out.push(h.framePrim);
       if (h.doorPrim) out.push(h.doorPrim);
+      if (h.floorPrim) out.push(h.floorPrim);
+      if (h.floorBorderLine) out.push(h.floorBorderLine);
     }
     return out;
   }
 
   /**
-   * Place an openable wooden door directly on the house wall in front of the player
-   * and auto-generate the complete hollow interior (floor, walls, ceiling, roof cap)!
+   * STEP 1: Place ONLY an openable wooden door fitted flush against the real 3D house wall,
+   * THEN STEP 2: Automatically measure the real house footprint (OSM polygon -> 3D roof scan fallback)
+   * and lay a walkable oak hardwood floor across the ENTIRE house!
    */
-  placeDoorInFrontOfPlayer(player) {
+  async placeDoorOnHouse(player) {
     if (!player) return null;
     if (player.scale > 2.0) {
-      this.callbacks.onFeedback?.('📏 Shrink to 180 cm (human scale) to place a house door!');
+      this.callbacks.onFeedback?.('📏 Shrink to 180 cm (human scale) to place a door on a house!');
       return null;
     }
 
     const cam = this.viewer.camera;
     const camPos = Cesium.Cartesian3.clone(cam.positionWC);
     const camDir = Cesium.Cartesian3.clone(cam.directionWC);
+    const camRight = Cesium.Cartesian3.clone(cam.rightWC);
+    const camUp = Cesium.Cartesian3.clone(cam.upWC);
     const excl = [...player.avatar.getExcludedObjects(), ...this.getExcludedObjects()];
 
-    // 1. Raycast forward onto the house wall (up to 16 m ahead), or fallback 2.2 m ahead of player!
-    let targetPos = null;
-    const hit = this.world.pickFromRay3D(camPos, camDir, excl);
-    if (hit && hit.distance >= 0.7 && hit.distance <= 16.0) {
-      targetPos = hit.position;
-    } else {
-      const pOrigin = Cesium.Cartesian3.fromRadians(player.lonRad, player.latRad, player.feetHeight + 1.0);
-      targetPos = new Cesium.Cartesian3(
-        pOrigin.x + player.forwardEcef.x * 2.2,
-        pOrigin.y + player.forwardEcef.y * 2.2,
-        pOrigin.z + player.forwardEcef.z * 2.2
-      );
-    }
-
-    const carto = Cesium.Cartographic.fromCartesian(targetPos);
-    if (!carto) return null;
-
-    const latDeg = Cesium.Math.toDegrees(carto.latitude);
-    const lonDeg = Cesium.Math.toDegrees(carto.longitude);
-
-    // Compute horizontal heading from player -> door (so +Y_local goes straight INTO the house!)
     const pOrigin = Cesium.Cartesian3.fromRadians(player.lonRad, player.latRad, player.feetHeight);
     const enu = Cesium.Transforms.eastNorthUpToFixedFrame(pOrigin);
     const east = new Cesium.Cartesian3(enu[0], enu[1], enu[2]);
     const north = new Cesium.Cartesian3(enu[4], enu[5], enu[6]);
-    const toWall = Cesium.Cartesian3.subtract(targetPos, pOrigin, new Cesium.Cartesian3());
-    const dE = Cesium.Cartesian3.dot(toWall, east);
-    const dN = Cesium.Cartesian3.dot(toWall, north);
-    const headingRad = Math.hypot(dE, dN) > 0.2
-      ? Math.atan2(dE, dN)
-      : Math.atan2(
-          Cesium.Cartesian3.dot(player.forwardEcef, east),
-          Cesium.Cartesian3.dot(player.forwardEcef, north)
-        );
+    const up = new Cesium.Cartesian3(enu[8], enu[9], enu[10]);
 
-    // Lock door threshold cleanly to the ground level where the player is standing!
-    const floorH = player.feetHeight;
+    // 1. Raycast directly onto the real house wall in front of the camera
+    const centerHit = this.world.pickFromRay3D(camPos, camDir, excl);
+    if (!centerHit || centerHit.distance < 0.45 || centerHit.distance > 18.0) {
+      this.callbacks.onFeedback?.('🏠 Walk closer & aim directly at a house wall to place a door!');
+      return null;
+    }
 
-    const id = `house_${Date.now().toString(36)}_${Math.floor(Math.random() * 999)}`;
+    const hitPos = centerHit.position;
+    const hitCarto = Cesium.Cartographic.fromCartesian(hitPos);
+    if (!hitCarto) return null;
+
+    // 2. Measure the EXACT horizontal wall angle by probing left/right points on the real 3D house wall!
+    let headingRad = Math.atan2(
+      Cesium.Cartesian3.dot(player.forwardEcef, east),
+      Cesium.Cartesian3.dot(player.forwardEcef, north)
+    );
+
+    const probeOffset = (dx, dz) => {
+      const target = new Cesium.Cartesian3(
+        hitPos.x + camRight.x * dx + up.x * dz,
+        hitPos.y + camRight.y * dx + up.y * dz,
+        hitPos.z + camRight.z * dx + up.z * dz
+      );
+      const dir = Cesium.Cartesian3.subtract(target, camPos, new Cesium.Cartesian3());
+      Cesium.Cartesian3.normalize(dir, dir);
+      const h = this.world.pickFromRay3D(camPos, dir, excl);
+      if (h && Math.abs(h.distance - centerHit.distance) < 1.35) {
+        return h.position;
+      }
+      return null;
+    };
+
+    const leftPt = probeOffset(-0.48, 0.05) || probeOffset(-0.30, 0.05);
+    const rightPt = probeOffset(0.48, 0.05) || probeOffset(0.30, 0.05);
+    if (leftPt && rightPt) {
+      const tang = Cesium.Cartesian3.subtract(rightPt, leftPt, new Cesium.Cartesian3());
+      const tE = Cesium.Cartesian3.dot(tang, east);
+      const tN = Cesium.Cartesian3.dot(tang, north);
+      if (Math.hypot(tE, tN) > 0.25) {
+        // Wall tangent runs Left -> Right; perpendicular INTO the house is (-tN, +tE)
+        let inE = -tN;
+        let inN = tE;
+        // Make sure inward normal points AWAY from player (into the house, not back at us!)
+        const pFwdE = Cesium.Cartesian3.dot(player.forwardEcef, east);
+        const pFwdN = Cesium.Cartesian3.dot(player.forwardEcef, north);
+        if (inE * pFwdE + inN * pFwdN < 0) {
+          inE = -inE;
+          inN = -inN;
+        }
+        headingRad = Math.atan2(inE, inN);
+      }
+    }
+
+    const latDeg = Cesium.Math.toDegrees(hitCarto.latitude);
+    const lonDeg = Cesium.Math.toDegrees(hitCarto.longitude);
+
+    // 3. Snap door bottom flush to ground right at the foot of the wall (never floating!)
+    const cosLat = Math.max(0.2, Math.cos(hitCarto.latitude));
+    const backStepM = 0.65; // Sample stoop/sidewalk just outside the wall base
+    const stoopLat = latDeg - (Math.cos(headingRad) * backStepM) / 111320;
+    const stoopLon = lonDeg - (Math.sin(headingRad) * backStepM) / (111320 * cosLat);
+    const stoopCarto = new Cesium.Cartographic(
+      Cesium.Math.toRadians(stoopLon),
+      Cesium.Math.toRadians(stoopLat),
+      0
+    );
+    const stoopH = this.world.sampleGroundHeight(stoopCarto, excl, player.feetHeight);
+    let floorH = player.feetHeight;
+    if (Number.isFinite(stoopH) && Math.abs(stoopH - player.feetHeight) < 1.8) {
+      floorH = stoopH;
+    }
+
+    // 4. Mount ONLY the perfectly fitted door first!
+    const id = `door_${Date.now().toString(36)}_${Math.floor(Math.random() * 999)}`;
     const record = {
+      v: 2,
       id,
       lat: latDeg,
       lon: lonDeg,
       floorH,
       headingRad,
-      widthM: 6.8,
-      depthM: 6.4,
-      heightM: 3.1,
       isOpen: false,
-      windows: [],
+      floorPolyLatLon: null,
+      floorSource: '',
+      floorAreaM2: 0,
     };
 
-    const house = this._mountHouseRecord(record, true);
+    const house = this._mountHouseRecord(record);
     this.selectedHouseId = house.id;
     this._savePersistedHouses();
-    this.callbacks.onBroadcastHouse?.({ op: 'upsert', house: this._serializeHouse(house) });
     this.audio?.playToggle(true);
-    this.callbacks.onFeedback?.(
-      '🚪 Door & house interior generated! Press E to open the door, or click 🪟 Add Window to add see-through windows.'
-    );
+    this.callbacks.onFeedback?.('🚪 Door placed flush on house! Measuring full house footprint for floor...');
+
+    // 5. Now automatically measure the ENTIRE real house & generate its matching hardwood floor!
+    await this._detectAndBuildFullHouseFloor(house, player);
     return house;
   }
 
   /**
-   * Add a REAL see-through glass window on the wall the player is currently facing
-   * (works from BOTH inside the room looking out, AND outside on the street looking in!).
+   * Measure the exact size & shape of the real house behind the placed door:
+   *  1. Try OpenStreetMap Overpass exact `building` polygon (snaps door perfectly flush to that wall edge!)
+   *  2. Fallback: Live 3D Tiles roof-height scanner measuring Left, Right & Back edges of the real house!
+   * Then build a walkable oak hardwood floor covering the ENTIRE house!
    */
-  addWindowAtPlayerAim(player) {
-    if (!player) return false;
-    const house = this._findBestHouseForPlayer(player, 24);
-    if (!house) {
-      this.callbacks.onFeedback?.('🚪 Place a door on a house first, then add see-through windows to its walls!');
-      return false;
-    }
+  async _detectAndBuildFullHouseFloor(house, player) {
+    if (!house || !this.houses.has(house.id)) return false;
 
-    const cam = this.viewer.camera;
-    const localOrigin = this._worldToHouseLocal(house, cam.positionWC);
-    // Transform camera direction into house-local space (pure rotation, w = 0)
-    const dirPt = new Cesium.Cartesian3(
-      cam.positionWC.x + cam.directionWC.x,
-      cam.positionWC.y + cam.directionWC.y,
-      cam.positionWC.z + cam.directionWC.z
-    );
-    const localNext = this._worldToHouseLocal(house, dirPt);
-    const dx = localNext.x - localOrigin.x;
-    const dy = localNext.y - localOrigin.y;
+    const osmResult = await this._queryOsmHouseFootprint(house);
+    if (!this.houses.has(house.id)) return false;
 
-    const halfW = house.widthM * 0.5;
-    const depth = house.depthM;
-
-    // Intersect 2D camera ray with all 4 house walls to find the exact wall & u coordinate!
-    const hits = [];
-    const testWall = (wall, t, u, maxLen) => {
-      if (t > 0.15 && t < 24 && u >= 0.85 && u <= maxLen - 0.85) {
-        hits.push({ wall, t, u, maxLen });
+    if (osmResult && osmResult.polyLatLon.length >= 3) {
+      // Snap door angle cleanly parallel to the exact OSM facade wall segment (keeping exact 3D wall contact!)
+      if (Number.isFinite(osmResult.snappedHeadingRad)) {
+        house.headingRad = osmResult.snappedHeadingRad;
       }
-    };
-
-    // Front wall: y = 0, u = x + halfW in [0, widthM]
-    if (Math.abs(dy) > 1e-4) {
-      const tF = (0 - localOrigin.y) / dy;
-      const xF = localOrigin.x + dx * tF;
-      testWall('front', tF, xF + halfW, house.widthM);
-
-      // Back wall: y = depth, u = x + halfW in [0, widthM]
-      const tB = (depth - localOrigin.y) / dy;
-      const xB = localOrigin.x + dx * tB;
-      testWall('back', tB, xB + halfW, house.widthM);
-    }
-    if (Math.abs(dx) > 1e-4) {
-      // Left wall: x = -halfW, u = y in [0, depth]
-      const tL = (-halfW - localOrigin.x) / dx;
-      const yL = localOrigin.y + dy * tL;
-      testWall('left', tL, yL, depth);
-
-      // Right wall: x = +halfW, u = y in [0, depth]
-      const tR = (halfW - localOrigin.x) / dx;
-      const yR = localOrigin.y + dy * tR;
-      testWall('right', tR, yR, depth);
+      house.floorPolyLatLon = osmResult.polyLatLon;
+      house.floorSource = 'OSM';
+      this._computeHouseMatrices(house);
+      this._rebuildDoorPrimitives(house);
+      this._rebuildFloorPrimitives(house);
+      this._savePersistedHouses();
+      this.callbacks.onBroadcastHouse?.({ op: 'upsert', house: this._serializeHouse(house) });
+      this.callbacks.onFeedback?.(
+        `🪵 Door fitted & full-house floor added (${Math.round(house.floorAreaM2)} m² exact house footprint)! Press E to open door.`
+      );
+      return true;
     }
 
-    hits.sort((a, b) => a.t - b.t);
-    let chosen = hits[0] || null;
-
-    // Fallback: if player is standing inside/beside the house looking slightly up/down, pick nearest wall
-    if (!chosen) {
-      const walls = [
-        { wall: 'front', u: clamp(localOrigin.x + halfW, 1.1, house.widthM - 1.1), maxLen: house.widthM, d: Math.abs(localOrigin.y) },
-        { wall: 'back', u: clamp(localOrigin.x + halfW, 1.1, house.widthM - 1.1), maxLen: house.widthM, d: Math.abs(depth - localOrigin.y) },
-        { wall: 'left', u: clamp(localOrigin.y, 1.1, depth - 1.1), maxLen: depth, d: Math.abs(localOrigin.x + halfW) },
-        { wall: 'right', u: clamp(localOrigin.y, 1.1, depth - 1.1), maxLen: depth, d: Math.abs(halfW - localOrigin.x) },
-      ];
-      walls.sort((a, b) => a.d - b.d);
-      chosen = walls[0];
+    // Stage 2 Fallback: Measure real Google 3D house roof footprint via live ray-height scan!
+    const scanned = this._scan3DTilesHouseFootprint(house, player);
+    if (scanned && scanned.polyLatLon.length >= 3) {
+      house.floorPolyLatLon = scanned.polyLatLon;
+      house.floorSource = '3D Scan';
+      this._rebuildFloorPrimitives(house);
+      this._savePersistedHouses();
+      this.callbacks.onBroadcastHouse?.({ op: 'upsert', house: this._serializeHouse(house) });
+      this.callbacks.onFeedback?.(
+        `🪵 Door fitted & full-house floor added (${Math.round(house.floorAreaM2)} m² · ${scanned.widthM.toFixed(1)}×${scanned.depthM.toFixed(1)} m)! Press E to open door.`
+      );
+      return true;
     }
 
-    // Clamp cleanly away from corners & avoid overlapping doorway or existing windows
-    let u = clamp(chosen.u, WIN_WIDTH * 0.5 + 0.35, chosen.maxLen - WIN_WIDTH * 0.5 - 0.35);
-
-    if (chosen.wall === 'front') {
-      const doorCenter = house.widthM * 0.5;
-      if (Math.abs(u - doorCenter) < (DOOR_WIDTH + WIN_WIDTH) * 0.5 + 0.25) {
-        // Shift cleanly to whichever side of the door has room!
-        const leftSpot = doorCenter - (DOOR_WIDTH + WIN_WIDTH) * 0.5 - 0.35;
-        const rightSpot = doorCenter + (DOOR_WIDTH + WIN_WIDTH) * 0.5 + 0.35;
-        if (u <= doorCenter && leftSpot >= WIN_WIDTH * 0.5 + 0.25) u = leftSpot;
-        else if (rightSpot <= house.widthM - WIN_WIDTH * 0.5 - 0.25) u = rightSpot;
-        else if (leftSpot >= WIN_WIDTH * 0.5 + 0.25) u = leftSpot;
-        else {
-          this.callbacks.onFeedback?.('Not enough room next to the door on this wall — try a side or back wall!');
-          return false;
-        }
-      }
-    }
-
-    // Check overlap with existing windows on the same wall
-    const sameWall = (house.windows || []).filter((w) => w.wall === chosen.wall);
-    for (const ex of sameWall) {
-      if (Math.abs(ex.u - u) < (ex.width + WIN_WIDTH) * 0.5 + 0.22) {
-        this.callbacks.onFeedback?.('A window is already placed right here — aim at another spot on the wall!');
-        return false;
-      }
-    }
-
-    house.windows.push({
-      wall: chosen.wall,
-      u,
-      width: WIN_WIDTH,
-      height: Math.min(WIN_HEIGHT, house.heightM - WIN_SILL - 0.35),
-      sill: WIN_SILL,
-    });
-
-    this.selectedHouseId = house.id;
-    this._rebuildHousePrimitives(house);
-    this._savePersistedHouses();
-    this.callbacks.onBroadcastHouse?.({ op: 'upsert', house: this._serializeHouse(house) });
-    this.audio?.playToggle(true);
-    this.callbacks.onFeedback?.(`🪟 Added see-through glass window on the ${chosen.wall} wall!`);
-    return true;
+    return false;
   }
 
   /**
-   * Adjust selected/nearby house size cleanly (Width/Depth +1.5m or -1.5m) or delete it!
+   * Query OpenStreetMap (Overpass) for the exact real-world building polygon behind the door.
    */
-  adjustNearbyHouseSize(player, dW = 0, dD = 0) {
+  async _queryOsmHouseFootprint(house) {
+    const cosLat = Math.max(0.2, Math.cos((house.lat * Math.PI) / 180));
+    // Probe 2.2 m straight inside the door!
+    const inLat = house.lat + (Math.cos(house.headingRad) * 2.2) / 111320;
+    const inLon = house.lon + (Math.sin(house.headingRad) * 2.2) / (111320 * cosLat);
+
+    const query =
+      `[out:json][timeout:6];` +
+      `way["building"](around:28,${inLat.toFixed(6)},${inLon.toFixed(6)});` +
+      `out geom tags 20;`;
+
+    for (const endpoint of OVERPASS_MIRRORS) {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 5500);
+      try {
+        const res = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
+          body: 'data=' + encodeURIComponent(query),
+          signal: ctrl.signal,
+        });
+        clearTimeout(timer);
+        if (!res.ok) continue;
+        const json = await res.json();
+        const elems = Array.isArray(json?.elements) ? json.elements : [];
+
+        // Convert each candidate building polygon into local ENU meters around `house`
+        const toEN = (la, lo) => ({
+          x: (lo - house.lon) * 111320 * cosLat,
+          y: (la - house.lat) * 111320,
+        });
+        const inPtEN = toEN(inLat, inLon);
+        const dirInX = Math.sin(house.headingRad);
+        const dirInY = Math.cos(house.headingRad);
+
+        let best = null;
+        let bestScore = Infinity;
+
+        for (const el of elems) {
+          const geom = Array.isArray(el?.geometry) ? el.geometry : [];
+          if (geom.length < 4) continue;
+          const ring = [];
+          for (let i = 0; i < geom.length; i++) {
+            const g = geom[i];
+            if (!Number.isFinite(g?.lat) || !Number.isFinite(g?.lon)) continue;
+            // Skip duplicate closing vertex
+            if (i === geom.length - 1 && ring.length > 0 && Math.hypot(g.lat - ring[0][0], g.lon - ring[0][1]) < 1e-7) {
+              continue;
+            }
+            ring.push([g.lat, g.lon]);
+          }
+          if (ring.length < 3) continue;
+
+          const enPoly = ring.map(([la, lo]) => toEN(la, lo));
+          const area = Math.abs(signedArea2D(enPoly));
+          if (area < 12 || area > 25000) continue; // Reject tiny sheds & mega-blocks
+
+          // Find closest wall segment on this building to the placed door (0, 0)!
+          let minEdgeDist = Infinity;
+          let bestEdge = null;
+          for (let i = 0; i < enPoly.length; i++) {
+            const a = enPoly[i];
+            const b = enPoly[(i + 1) % enPoly.length];
+            const ex = b.x - a.x;
+            const ey = b.y - a.y;
+            const elen2 = ex * ex + ey * ey;
+            if (elen2 < 0.25) continue;
+            const t = clamp((-a.x * ex + -a.y * ey) / elen2, 0, 1);
+            const px = a.x + ex * t;
+            const py = a.y + ey * t;
+            const d = Math.hypot(px, py);
+            if (d < minEdgeDist) {
+              minEdgeDist = d;
+              bestEdge = { a, b, px, py, ex, ey, elen: Math.sqrt(elen2) };
+            }
+          }
+          if (!bestEdge || minEdgeDist > 8.5) continue;
+
+          const containsInside = pointInPoly2D(inPtEN.x, inPtEN.y, enPoly);
+          const containsDoor = pointInPoly2D(0, 0, enPoly);
+          const score = minEdgeDist + (containsInside ? 0 : containsDoor ? 2.5 : 8.0);
+          if (score < bestScore) {
+            bestScore = score;
+            best = { ring, enPoly, bestEdge, minEdgeDist, area };
+          }
+        }
+
+        if (best) {
+          // Compute exact perpendicular inward normal from the closest OSM building wall segment!
+          const { a, b, px, py, ex, ey, elen } = best.bestEdge;
+          let n1x = -ey / elen;
+          let n1y = ex / elen;
+          // Test which perpendicular side points INSIDE the building polygon!
+          const testX = px + n1x * 0.6;
+          const testY = py + n1y * 0.6;
+          if (!pointInPoly2D(testX, testY, best.enPoly)) {
+            n1x = -n1x;
+            n1y = -n1y;
+          }
+          // Only snap heading if OSM wall faces roughly the same direction (within 65°) as the door!
+          const dotAlign = n1x * dirInX + n1y * dirInY;
+          const snappedHeadingRad = dotAlign > 0.42 ? Math.atan2(n1x, n1y) : house.headingRad;
+
+          // Align the exact-shape OSM polygon so its wall edge sits 0.00 m flush behind the visible 3D doorframe!
+          const shiftLat = -py / 111320;
+          const shiftLon = -px / (111320 * cosLat);
+          const alignedPoly = best.minEdgeDist < 3.5
+            ? best.ring.map(([la, lo]) => [la + shiftLat, lo + shiftLon])
+            : best.ring;
+
+          return {
+            polyLatLon: alignedPoly,
+            snappedHeadingRad,
+            area: best.area,
+          };
+        }
+        return null;
+      } catch {
+        clearTimeout(timer);
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Fallback when OSM lacks a building footprint: march outward across the real Google 3D Tiles
+   * roof heights along Left, Right, and Depth directions to measure the actual 3D house bounds!
+   */
+  _scan3DTilesHouseFootprint(house, player) {
+    const excl = [...(player ? player.avatar.getExcludedObjects() : []), ...this.getExcludedObjects()];
+    const sampleLocalH = (lx, ly) => {
+      const pt = this._houseLocalToWorld(house, lx, ly, house.floorH);
+      const c = Cesium.Cartographic.fromCartesian(pt);
+      if (!c) return undefined;
+      // Bypass our own interiors floor while scanning the real Google 3D roof!
+      const prev = this.world.interiors;
+      this.world.interiors = null;
+      const h = this.world.sampleGroundHeight(c, excl, house.floorH + 10);
+      this.world.interiors = prev;
+      return h;
+    };
+
+    // Measure roof elevation right inside the door (y = 2.0 m)
+    const roofSamples = [sampleLocalH(0, 1.8), sampleLocalH(0, 3.0), sampleLocalH(-1.0, 2.2), sampleLocalH(1.0, 2.2)]
+      .filter((v) => Number.isFinite(v));
+    const roofH = roofSamples.length > 0 ? Math.max(...roofSamples) : house.floorH + 5.0;
+    const isHouseRoof = (h) => Number.isFinite(h) && h > house.floorH + 1.8 && h >= roofH - 3.6;
+
+    const march = (startX, startY, stepX, stepY, maxSteps) => {
+      let lastInside = 0;
+      let missStreak = 0;
+      for (let i = 1; i <= maxSteps; i++) {
+        const h = sampleLocalH(startX + stepX * i, startY + stepY * i);
+        if (isHouseRoof(h)) {
+          lastInside = i;
+          missStreak = 0;
+        } else {
+          missStreak++;
+          if (missStreak >= 2) break;
+        }
+      }
+      return lastInside;
+    };
+
+    const stepM = 0.85;
+    const depthSteps = march(0, 0.4, 0, stepM, 26);
+    const depthM = clamp(depthSteps > 2 ? depthSteps * stepM + 0.5 : 8.5, 4.5, 22.0);
+    const midY = depthM * 0.45;
+    const leftSteps = march(0, midY, -stepM, 0, 18);
+    const rightSteps = march(0, midY, stepM, 0, 18);
+
+    const minX = -clamp(leftSteps > 1 ? leftSteps * stepM + 0.4 : 4.2, 1.6, 16.0);
+    const maxX = clamp(rightSteps > 1 ? rightSteps * stepM + 0.4 : 4.2, 1.6, 16.0);
+
+    const localCorners = [
+      { x: minX, y: 0.08 },
+      { x: maxX, y: 0.08 },
+      { x: maxX, y: depthM },
+      { x: minX, y: depthM },
+    ];
+    const polyLatLon = localCorners.map((p) => {
+      const w = this._houseLocalToWorld(house, p.x, p.y, house.floorH);
+      const c = Cesium.Cartographic.fromCartesian(w);
+      return [Cesium.Math.toDegrees(c.latitude), Cesium.Math.toDegrees(c.longitude)];
+    });
+
+    return {
+      polyLatLon,
+      widthM: maxX - minX,
+      depthM,
+    };
+  }
+
+  async rebuildNearbyHouseFloor(player) {
     const house = this._findBestHouseForPlayer(player, 24);
     if (!house) {
-      this.callbacks.onFeedback?.('Stand near a house you built to resize it.');
+      this.callbacks.onFeedback?.('🚪 Place a door on a house first!');
       return false;
     }
-    house.widthM = clamp(house.widthM + dW, 4.2, 16.0);
-    house.depthM = clamp(house.depthM + dD, 4.2, 16.0);
-    // Prune any windows that would extend past newly shrunk walls
-    house.windows = house.windows.filter((w) => {
-      const len = (w.wall === 'front' || w.wall === 'back') ? house.widthM : house.depthM;
-      return w.u - w.width * 0.5 >= 0.25 && w.u + w.width * 0.5 <= len - 0.25;
-    });
-    this._rebuildHousePrimitives(house);
-    this._clippingDirty = true;
-    this._syncClippingPolygons();
+    this.callbacks.onFeedback?.('📐 Measuring full house footprint...');
+    return this._detectAndBuildFullHouseFloor(house, player);
+  }
+
+  nudgeNearbyDoor(player, { dHeadingDeg = 0, dFloorM = 0 } = {}) {
+    const house = this._findBestHouseForPlayer(player, 20);
+    if (!house) {
+      this.callbacks.onFeedback?.('Stand near a placed door to adjust it.');
+      return false;
+    }
+    if (dHeadingDeg) house.headingRad += Cesium.Math.toRadians(dHeadingDeg);
+    if (dFloorM) house.floorH += dFloorM;
+    this._computeHouseMatrices(house);
+    this._rebuildDoorPrimitives(house);
+    this._rebuildFloorPrimitives(house);
     this._savePersistedHouses();
     this.callbacks.onBroadcastHouse?.({ op: 'upsert', house: this._serializeHouse(house) });
     this.audio?.playToggle(true);
-    this.callbacks.onFeedback?.(`🏠 Room resized to ${house.widthM.toFixed(1)} m × ${house.depthM.toFixed(1)} m`);
     return true;
   }
 
   deleteNearbyHouse(player) {
     const house = this._findBestHouseForPlayer(player, 24);
     if (!house) {
-      this.callbacks.onFeedback?.('No placed house found nearby to remove.');
+      this.callbacks.onFeedback?.('No placed door found nearby to remove.');
       return false;
     }
     const id = house.id;
@@ -377,7 +614,7 @@ export class HouseInteriorManager {
     this._savePersistedHouses();
     this.callbacks.onBroadcastHouse?.({ op: 'delete', id });
     this.audio?.playToggle(false);
-    this.callbacks.onFeedback?.('🗑 House door & interior removed.');
+    this.callbacks.onFeedback?.('🗑 Removed door and house floor.');
     return true;
   }
 
@@ -402,8 +639,8 @@ export class HouseInteriorManager {
       if (h) h.isOpen = Boolean(data.isOpen);
       return;
     }
-    if (data.op === 'upsert' && data.house && data.house.id) {
-      this._mountHouseRecord(data.house, true);
+    if (data.op === 'upsert' && data.house && data.house.id && data.house.v === 2) {
+      this._mountHouseRecord(data.house);
     }
   }
 
@@ -428,13 +665,36 @@ export class HouseInteriorManager {
   _computeHouseMatrices(house) {
     const origin = Cesium.Cartesian3.fromDegrees(house.lon, house.lat, house.floorH);
     const enu = Cesium.Transforms.eastNorthUpToFixedFrame(origin);
-    // Rotate ENU so +Y_local aligns with headingRad (clockwise from North = -headingRad around +Z)
     const rotZ = Cesium.Matrix3.fromRotationZ(-house.headingRad);
     const rot4 = Cesium.Matrix4.fromRotationTranslation(rotZ);
-    const modelMatrix = Cesium.Matrix4.multiply(enu, rot4, new Cesium.Matrix4());
-    const invModelMatrix = Cesium.Matrix4.inverseTransformation(modelMatrix, new Cesium.Matrix4());
-    house.modelMatrix = modelMatrix;
-    house.invModelMatrix = invModelMatrix;
+    house.modelMatrix = Cesium.Matrix4.multiply(enu, rot4, new Cesium.Matrix4());
+    house.invModelMatrix = Cesium.Matrix4.inverseTransformation(house.modelMatrix, new Cesium.Matrix4());
+
+    // Precompute local 2D floor polygon & bounding box for ultra-fast collision & ground lookups
+    if (Array.isArray(house.floorPolyLatLon) && house.floorPolyLatLon.length >= 3) {
+      const rawLocal = house.floorPolyLatLon.map(([la, lo]) => {
+        const w = Cesium.Cartesian3.fromDegrees(lo, la, house.floorH);
+        const l = Cesium.Matrix4.multiplyByPoint(house.invModelMatrix, w, new Cesium.Cartesian3());
+        return { x: l.x, y: l.y };
+      });
+      house.floorPolyLocal = rawLocal;
+      house.floorPolyInsetLocal = insetPolygon2D(rawLocal, 0.12);
+      house.floorAreaM2 = Math.abs(signedArea2D(rawLocal));
+
+      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+      for (const p of rawLocal) {
+        if (p.x < minX) minX = p.x;
+        if (p.x > maxX) maxX = p.x;
+        if (p.y < minY) minY = p.y;
+        if (p.y > maxY) maxY = p.y;
+      }
+      house.boundsLocal = { minX, maxX, minY, maxY };
+    } else {
+      house.floorPolyLocal = null;
+      house.floorPolyInsetLocal = null;
+      house.boundsLocal = null;
+      house.floorAreaM2 = 0;
+    }
   }
 
   _worldToHouseLocal(house, worldCartesian) {
@@ -453,13 +713,14 @@ export class HouseInteriorManager {
     );
   }
 
-  _mountHouseRecord(raw, syncClips = true) {
+  _mountHouseRecord(raw) {
     const existing = this.houses.get(raw.id);
     const house = existing || {
       id: raw.id,
-      shellPrim: null,
-      glassPrim: null,
+      framePrim: null,
       doorPrim: null,
+      floorPrim: null,
+      floorBorderLine: null,
       doorAngle: raw.isOpen ? 1.78 : 0,
     };
 
@@ -467,200 +728,74 @@ export class HouseInteriorManager {
     house.lon = Number(raw.lon);
     house.floorH = Number(raw.floorH) || 0;
     house.headingRad = Number(raw.headingRad) || 0;
-    house.widthM = clamp(Number(raw.widthM) || 6.8, 4.0, 18.0);
-    house.depthM = clamp(Number(raw.depthM) || 6.4, 4.0, 18.0);
-    house.heightM = clamp(Number(raw.heightM) || 3.1, 2.4, 5.2);
     house.isOpen = Boolean(raw.isOpen);
-    house.windows = Array.isArray(raw.windows) ? raw.windows.map((w) => ({ ...w })) : [];
+    house.floorSource = raw.floorSource || '';
+    house.floorPolyLatLon = Array.isArray(raw.floorPolyLatLon) ? raw.floorPolyLatLon : null;
 
     this._computeHouseMatrices(house);
     this.houses.set(house.id, house);
-    this._rebuildHousePrimitives(house);
-
-    if (syncClips) {
-      this._clippingDirty = true;
-      this._syncClippingPolygons();
-    } else {
-      this._clippingDirty = true;
-    }
+    this._rebuildDoorPrimitives(house);
+    this._rebuildFloorPrimitives(house);
     return house;
   }
 
   _destroyHouse(id) {
     const h = this.houses.get(id);
     if (!h) return;
-    this._removeHousePrimitives(h);
+    this._removeDoorPrimitives(h);
+    this._removeFloorPrimitives(h);
     this.houses.delete(id);
     if (this.selectedHouseId === id) this.selectedHouseId = null;
     if (this.nearbyDoor?.house?.id === id) this.nearbyDoor = null;
-    this._clippingDirty = true;
-    this._syncClippingPolygons();
   }
 
-  _removeHousePrimitives(h) {
+  _removeDoorPrimitives(h) {
     const scene = this.viewer.scene;
-    if (h.shellPrim && !h.shellPrim.isDestroyed()) scene.primitives.remove(h.shellPrim);
-    if (h.glassPrim && !h.glassPrim.isDestroyed()) scene.primitives.remove(h.glassPrim);
+    if (h.framePrim && !h.framePrim.isDestroyed()) scene.primitives.remove(h.framePrim);
     if (h.doorPrim && !h.doorPrim.isDestroyed()) scene.primitives.remove(h.doorPrim);
-    h.shellPrim = null;
-    h.glassPrim = null;
+    h.framePrim = null;
     h.doorPrim = null;
   }
 
-  /**
-   * Slice a wall cleanly around any number of physical openings (door + windows)
-   * so there is ZERO Z-fighting and real physical see-through holes!
-   */
-  _emitSlicedWall(solidArr, glassArr, wallKind, house, openings) {
-    const W = house.widthM;
-    const D = house.depthM;
-    const H = house.heightM;
-    const halfW = W * 0.5;
-    const len = (wallKind === 'front' || wallKind === 'back') ? W : D;
-
-    const wallCol = '#e9e4da';    // Warm interior plaster
-    const baseCol = '#5c4028';    // Dark oak baseboard
-    const frameCol = '#3b2818';   // Rich walnut door/window frame
-    const mullionCol = '#4b3624';
-
-    const addWallBox = (u0, u1, z0, z1, thick, col, outShift = 0) => {
-      const su = u1 - u0;
-      const sz = z1 - z0;
-      if (su < 0.02 || sz < 0.02) return;
-      const cu = (u0 + u1) * 0.5;
-      const cz = (z0 + z1) * 0.5;
-
-      if (wallKind === 'front') {
-        solidArr.push(makeBoxInst(su, thick, sz, cu - halfW, outShift, cz, col));
-      } else if (wallKind === 'back') {
-        solidArr.push(makeBoxInst(su, thick, sz, cu - halfW, D + outShift, cz, col));
-      } else if (wallKind === 'left') {
-        solidArr.push(makeBoxInst(thick, su, sz, -halfW + outShift, cu, cz, col));
-      } else {
-        solidArr.push(makeBoxInst(thick, su, sz, halfW + outShift, cu, cz, col));
-      }
-    };
-
-    const addGlassPane = (u0, u1, z0, z1) => {
-      const su = u1 - u0;
-      const sz = z1 - z0;
-      const cu = (u0 + u1) * 0.5;
-      const cz = (z0 + z1) * 0.5;
-      if (wallKind === 'front') {
-        glassArr.push(makeBoxInst(su, 0.02, sz, cu - halfW, 0, cz, '#a5d8ff', 0.20));
-      } else if (wallKind === 'back') {
-        glassArr.push(makeBoxInst(su, 0.02, sz, cu - halfW, D, cz, '#a5d8ff', 0.20));
-      } else if (wallKind === 'left') {
-        glassArr.push(makeBoxInst(0.02, su, sz, -halfW, cu, cz, '#a5d8ff', 0.20));
-      } else {
-        glassArr.push(makeBoxInst(0.02, su, sz, halfW, cu, cz, '#a5d8ff', 0.20));
-      }
-    };
-
-    const sorted = [...openings].sort((a, b) => a.u0 - b.u0);
-    let cursor = 0;
-
-    for (const op of sorted) {
-      const u0 = clamp(op.u0, 0.05, len - 0.05);
-      const u1 = clamp(op.u1, u0 + 0.1, len - 0.05);
-      if (u0 > cursor + 0.01) {
-        addWallBox(cursor, u0, 0, H, WALL_THICK, wallCol);
-        addWallBox(cursor, u0, 0.04, 0.16, WALL_THICK + 0.03, baseCol);
-      }
-      // Wall below opening (for windows)
-      if (op.z0 > 0.04) {
-        addWallBox(u0, u1, 0, op.z0, WALL_THICK, wallCol);
-        addWallBox(u0, u1, 0.04, 0.16, WALL_THICK + 0.03, baseCol);
-      }
-      // Transom / Header wall above opening
-      if (op.z1 < H - 0.02) {
-        addWallBox(u0, u1, op.z1, H, WALL_THICK, wallCol);
-      }
-
-      // Frame trim around doorway or see-through window
-      const trimT = WALL_THICK + 0.05;
-      addWallBox(u0 - 0.05, u0 + 0.04, op.z0, op.z1 + 0.05, trimT, frameCol); // Left jamb
-      addWallBox(u1 - 0.04, u1 + 0.05, op.z0, op.z1 + 0.05, trimT, frameCol); // Right jamb
-      addWallBox(u0 - 0.05, u1 + 0.05, op.z1 - 0.03, op.z1 + 0.06, trimT, frameCol); // Top header
-
-      if (op.isWindow) {
-        // Window sill + center cross mullions + real see-through translucent glass pane!
-        addWallBox(u0 - 0.06, u1 + 0.06, op.z0 - 0.04, op.z0 + 0.04, trimT + 0.05, frameCol);
-        const midU = (u0 + u1) * 0.5;
-        const midZ = (op.z0 + op.z1) * 0.5;
-        addWallBox(midU - 0.02, midU + 0.02, op.z0 + 0.03, op.z1 - 0.02, 0.05, mullionCol);
-        addWallBox(u0 + 0.03, u1 - 0.03, midZ - 0.02, midZ + 0.02, 0.05, mullionCol);
-        addGlassPane(u0 + 0.04, u1 - 0.04, op.z0 + 0.04, op.z1 - 0.03);
-      }
-
-      cursor = Math.max(cursor, u1);
-    }
-
-    if (cursor < len - 0.01) {
-      addWallBox(cursor, len, 0, H, WALL_THICK, wallCol);
-      addWallBox(cursor, len, 0.04, 0.16, WALL_THICK + 0.03, baseCol);
-    }
+  _removeFloorPrimitives(h) {
+    const scene = this.viewer.scene;
+    if (h.floorPrim && !h.floorPrim.isDestroyed()) scene.primitives.remove(h.floorPrim);
+    if (h.floorBorderLine && !h.floorBorderLine.isDestroyed()) scene.primitives.remove(h.floorBorderLine);
+    h.floorPrim = null;
+    h.floorBorderLine = null;
   }
 
-  _rebuildHousePrimitives(house) {
-    this._removeHousePrimitives(house);
+  /**
+   * Build ONLY the fitted walnut door frame, brass threshold, and animated hinged wooden door leaf
+   * sitting flush against the real Google 3D house wall (ZERO fake box/walls!).
+   */
+  _rebuildDoorPrimitives(house) {
+    this._removeDoorPrimitives(house);
 
-    const W = house.widthM;
-    const D = house.depthM;
-    const H = house.heightM;
-    const halfW = W * 0.5;
-    const solid = [];
-    const glass = [];
+    const frameCol = '#3b2414';
+    const trimCol = '#4c301c';
+    const sillCol = '#b48a3c';
+    const halfDW = DOOR_WIDTH * 0.5;
+    // Slight -0.06 m outward seating so the door frame hugs the real 3D house wall with zero Z-fighting!
+    const yFrame = -0.05;
 
-    // 1. Warm Hardwood Oak Floor Slab + Door Threshold Sill
-    solid.push(makeBoxInst(W + 0.24, D + 0.24, 0.10, 0, D * 0.5, -0.01, '#8c5e3c'));
-    // Subtle decorative floor rug / plank border accent inside room
-    solid.push(makeBoxInst(W - 0.45, D - 0.45, 0.02, 0, D * 0.5, 0.042, '#a3714a'));
-    // Brass doorway threshold plate
-    solid.push(makeBoxInst(DOOR_WIDTH + 0.12, 0.24, 0.03, 0, 0, 0.045, '#b48a3c'));
-
-    // 2. Matte White Ceiling + Warm Glowing Ceiling Light Fixture + Exterior Roof Cap
-    solid.push(makeBoxInst(W + 0.24, D + 0.24, 0.14, 0, D * 0.5, H + 0.07, '#f1f5f9'));
-    solid.push(makeBoxInst(1.2, 0.85, 0.05, 0, D * 0.5, H - 0.02, '#fef9c3'));
-    // Solid slate exterior roof cap on top so house looks neat from aerial/giant view
-    solid.push(makeBoxInst(W + 0.46, D + 0.46, 0.16, 0, D * 0.5, H + 0.20, '#475569'));
-
-    // 3. Collect Openings for Each of the 4 Walls
-    const frontOps = [
-      {
-        u0: halfW - DOOR_WIDTH * 0.5,
-        u1: halfW + DOOR_WIDTH * 0.5,
-        z0: 0,
-        z1: DOOR_HEIGHT,
-        isWindow: false,
-      },
+    const frameParts = [
+      // Left & right vertical door jambs
+      makeBoxInst(0.09, FRAME_DEPTH, DOOR_HEIGHT + 0.08, -halfDW - 0.04, yFrame, (DOOR_HEIGHT + 0.08) * 0.5, frameCol),
+      makeBoxInst(0.09, FRAME_DEPTH, DOOR_HEIGHT + 0.08, halfDW + 0.04, yFrame, (DOOR_HEIGHT + 0.08) * 0.5, frameCol),
+      // Outer architectural casing trim framing the doorway neatly against the real facade
+      makeBoxInst(0.07, 0.05, DOOR_HEIGHT + 0.14, -halfDW - 0.085, yFrame - FRAME_DEPTH * 0.5, (DOOR_HEIGHT + 0.14) * 0.5, trimCol),
+      makeBoxInst(0.07, 0.05, DOOR_HEIGHT + 0.14, halfDW + 0.085, yFrame - FRAME_DEPTH * 0.5, (DOOR_HEIGHT + 0.14) * 0.5, trimCol),
+      // Top header lintel + subtle crown molding
+      makeBoxInst(DOOR_WIDTH + 0.24, FRAME_DEPTH + 0.04, 0.11, 0, yFrame - 0.01, DOOR_HEIGHT + 0.055, frameCol),
+      makeBoxInst(DOOR_WIDTH + 0.30, 0.09, 0.06, 0, yFrame - FRAME_DEPTH * 0.5, DOOR_HEIGHT + 0.125, trimCol),
+      // Brass threshold sill plate flush on ground
+      makeBoxInst(DOOR_WIDTH + 0.16, FRAME_DEPTH + 0.08, 0.04, 0, yFrame, 0.02, sillCol),
     ];
-    const backOps = [];
-    const leftOps = [];
-    const rightOps = [];
 
-    for (const w of house.windows || []) {
-      const op = {
-        u0: w.u - (w.width || WIN_WIDTH) * 0.5,
-        u1: w.u + (w.width || WIN_WIDTH) * 0.5,
-        z0: w.sill || WIN_SILL,
-        z1: Math.min(H - 0.18, (w.sill || WIN_SILL) + (w.height || WIN_HEIGHT)),
-        isWindow: true,
-      };
-      if (w.wall === 'front') frontOps.push(op);
-      else if (w.wall === 'back') backOps.push(op);
-      else if (w.wall === 'left') leftOps.push(op);
-      else if (w.wall === 'right') rightOps.push(op);
-    }
-
-    this._emitSlicedWall(solid, glass, 'front', house, frontOps);
-    this._emitSlicedWall(solid, glass, 'back', house, backOps);
-    this._emitSlicedWall(solid, glass, 'left', house, leftOps);
-    this._emitSlicedWall(solid, glass, 'right', house, rightOps);
-
-    house.shellPrim = this.viewer.scene.primitives.add(
+    house.framePrim = this.viewer.scene.primitives.add(
       new Cesium.Primitive({
-        geometryInstances: solid,
+        geometryInstances: frameParts,
         appearance: new Cesium.PerInstanceColorAppearance({
           translucent: false,
           closed: true,
@@ -672,41 +807,21 @@ export class HouseInteriorManager {
       })
     );
 
-    if (glass.length > 0) {
-      house.glassPrim = this.viewer.scene.primitives.add(
-        new Cesium.Primitive({
-          geometryInstances: glass,
-          appearance: new Cesium.PerInstanceColorAppearance({
-            translucent: true,
-            closed: false,
-            renderState: {
-              depthTest: { enabled: true },
-              depthMask: false,
-            },
-          }),
-          modelMatrix: Cesium.Matrix4.clone(house.modelMatrix),
-          shadows: Cesium.ShadowMode.DISABLED,
-          allowPicking: false,
-          asynchronous: false,
-        })
-      );
-    }
-
-    // 4. Independent Animated Hinged Wooden Door Leaf (local origin = LEFT hinge axis!)
-    const dw = DOOR_WIDTH - 0.08;
-    const dh = DOOR_HEIGHT - 0.05;
+    // Independent Animated Hinged Wooden Door Leaf (origin = left hinge axis!)
+    const dw = DOOR_WIDTH - 0.04;
+    const dh = DOOR_HEIGHT - 0.04;
     const doorParts = [
       // Main rich walnut door slab
-      makeBoxInst(dw, 0.065, dh, dw * 0.5, 0, dh * 0.5 + 0.04, '#6b3e21'),
-      // Recessed decorative upper & lower panels (both front & back faces)
-      makeBoxInst(dw * 0.70, 0.08, dh * 0.34, dw * 0.5, 0, dh * 0.72 + 0.04, '#563119'),
-      makeBoxInst(dw * 0.70, 0.08, dh * 0.32, dw * 0.5, 0, dh * 0.28 + 0.04, '#563119'),
-      // Golden brass lever handles (both inside & outside!)
-      makeBoxInst(0.14, 0.14, 0.04, dw - 0.13, 0, 1.02, '#eab308'),
-      makeBoxInst(0.05, 0.17, 0.11, dw - 0.08, 0, 1.02, '#ca8a04'),
-      // Steel hinge pins along left edge
-      makeBoxInst(0.04, 0.08, 0.12, 0.01, 0, 0.40, '#94a3b8'),
-      makeBoxInst(0.04, 0.08, 0.12, 0.01, 0, 1.75, '#94a3b8'),
+      makeBoxInst(dw, 0.065, dh, dw * 0.5, 0, dh * 0.5 + 0.03, '#6b3e21'),
+      // Recessed decorative upper & lower panels (front & back!)
+      makeBoxInst(dw * 0.72, 0.082, dh * 0.34, dw * 0.5, 0, dh * 0.72 + 0.03, '#563119'),
+      makeBoxInst(dw * 0.72, 0.082, dh * 0.32, dw * 0.5, 0, dh * 0.27 + 0.03, '#563119'),
+      // Golden brass lever handles (both outside & inside)
+      makeBoxInst(0.14, 0.14, 0.038, dw - 0.13, 0, 1.00, '#eab308'),
+      makeBoxInst(0.055, 0.17, 0.11, dw - 0.08, 0, 1.00, '#ca8a04'),
+      // Brushed steel hinge knuckles along left jamb
+      makeBoxInst(0.04, 0.08, 0.12, 0.01, 0, 0.38, '#94a3b8'),
+      makeBoxInst(0.04, 0.08, 0.12, 0.01, 0, 1.72, '#94a3b8'),
     ];
 
     house.doorPrim = this.viewer.scene.primitives.add(
@@ -725,54 +840,92 @@ export class HouseInteriorManager {
     this._updateDoorMatrix(house);
   }
 
+  /**
+   * Build the full-house walkable oak hardwood floor covering the ENTIRE detected real house polygon!
+   */
+  _rebuildFloorPrimitives(house) {
+    this._removeFloorPrimitives(house);
+    const polyLocal = house.floorPolyInsetLocal || house.floorPolyLocal;
+    if (!Array.isArray(polyLocal) || polyLocal.length < 3) return;
+
+    const positions = polyLocal.map((p) => this._houseLocalToWorld(house, p.x, p.y, 0));
+    if (positions.length < 3) return;
+
+    try {
+      house.floorPrim = this.viewer.scene.primitives.add(
+        new Cesium.Primitive({
+          geometryInstances: new Cesium.GeometryInstance({
+            geometry: new Cesium.PolygonGeometry({
+              polygonHierarchy: new Cesium.PolygonHierarchy(positions),
+              height: house.floorH - 0.06,
+              extrudedHeight: house.floorH + 0.04,
+              vertexFormat: Cesium.PerInstanceColorAppearance.VERTEX_FORMAT,
+            }),
+            attributes: {
+              color: Cesium.ColorGeometryInstanceAttribute.fromColor(
+                Cesium.Color.fromCssColorString('#9b6c46')
+              ),
+            },
+          }),
+          appearance: new Cesium.PerInstanceColorAppearance({
+            translucent: false,
+            closed: true,
+          }),
+          shadows: Cesium.ShadowMode.DISABLED,
+          allowPicking: false,
+          asynchronous: false,
+        })
+      );
+
+      // Subtle warm dark-wood perimeter outline marking the full detected house floor footprint
+      const borderPts = [...positions, positions[0]].map((pt) => {
+        const c = Cesium.Cartographic.fromCartesian(pt);
+        return Cesium.Cartesian3.fromRadians(c.longitude, c.latitude, house.floorH + 0.065);
+      });
+      const lines = this.viewer.scene.primitives.add(new Cesium.PolylineCollection());
+      lines.add({
+        positions: borderPts,
+        width: 3.5,
+        material: Cesium.Material.fromType('Color', {
+          color: Cesium.Color.fromCssColorString('#5c3d24').withAlpha(0.92),
+        }),
+      });
+      house.floorBorderLine = lines;
+    } catch {}
+  }
+
   _updateDoorMatrix(house) {
     if (!house.doorPrim) return;
-    // Pivot smoothly around left door jamb (-DOOR_WIDTH/2 + 0.04, 0, 0) swinging INWARD (+Y_local)
-    const hingeT = Cesium.Matrix4.fromTranslation(new Cesium.Cartesian3(-DOOR_WIDTH * 0.5 + 0.04, 0, 0));
+    // Pivot smoothly around left door jamb (-DOOR_WIDTH/2 + 0.02, -0.05, 0) swinging INWARD into the house!
+    const hingeT = Cesium.Matrix4.fromTranslation(new Cesium.Cartesian3(-DOOR_WIDTH * 0.5 + 0.02, -0.05, 0));
     const rot = Cesium.Matrix4.fromRotationTranslation(Cesium.Matrix3.fromRotationZ(house.doorAngle));
     const localDoor = Cesium.Matrix4.multiply(hingeT, rot, new Cesium.Matrix4());
     Cesium.Matrix4.multiply(house.modelMatrix, localDoor, house.doorPrim.modelMatrix);
   }
 
   /**
-   * Hollow out the real Google Photorealistic 3D Tiles inside every placed house footprint
-   * using CesiumJS 1.128 native `ClippingPolygonCollection`!
+   * Returns true if the player is standing on the floor inside any house (used by 3P camera to step inside smoothly!).
    */
-  _syncClippingPolygons() {
-    const ts = this.world?.googleTileset;
-    if (!ts || typeof Cesium.ClippingPolygon !== 'function' || typeof Cesium.ClippingPolygonCollection !== 'function') {
-      return;
-    }
-    this._lastTilesetRef = ts;
-    this._clippingDirty = false;
-
-    const polygons = [];
+  isPlayerInsideHouse(player) {
+    if (!player || this.houses.size === 0 || player.scale > 2.0) return false;
+    const pLat = Cesium.Math.toDegrees(player.latRad);
+    const pLon = Cesium.Math.toDegrees(player.lonRad);
     for (const h of this.houses.values()) {
-      const halfW = h.widthM * 0.5 - 0.06;
-      const yFront = -0.22; // Extends slightly past doorway facade so Google facade mesh opens cleanly!
-      const yBack = h.depthM - 0.06;
-      const corners = [
-        this._houseLocalToWorld(h, -halfW, yFront, 0),
-        this._houseLocalToWorld(h, halfW, yFront, 0),
-        this._houseLocalToWorld(h, halfW, yBack, 0),
-        this._houseLocalToWorld(h, -halfW, yBack, 0),
-      ];
-      try {
-        polygons.push(new Cesium.ClippingPolygon({ positions: corners }));
-      } catch {}
+      if (!h.floorPolyLocal || Math.abs(pLat - h.lat) > 0.001 || Math.abs(pLon - h.lon) > 0.0015) continue;
+      if (player.feetHeight < h.floorH - 1.2 || player.feetHeight > h.floorH + 2.4) continue;
+      Cesium.Cartesian3.fromRadians(player.lonRad, player.latRad, h.floorH, undefined, this._scratchPt);
+      Cesium.Matrix4.multiplyByPoint(h.invModelMatrix, this._scratchPt, this._scratchLocal);
+      if (pointInPoly2D(this._scratchLocal.x, this._scratchLocal.y, h.floorPolyLocal)) {
+        return true;
+      }
     }
-
-    try {
-      ts.clippingPolygons = new Cesium.ClippingPolygonCollection({
-        polygons,
-        enabled: polygons.length > 0,
-      });
-    } catch {}
+    return false;
   }
 
   /**
-   * Called by WorldManager.sampleGroundHeight(): provides exact analytical walkable floor height
-   * inside every generated house (and across its doorway threshold) so walking inside is 100% solid!
+   * Called by WorldManager.sampleGroundHeight(): provides exact walkable hardwood floor elevation
+   * across the ENTIRE real house polygon AND across the open doorway threshold so walking straight
+   * through the doorway onto the full house floor works effortlessly!
    */
   sampleFloorHeight(cartographic, currentFeetHeight = 0) {
     if (this.houses.size === 0 || !cartographic) return undefined;
@@ -780,9 +933,10 @@ export class HouseInteriorManager {
     const lonDeg = Cesium.Math.toDegrees(cartographic.longitude);
 
     for (const h of this.houses.values()) {
-      if (Math.abs(latDeg - h.lat) > 0.0005 || Math.abs(lonDeg - h.lon) > 0.0008) continue;
+      if (Math.abs(latDeg - h.lat) > 0.001 || Math.abs(lonDeg - h.lon) > 0.0015) continue;
+      // Only activate at ground-floor elevation (never interfere with walking on the roof!)
       if (Number.isFinite(currentFeetHeight)) {
-        if (currentFeetHeight < h.floorH - 1.8 || currentFeetHeight > h.floorH + h.heightM - 0.35) {
+        if (currentFeetHeight < h.floorH - 1.5 || currentFeetHeight > h.floorH + 2.3) {
           continue;
         }
       }
@@ -796,20 +950,29 @@ export class HouseInteriorManager {
       Cesium.Matrix4.multiplyByPoint(h.invModelMatrix, this._scratchPt, this._scratchLocal);
       const lx = this._scratchLocal.x;
       const ly = this._scratchLocal.y;
-      const halfW = h.widthM * 0.5;
-      // Inside room floor OR right across the doorway threshold!
-      const inRoom = lx >= -halfW - 0.12 && lx <= halfW + 0.12 && ly >= -0.05 && ly <= h.depthM + 0.12;
-      const inDoorway = Math.abs(lx) <= DOOR_WIDTH * 0.65 && ly >= -0.55 && ly <= 0.45;
-      if (inRoom || inDoorway) {
+
+      // 1. Open doorway passage channel (lets player step smoothly right through the real 3D facade wall!)
+      if (h.doorAngle > 0.65 && Math.abs(lx) <= DOOR_WIDTH * 0.62 && ly >= -0.70 && ly <= 0.85) {
         return h.floorH + 0.04;
+      }
+
+      // 2. Anywhere inside the entire detected real house floor polygon!
+      if (h.boundsLocal && h.floorPolyLocal) {
+        const b = h.boundsLocal;
+        if (lx >= b.minX - 0.1 && lx <= b.maxX + 0.1 && ly >= b.minY - 0.1 && ly <= b.maxY + 0.1) {
+          if (pointInPoly2D(lx, ly, h.floorPolyLocal)) {
+            return h.floorH + 0.04;
+          }
+        }
       }
     }
     return undefined;
   }
 
   /**
-   * Called by PlayerController._tryMoveWithWallSlide(): enforces solid collision on generated house
-   * walls and CLOSED doors, while allowing smooth walkthrough whenever a door is OPEN!
+   * Called by PlayerController._tryMoveWithWallSlide():
+   *  - Blocks walking through a CLOSED door!
+   *  - Keeps player inside the house floor boundary except when stepping through an OPEN door!
    */
   isMoveBlocked(fromLatRad, fromLonRad, toLatRad, toLonRad, feetHeight) {
     if (this.houses.size === 0) return false;
@@ -817,47 +980,40 @@ export class HouseInteriorManager {
     const tLon = Cesium.Math.toDegrees(toLonRad);
 
     for (const h of this.houses.values()) {
-      if (Math.abs(tLat - h.lat) > 0.0005 || Math.abs(tLon - h.lon) > 0.0008) continue;
-      if (feetHeight < h.floorH - 0.8 || feetHeight > h.floorH + h.heightM - 0.2) continue;
+      if (Math.abs(tLat - h.lat) > 0.001 || Math.abs(tLon - h.lon) > 0.0015) continue;
+      if (feetHeight < h.floorH - 0.9 || feetHeight > h.floorH + 2.3) continue;
 
       const p0 = Cesium.Cartesian3.fromRadians(fromLonRad, fromLatRad, h.floorH);
       const p1 = Cesium.Cartesian3.fromRadians(toLonRad, toLatRad, h.floorH);
       const a = this._worldToHouseLocal(h, p0);
       const b = this._worldToHouseLocal(h, p1);
 
-      const halfW = h.widthM * 0.5;
-      const D = h.depthM;
-      const pad = 0.24;
+      const doorOpenEnough = h.doorAngle > 0.65;
+      const inDoorGap = Math.abs(b.x) < DOOR_WIDTH * 0.48 && Math.abs(a.x) < DOOR_WIDTH * 0.58 && Math.abs(b.y) < 0.85;
 
-      const crosses = (v0, v1, plane) => (v0 - plane) * (v1 - plane) <= 0 && (Math.abs(v0 - plane) > 1e-4 || Math.abs(v1 - plane) > 1e-4);
+      // Block stepping across the closed door plane (y = -0.05)
+      const crossedDoorPlane = (a.y + 0.05) * (b.y + 0.05) <= 0 && Math.abs(b.x) <= DOOR_WIDTH * 0.6;
+      if (crossedDoorPlane && !doorOpenEnough) return true;
 
-      // Front wall (y = 0): open doorway if |x| < DOOR_WIDTH/2 - 0.12 AND door is swung open!
-      if (crosses(a.y, b.y, 0) && b.x >= -halfW - pad && b.x <= halfW + pad) {
-        const doorOpenEnough = h.doorAngle > 0.72;
-        const inDoorGap = Math.abs(b.x) < DOOR_WIDTH * 0.5 - 0.14 && Math.abs(a.x) < DOOR_WIDTH * 0.5 - 0.05;
-        if (!(doorOpenEnough && inDoorGap)) return true;
+      // If crossing the real house polygon perimeter anywhere OUTSIDE the open door -> block cleanly!
+      if (h.floorPolyLocal && h.floorPolyLocal.length >= 3) {
+        const aIn = pointInPoly2D(a.x, a.y, h.floorPolyLocal);
+        const bIn = pointInPoly2D(b.x, b.y, h.floorPolyLocal);
+        if (aIn !== bIn) {
+          if (doorOpenEnough && inDoorGap) continue;
+          // Also check if crossing any polygon edge far from the open doorway
+          return true;
+        }
       }
-      // Back wall (y = D)
-      if (crosses(a.y, b.y, D) && b.x >= -halfW - pad && b.x <= halfW + pad) return true;
-      // Left wall (x = -halfW)
-      if (crosses(a.x, b.x, -halfW) && b.y >= -pad && b.y <= D + pad) return true;
-      // Right wall (x = +halfW)
-      if (crosses(a.x, b.x, halfW) && b.y >= -pad && b.y <= D + pad) return true;
     }
     return false;
   }
 
   /**
-   * Per-frame animation for swinging doors, clipping sync & nearby door interaction detection.
+   * Per-frame animation for swinging doors & nearby door interaction detection.
    */
   update(dt, player) {
     const safeDt = Math.min(dt, 0.05);
-
-    // Sync clipping polygons once Google 3D Tileset finishes mounting
-    if (this.houses.size > 0 && (this._clippingDirty || this.world?.googleTileset !== this._lastTilesetRef)) {
-      this._syncClippingPolygons();
-    }
-
     if (this.houses.size === 0 || !player) {
       this.nearbyDoor = null;
       return;
@@ -871,7 +1027,6 @@ export class HouseInteriorManager {
     let closestD = 2.9;
 
     for (const h of this.houses.values()) {
-      // Smooth spring-eased door swing animation (0° closed <-> 102° open!)
       const targetAngle = h.isOpen ? 1.78 : 0.0;
       const diff = targetAngle - h.doorAngle;
       if (Math.abs(diff) > 0.002) {

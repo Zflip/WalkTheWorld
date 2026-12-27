@@ -1488,7 +1488,13 @@ export class PlayerController {
       offUp += (0.04 * downLook + 0.14 * this.swimBlend) * s;
     } else {
       // 3rd-person over-the-shoulder / behind proportionally scaled avatar
-      const dist = HUMAN.THIRD_PERSON_DIST * s;
+      // Smoothly pull camera closer when walking inside a house so exterior walls don't block view!
+      const insideHouse = Boolean(this.world.interiors?.isPlayerInsideHouse?.(this));
+      const targetDist = (insideHouse ? 1.25 : HUMAN.THIRD_PERSON_DIST) * s;
+      this._smoothThirdDist = Number.isFinite(this._smoothThirdDist)
+        ? Cesium.Math.lerp(this._smoothThirdDist, targetDist, 0.14)
+        : targetDist;
+      const dist = this._smoothThirdDist;
       const horizBack = dist * Math.cos(this.pitchRad * 0.65);
       const vertBack = -dist * Math.sin(this.pitchRad * 0.65);
 
