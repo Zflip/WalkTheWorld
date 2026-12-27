@@ -382,135 +382,8 @@ czm_material czm_getMaterial(czm_materialInput materialInput) {
 }
 `;
 
-const GRAY_ZONES_POST_SHADER = `
-uniform sampler2D colorTexture;
-uniform sampler2D depthTexture;
-uniform sampler2D u_globalSdfTex;
-uniform sampler2D u_localSdfTex;
-uniform float u_hasLocal;
-uniform float u_localMinLon;
-uniform float u_localMinLat;
-uniform float u_localSpanLon;
-uniform float u_localSpanLat;
-uniform float u_localCoarseRange;
-uniform float u_localFineRange;
-uniform vec3 u_playerCenter;
-uniform float u_playerExcludeR;
-in vec2 v_textureCoordinates;
-
-float gzHash(vec2 p) {
-  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
-}
-
-float gzNoise(vec2 p) {
-  vec2 i = floor(p);
-  vec2 f = fract(p);
-  vec2 u = f * f * (3.0 - 2.0 * f);
-  float a = gzHash(i);
-  float b = gzHash(i + vec2(1.0, 0.0));
-  float c = gzHash(i + vec2(0.0, 1.0));
-  float d = gzHash(i + vec2(1.0, 1.0));
-  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
-}
-
-void main() {
-  vec4 baseColor = texture(colorTexture, v_textureCoordinates);
-  float rawDepth = czm_readDepth(depthTexture, v_textureCoordinates);
-
-  // Skip empty sky / far-plane space
-  if (rawDepth >= 0.999995 || rawDepth <= 0.0) {
-    out_FragColor = baseColor;
-    return;
-  }
-
-  // Reconstruct EXACT 3D world position on the Google 3D Tiles ground/terrain surface (0.000 m float!)
-  vec4 eyeCoord = czm_windowToEyeCoordinates(gl_FragCoord.xy, rawDepth);
-  vec3 eyePos = eyeCoord.xyz / eyeCoord.w;
-  float eyeDist = -eyePos.z;
-  if (eyeDist <= 0.05 || eyeDist > 4.5e7) {
-    out_FragColor = baseColor;
-    return;
-  }
-
-  vec4 worldCoord = czm_inverseView * vec4(eyePos, 1.0);
-  vec3 worldPos = worldCoord.xyz;
-  float rEarth = length(worldPos);
-
-  // Only drape onto Earth's real surface & buildings (never stars/moon/sky/beacons high in space)
-  if (rEarth < 6.32e6 || rEarth > 6.46e6) {
-    out_FragColor = baseColor;
-    return;
-  }
-
-  // Keep player's own 3D avatar clean in 3rd-person while still draping the ground right beneath their feet
-  if (u_playerExcludeR > 0.01) {
-    vec3 dp = worldPos - u_playerCenter;
-    if (dot(dp, dp) < u_playerExcludeR * u_playerExcludeR) {
-      out_FragColor = baseColor;
-      return;
-    }
-  }
-
-  // Exact WGS84 geodetic latitude & longitude (< 50 cm accuracy)
-  vec3 pUnit = worldPos / rEarth;
-  vec3 geodN = normalize(vec3(pUnit.x, pUnit.y, pUnit.z * 1.0067395));
-  float latDeg = degrees(asin(clamp(geodN.z, -1.0, 1.0)));
-  float lonDeg = degrees(atan(geodN.y, geodN.x));
-
-  // Sample Global Dual-Range Signed Distance Field (R = coarse +/-1.2 deg, G = fine +/-0.12 deg)
-  vec2 gUv = vec2(fract((lonDeg + 180.0) / 360.0), clamp((latDeg + 90.0) / 180.0, 0.0005, 0.9995));
-  vec2 gRG = texture(u_globalSdfTex, gUv).rg;
-  float gCoarse = (gRG.r - 0.5) * 2.4;
-  float gFine   = (gRG.g - 0.5) * 0.24;
-  float baseSdf = abs(gCoarse) < 0.095 ? gFine : gCoarse;
-
-  // Seamlessly upgrade to Dynamic High-Resolution Local SDF when zoomed in (down to 170 m/texel!)
-  if (u_hasLocal > 0.5 && u_localSpanLon > 0.001 && u_localSpanLat > 0.001) {
-    float dLon = fract((lonDeg - u_localMinLon) / 360.0) * 360.0;
-    float lu = dLon / u_localSpanLon;
-    float lv = (latDeg - u_localMinLat) / u_localSpanLat;
-    if (lu > 0.0 && lu < 1.0 && lv > 0.0 && lv < 1.0) {
-      vec2 lRG = texture(u_localSdfTex, vec2(lu, lv)).rg;
-      float lCoarse = (lRG.r - 0.5) * (u_localCoarseRange * 2.0);
-      float lFine   = (lRG.g - 0.5) * (u_localFineRange * 2.0);
-      float lSdf = abs(lCoarse) < (u_localFineRange * 0.82) ? lFine : lCoarse;
-      float edge = min(min(lu, 1.0 - lu), min(lv, 1.0 - lv));
-      float w = smoothstep(0.0, 0.05, edge);
-      baseSdf = mix(baseSdf, lSdf, w);
-    }
-  }
-
-  // Multi-octave deterministic photogrammetry boundary detail (suburban bays -> ~300 m crisp steps at small scale!)
-  float sdf = baseSdf;
-  if (abs(baseSdf) < 0.14) {
-    float cosLat = max(0.2, cos(radians(latDeg)));
-    vec2 np = vec2(lonDeg * cosLat, latDeg);
-    float n1 = (gzNoise(np * 7.0)   - 0.5) * 0.052;
-    float n2 = (gzNoise(np * 24.0)  - 0.5) * 0.020;
-    float n3 = (gzNoise(np * 90.0)  - 0.5) * 0.0064;
-    float n4 = (gzNoise(np * 360.0) - 0.5) * 0.0018;
-    sdf += (n1 + n2 + n3 + n4);
-  }
-
-  // Exact screen-space derivative -> constant ~1.2 px very thin light-blue edge line at ANY scale (1.8 m to 20,000 km)!
-  float fw = max(fwidth(sdf), 1e-6);
-  float pxDist = sdf / fw;
-  float validEdge = step(fw, 0.22);
-
-  // 50% transparent neutral gray strictly inside Gray Zones (sdf > 0) draped flush on the ground
-  float grayFill = smoothstep(-0.5, 0.5, pxDist) * 0.50;
-
-  // Very thin, razor-sharp light-blue boundary line right on the exact edge (sdf == 0)
-  float thinBlueEdge = (1.0 - smoothstep(0.32, 1.15, abs(pxDist))) * validEdge;
-
-  vec3 grayTint = vec3(0.45, 0.49, 0.55);
-  vec3 lightBlue = vec3(0.52, 0.87, 1.00);
-
-  vec3 res = mix(baseColor.rgb, grayTint, grayFill);
-  res = mix(res, lightBlue, thinBlueEdge * 0.94);
-  out_FragColor = vec4(res, baseColor.a);
-}
-`;
+// Gray Zones are rendered directly inside WorldManager's Google 3D Tiles CustomShader
+// so they drape 100% flush onto the 3D terrain/buildings (0.000 m float, zero sky artifacts!).
 
 function createCubeSphere(altM, seg) {
   const vertsPerSide = seg + 1;
@@ -630,16 +503,19 @@ export class PlanetaryOverlaysManager {
     this._detailRequestId = 0;
     this._lastDetailCheckMs = 0;
 
-    // 2. Gray Zones (Ground-draped PostProcessStage: 50% transparent gray + very thin light-blue border)
+    // 2. Gray Zones (Drape directly onto Google 3D Tiles via WorldManager's CustomShader!)
     this.grayZonesEnabled = false;
-    this.grayPostStage = null;
-    this._grayBuilt = false;
+    this._grayGlobalUploaded = false;
     this._grayLocalCenterLat = 999;
     this._grayLocalCenterLon = 999;
     this._grayLocalTier = -1;
     this._lastGrayLocalCheckMs = 0;
-    this._playerCenterScratch = new Cesium.Cartesian3();
-    this._playerUpScratch = new Cesium.Cartesian3();
+    this._enuScratch = new Cesium.Matrix4();
+    this._eastScratch = new Cesium.Cartesian3();
+    this._northScratch = new Cesium.Cartesian3();
+    this._camOriginScratch = new Cesium.Cartesian4();
+    this._localRectScratch = new Cesium.Cartesian4(-180, -90, 360, 180);
+    this._localParamsScratch = new Cesium.Cartesian4(0.65, 0.065, 0.0, 0.0);
   }
 
   /**
@@ -678,11 +554,12 @@ export class PlanetaryOverlaysManager {
 
   setGrayZonesEnabled(enabled) {
     this.grayZonesEnabled = Boolean(enabled);
-    if (this.grayZonesEnabled && !this._grayBuilt) {
-      this._buildGrayZonesPostStage();
+    const shader = this.world?.tilesetShader;
+    if (this.grayZonesEnabled && shader && !this._grayGlobalUploaded) {
+      this._uploadGlobalGraySdf(shader);
     }
-    if (this.grayPostStage) {
-      this.grayPostStage.enabled = this.grayZonesEnabled;
+    if (shader) {
+      shader.setUniform('u_gzEnabled', this.grayZonesEnabled ? 1.0 : 0.0);
     }
   }
 
@@ -932,26 +809,19 @@ export class PlanetaryOverlaysManager {
   }
 
   /**
-   * Rasterizes a Dual-Range Signed Distance Field (R = coarse, G = 10x fine) into a PNG Data URI.
-   * Uses row-bucket spatial culling so a 1440x720 global SDF or 512x512 local SDF builds in ~15 ms!
+   * Builds a bottom-to-top RGBA Uint8Array Dual-Range Signed Distance Field (R = coarse, G = 10x fine)
+   * matching WebGL TextureUniform typedArray origin (py = 0 is SOUTH minLat -> uv.y = 0.0!).
    */
-  _renderSdfDataUri(w, h, minLon, minLat, spanLon, spanLat, coarseRange, fineRange, regions) {
-    const canvas = document.createElement('canvas');
-    canvas.width = w;
-    canvas.height = h;
-    const ctx = canvas.getContext('2d');
-    const imgData = ctx.createImageData(w, h);
-    const data = imgData.data;
-
+  _buildSdfTextureUniform(w, h, minLon, minLat, spanLon, spanLat, coarseRange, fineRange, regions) {
+    const data = new Uint8Array(w * h * 4);
     const inv2Coarse = 1.0 / (coarseRange * 2.0);
     const inv2Fine = 1.0 / (fineRange * 2.0);
     const padLat = coarseRange + 0.25;
 
     for (let py = 0; py < h; py++) {
-      // py = 0 is NORTH (maxLat), py = h-1 is SOUTH (minLat)
-      const latDeg = minLat + (1.0 - (py + 0.5) / h) * spanLat;
+      // Bottom-to-top for WebGL TextureUniform typedArray: py = 0 is SOUTH (minLat), py = h-1 is NORTH (maxLat)
+      const latDeg = minLat + ((py + 0.5) / h) * spanLat;
 
-      // Fast latitude band filter for this scanline
       const rowRegions = [];
       for (let i = 0; i < regions.length; i++) {
         const r = regions[i];
@@ -1001,17 +871,24 @@ export class PlanetaryOverlaysManager {
       }
     }
 
-    ctx.putImageData(imgData, 0, 0);
-    return canvas.toDataURL('image/png');
+    return new Cesium.TextureUniform({
+      typedArray: data,
+      width: w,
+      height: h,
+      pixelFormat: Cesium.PixelFormat.RGBA,
+      pixelDatatype: Cesium.PixelDatatype.UNSIGNED_BYTE,
+      minificationFilter: Cesium.TextureMinificationFilter.LINEAR,
+      magnificationFilter: Cesium.TextureMagnificationFilter.LINEAR,
+      repeat: false,
+    });
   }
 
-  _buildGrayZonesPostStage() {
-    if (this._grayBuilt) return;
-    this._grayBuilt = true;
-
+  _uploadGlobalGraySdf(shader) {
+    if (this._grayGlobalUploaded || !shader) return;
+    this._grayGlobalUploaded = true;
     const gw = this.isMobile ? 960 : 1440;
     const gh = this.isMobile ? 480 : 720;
-    const globalUri = this._renderSdfDataUri(
+    const globalTex = this._buildSdfTextureUniform(
       gw,
       gh,
       -180,
@@ -1022,44 +899,15 @@ export class PlanetaryOverlaysManager {
       0.12,
       COVERAGE_3D_REGIONS
     );
-
-    // 4x4 placeholder local SDF data URI until camera zooms below 450 km
-    const dummy = document.createElement('canvas');
-    dummy.width = 4;
-    dummy.height = 4;
-    const dCtx = dummy.getContext('2d');
-    dCtx.fillStyle = '#ffff00';
-    dCtx.fillRect(0, 0, 4, 4);
-    const dummyUri = dummy.toDataURL('image/png');
-
-    this.grayPostStage = this.viewer.scene.postProcessStages.add(
-      new Cesium.PostProcessStage({
-        name: 'wtw_gray_zones_ground_stage',
-        fragmentShader: GRAY_ZONES_POST_SHADER,
-        uniforms: {
-          u_globalSdfTex: globalUri,
-          u_localSdfTex: dummyUri,
-          u_hasLocal: 0.0,
-          u_localMinLon: -180.0,
-          u_localMinLat: -90.0,
-          u_localSpanLon: 1.0,
-          u_localSpanLat: 1.0,
-          u_localCoarseRange: 0.4,
-          u_localFineRange: 0.04,
-          u_playerCenter: new Cesium.Cartesian3(0, 0, 0),
-          u_playerExcludeR: 0.0,
-        },
-      })
-    );
-    this.grayPostStage.enabled = this.grayZonesEnabled;
+    shader.setUniform('u_gzGlobalSdf', globalTex);
   }
 
   /**
-   * Builds an ultra-high-resolution camera-centered local analytical SDF whenever zoomed
-   * to regional / city / human scale (< 450 km) so Gray Zone edges are razor-sharp on the ground!
+   * Uploads an ultra-high-resolution camera-centered local analytical SDF directly to the
+   * Google 3D Tiles CustomShader whenever zoomed to regional / city / street scale (< 450 km)!
    */
-  _maybeUpdateGrayLocalSdf(camAltM, camCarto) {
-    if (!this.grayPostStage || !camCarto) return;
+  _maybeUpdateGrayLocalSdf(shader, camAltM, camCarto) {
+    if (!shader || !camCarto) return;
     const now = performance.now();
     if (now - this._lastGrayLocalCheckMs < 450) return;
     this._lastGrayLocalCheckMs = now;
@@ -1067,7 +915,7 @@ export class PlanetaryOverlaysManager {
     if (camAltM > 450000) {
       if (this._grayLocalTier !== 0) {
         this._grayLocalTier = 0;
-        this.grayPostStage.uniforms.u_hasLocal = 0.0;
+        shader.setUniform('u_gzHasLocal', 0.0);
       }
       return;
     }
@@ -1075,7 +923,7 @@ export class PlanetaryOverlaysManager {
     const latDeg = Cesium.Math.toDegrees(camCarto.latitude);
     const lonDeg = Cesium.Math.toDegrees(camCarto.longitude);
 
-    // Tier 1 (45..450 km): 4.8° box (~1 km/texel) | Tier 2 (< 45 km, small/human scale!): 1.1° box (~230 m/texel, 17 m fine SDF!)
+    // Tier 1 (45..450 km): 4.8 deg box (~1 km/texel) | Tier 2 (< 45 km, small/street scale): 1.1 deg box (~230 m/texel, 17 m fine SDF!)
     const tier = camAltM < 45000 ? 2 : 1;
     const halfLat = tier === 2 ? 0.55 : 2.4;
     const cosLat = Math.max(0.25, Math.cos(camCarto.latitude));
@@ -1103,7 +951,6 @@ export class PlanetaryOverlaysManager {
     const coarseRange = tier === 2 ? 0.25 : 0.65;
     const fineRange = tier === 2 ? 0.025 : 0.065;
 
-    // Filter to only regions overlapping this local box + SDF padding
     const nearby = [];
     for (let i = 0; i < COVERAGE_3D_REGIONS.length; i++) {
       const r = COVERAGE_3D_REGIONS[i];
@@ -1115,7 +962,7 @@ export class PlanetaryOverlaysManager {
     }
 
     const sz = this.isMobile ? 256 : 512;
-    const localUri = this._renderSdfDataUri(
+    const localTex = this._buildSdfTextureUniform(
       sz,
       sz,
       minLon,
@@ -1127,15 +974,16 @@ export class PlanetaryOverlaysManager {
       nearby
     );
 
-    const u = this.grayPostStage.uniforms;
-    u.u_localSdfTex = localUri;
-    u.u_localMinLon = minLon;
-    u.u_localMinLat = minLat;
-    u.u_localSpanLon = spanLon;
-    u.u_localSpanLat = spanLat;
-    u.u_localCoarseRange = coarseRange;
-    u.u_localFineRange = fineRange;
-    u.u_hasLocal = 1.0;
+    this._localRectScratch.x = minLon;
+    this._localRectScratch.y = minLat;
+    this._localRectScratch.z = spanLon;
+    this._localRectScratch.w = spanLat;
+    this._localParamsScratch.x = coarseRange;
+    this._localParamsScratch.y = fineRange;
+
+    shader.setUniform('u_gzLocalSdf', localTex);
+    shader.setUniform('u_gzLocalRect', this._localRectScratch);
+    shader.setUniform('u_gzHasLocal', 1.0);
   }
 
   update(player = null) {
@@ -1156,10 +1004,8 @@ export class PlanetaryOverlaysManager {
       this.nightPrimitive.show = showNight;
 
       if (showNight) {
-        // Dynamically stream ultra-detailed NASA Black Marble VIIRS tiles (Z4..Z8 up to 500 m/px) for the viewed region!
         this._maybeUpdateNightDetailPatch(camAltM);
 
-        // Stay cleanly above coarse orbital terrain & global water shell, below clouds
         const liftT = Cesium.Math.clamp((camAltM - 12000) / 680000, 0, 1);
         const radialScale = 1.0 + liftT * 0.0084;
         Cesium.Matrix4.fromUniformScale(radialScale, this.nightPrimitive.modelMatrix);
@@ -1173,28 +1019,34 @@ export class PlanetaryOverlaysManager {
       }
     }
 
-    // 2. Gray Zones (Ground-draped PostProcessStage — works from 1.8 m human street scale all the way to space!)
-    if (this.grayPostStage) {
-      this.grayPostStage.enabled = this.grayZonesEnabled;
-      if (this.grayZonesEnabled) {
-        this._maybeUpdateGrayLocalSdf(camAltM, camCarto);
+    // 2. Gray Zones (Native Google 3D Tiles CustomShader — 100% ON THE GROUND from 180 cm to space!)
+    const shader = this.world?.tilesetShader;
+    if (shader) {
+      if (this.grayZonesEnabled && !this._grayGlobalUploaded) {
+        this._uploadGlobalGraySdf(shader);
+      }
+      shader.setUniform('u_gzEnabled', this.grayZonesEnabled ? 1.0 : 0.0);
 
-        // Protect player's own 3D human avatar from gray tinting while keeping ground beneath their feet draped!
-        if (player && player.viewMode === '3p') {
-          Cesium.Cartesian3.fromRadians(
-            player.lonRad,
-            player.latRad,
-            player.feetHeight + 1.08 * player.scale,
-            Cesium.Ellipsoid.WGS84,
-            this._playerCenterScratch
-          );
-          this.grayPostStage.uniforms.u_playerCenter = Cesium.Cartesian3.clone(
-            this._playerCenterScratch,
-            this.grayPostStage.uniforms.u_playerCenter
-          );
-          this.grayPostStage.uniforms.u_playerExcludeR = 0.88 * player.scale;
-        } else {
-          this.grayPostStage.uniforms.u_playerExcludeR = 0.0;
+      if (this.grayZonesEnabled && camCarto) {
+        this._maybeUpdateGrayLocalSdf(shader, camAltM, camCarto);
+
+        // Use high-precision RTE camera tangent frame below 30 km for silky-smooth sub-meter edge lines!
+        const useLocalTangent = camAltM < 30000 ? 1.0 : 0.0;
+        this._localParamsScratch.z = useLocalTangent;
+        shader.setUniform('u_gzLocalParams', this._localParamsScratch);
+
+        if (useLocalTangent > 0.5) {
+          const camPos = this.viewer.camera.positionWC;
+          Cesium.Transforms.eastNorthUpToFixedFrame(camPos, Cesium.Ellipsoid.WGS84, this._enuScratch);
+          Cesium.Matrix4.getColumn(this._enuScratch, 0, this._eastScratch);
+          Cesium.Matrix4.getColumn(this._enuScratch, 1, this._northScratch);
+          this._camOriginScratch.x = Cesium.Math.toDegrees(camCarto.latitude);
+          this._camOriginScratch.y = Cesium.Math.toDegrees(camCarto.longitude);
+          this._camOriginScratch.z = Math.max(0.2, Math.cos(camCarto.latitude));
+          this._camOriginScratch.w = 0.0;
+          shader.setUniform('u_gzCamOrigin', this._camOriginScratch);
+          shader.setUniform('u_gzCamEast', this._eastScratch);
+          shader.setUniform('u_gzCamNorth', this._northScratch);
         }
       }
     }
