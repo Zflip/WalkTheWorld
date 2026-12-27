@@ -365,6 +365,16 @@ export class WorldManager {
           type: Cesium.UniformType.VEC4,
           value: new Cesium.Cartesian4(0.51, 2.13, 1.25, 0.48),
         },
+        // Strictly-inside room volume cleanup (discards stray Google photogrammetry dipping inside the room below ceiling!)
+        // u_roomCutBox: vec4(minX, maxX, minY, maxY), u_roomCutZ: vec4(active, minZ, maxZ, 0)
+        u_roomCutBox: {
+          type: Cesium.UniformType.VEC4,
+          value: new Cesium.Cartesian4(0.0, 0.0, 0.0, 0.0),
+        },
+        u_roomCutZ: {
+          type: Cesium.UniformType.VEC4,
+          value: new Cesium.Cartesian4(0.0, -0.1, 2.60, 0.0),
+        },
       },
       fragmentShaderText: `
         float gzHash(vec2 p) {
@@ -419,6 +429,14 @@ export class WorldManager {
               abs(dx) < u_doorCutSize.x &&
               dy > -u_doorCutSize.w && dy < u_doorCutSize.z &&
               dz > -0.04 && dz < u_doorCutSize.y
+            ) {
+              discard;
+            }
+            if (
+              u_roomCutZ.x > 0.5 &&
+              dx > u_roomCutBox.x && dx < u_roomCutBox.y &&
+              dy > u_roomCutBox.z && dy < u_roomCutBox.w &&
+              dz > u_roomCutZ.y && dz < u_roomCutZ.z
             ) {
               discard;
             }

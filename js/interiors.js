@@ -231,6 +231,8 @@ export class HouseInteriorManager {
     this._doorRightScratch = new Cesium.Cartesian3();
     this._doorFwdScratch = new Cesium.Cartesian3();
     this._doorUpScratch = new Cesium.Cartesian3();
+    this._roomCutBoxScratch = new Cesium.Cartesian4(0, 0, 0, 0);
+    this._roomCutZScratch = new Cesium.Cartesian4(0, -0.1, 2.6, 0);
     this._doorCutWasActive = false;
 
     this._loadPersistedHouses();
@@ -1301,6 +1303,8 @@ export class HouseInteriorManager {
       if (this._doorCutWasActive) {
         this._doorCutWasActive = false;
         shader.setUniform('u_doorCutActive', 0.0);
+        this._roomCutZScratch.x = 0.0;
+        shader.setUniform('u_roomCutZ', this._roomCutZScratch);
       }
       return;
     }
@@ -1317,6 +1321,25 @@ export class HouseInteriorManager {
     shader.setUniform('u_doorCutRight', this._doorRightScratch);
     shader.setUniform('u_doorCutFwd', this._doorFwdScratch);
     shader.setUniform('u_doorCutUp', this._doorUpScratch);
+
+    // When the camera is inside the house (or looking through an open door), cleanly discard
+    // any stray Google 3D photogrammetry lumps dipping inside the room strictly below the ceiling!
+    const camLocal = this._worldToHouseLocal(bestH, camPos);
+    const camInside = Boolean(bestH.floorPolyLocal && pointInPoly2D(camLocal.x, camLocal.y, bestH.floorPolyLocal) && camLocal.z > -0.2 && camLocal.z < (bestH.ceilingH || DEFAULT_CEILING_H) + 0.2);
+    if (camInside && bestH.boundsLocal) {
+      const b = bestH.boundsLocal;
+      this._roomCutBoxScratch.x = b.minX + 0.15;
+      this._roomCutBoxScratch.y = b.maxX - 0.15;
+      this._roomCutBoxScratch.z = b.minY + 0.15;
+      this._roomCutBoxScratch.w = b.maxY - 0.15;
+      this._roomCutZScratch.x = 1.0;
+      this._roomCutZScratch.y = -0.15;
+      this._roomCutZScratch.z = (bestH.ceilingH || DEFAULT_CEILING_H) - 0.02;
+    } else {
+      this._roomCutZScratch.x = 0.0;
+    }
+    shader.setUniform('u_roomCutBox', this._roomCutBoxScratch);
+    shader.setUniform('u_roomCutZ', this._roomCutZScratch);
     this._doorCutWasActive = true;
   }
 

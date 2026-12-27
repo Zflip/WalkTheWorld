@@ -10,13 +10,13 @@ import {
   PRESET_LOCATIONS,
   STORAGE_KEYS,
 } from './config.js?v=70';
-import { WorldManager } from './world.js?v=74';
+import { WorldManager } from './world.js?v=75';
 import { HumanAvatar } from './avatar.js?v=72';
 import { PlayerController } from './player.js?v=72';
 import { InputController } from './controls.js?v=74';
 import { GamepadManager } from './gamepad.js?v=74';
 import { GoogleAuthManager } from './auth.js?v=70';
-import { HouseInteriorManager } from './interiors.js?v=74';
+import { HouseInteriorManager } from './interiors.js?v=75';
 import { WeatherManager } from './weather.js?v=69';
 import { WaterManager } from './water.js?v=66';
 import { MultiplayerManager, PLAYER_COLORS } from './multiplayer.js?v=72';
