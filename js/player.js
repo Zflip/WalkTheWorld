@@ -1555,7 +1555,7 @@ export class PlayerController {
    *   - 'close'        : Zip flap shut -> sling backpack smoothly back onto shoulders (0.72 s)
    *   - 'drone_deploy' : Lift 3D FPV quadcopter out -> crouch & set on ground -> put on FPV Goggles & Radio -> camera into drone! (1.95 s)
    */
-  startBackpackAnimation(type, onComplete = null) {
+  startBackpackAnimation(type, onComplete = null, opts = {}) {
     const durations = { open: 1.25, close: 0.72, drone_deploy: 1.95 };
     this.backpackAnim = {
       type,
@@ -1564,6 +1564,7 @@ export class PlayerController {
       u: 0,
       zipPlayed: false,
       tapPlayed: false,
+      startDroneLocal: opts?.startDroneLocal || null,
       onComplete,
     };
   }
@@ -1639,7 +1640,7 @@ export class PlayerController {
       null,
       null,
       null,
-      { type: poseType, u }
+      { type: poseType, u, startDroneLocal: anim.startDroneLocal }
     );
 
     // ── Cinematic Camera Choreography (Looks Gorgeous in BOTH 1P AND 3P!) ──
@@ -1684,25 +1685,25 @@ export class PlayerController {
     if (anim.type === 'open' || anim.type === 'close') {
       const p = anim.type === 'close' ? 1 - u : u;
       if (is1P) {
-        // 1P: Eyes look smoothly down into your hands as you pull the backpack off & zoom straight into the open mouth!
+        // 1P: Eyes look smoothly down into your hands as you open the real 3D hollow backpack!
         const kLook = smooth(Math.min(1, p / 0.72));
-        const kZoom = smooth(Math.max(0, (p - 0.74) / 0.26));
-        const cY = lerp(0.14, 0.24, kZoom);
-        const cZ = lerp(HUMAN.EYE_HEIGHT, 1.56, kLook) - 0.16 * kZoom;
-        const tY = lerp(2.0, 0.37, kLook);
-        const tZ = lerp(HUMAN.EYE_HEIGHT - 0.1, 1.24, kLook);
+        const kZoom = smooth(Math.max(0, (p - 0.72) / 0.28));
+        const cY = lerp(0.14, 0.14, kZoom);
+        const cZ = lerp(HUMAN.EYE_HEIGHT, 1.62, kLook);
+        const tY = lerp(2.0, 0.43, kLook);
+        const tZ = lerp(HUMAN.EYE_HEIGHT - 0.1, 1.22, kLook);
         setCameraLocal(0, cY, cZ, 0, tY, tZ);
       } else {
-        // 3P: Smoothly swing around right side from behind -> front-right hero angle showing hands unzipping bag -> zoom into open bag!
+        // 3P: Smoothly orbit from behind -> directly over the open 3D hollow backpack (zero jump into physics mode!)
         const kOrb = smooth(Math.min(1, p / 0.70));
-        const kZoom = smooth(Math.max(0, (p - 0.74) / 0.26));
-        const ang = lerp(Math.PI, 0.42, kOrb); // PI = directly behind, 0.42 rad = crisp front-right hero angle!
-        const rad = lerp(lerp(HUMAN.THIRD_PERSON_DIST, 1.85, kOrb), 0.36, kZoom);
-        const cX = Math.sin(ang) * rad;
-        const cY = Math.cos(ang) * rad + 0.35 * kZoom;
-        const cZ = lerp(lerp(1.80, 1.62, kOrb), 1.48, kZoom);
-        const tY = lerp(0.0, 0.36, kOrb);
-        const tZ = lerp(1.32, 1.24, kOrb);
+        const kZoom = smooth(Math.max(0, (p - 0.70) / 0.30));
+        const ang = lerp(Math.PI, 0.42, kOrb);
+        const rad = lerp(HUMAN.THIRD_PERSON_DIST, 1.65, kOrb);
+        const cX = lerp(Math.sin(ang) * rad, 0.0, kZoom);
+        const cY = lerp(Math.cos(ang) * rad, 0.14, kZoom);
+        const cZ = lerp(lerp(1.80, 1.68, kOrb), 1.62, kZoom);
+        const tY = lerp(0.0, 0.43, kOrb);
+        const tZ = lerp(1.32, 1.22, kOrb);
         setCameraLocal(cX, cY, cZ, 0, tY, tZ);
       }
     } else if (anim.type === 'drone_deploy') {

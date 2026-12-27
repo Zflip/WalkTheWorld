@@ -27,6 +27,55 @@ const GLOBAL_WATER_MASK_URLS = [
   'https://unpkg.com/three-globe/example/img/earth-water.png',
 ];
 
+// Persistent + Shared Global Gray Zone Refined Chunk Grid (0.04 deg ≈ 4.45 km per chunk, 64x64 ≈ 69 m/cell!)
+const GZ_CHUNK_DEG = 0.04;
+const GZ_CHUNK_SZ = 64;
+const GZ_CHUNK_CELLS = GZ_CHUNK_SZ * GZ_CHUNK_SZ;
+const GZ_LOCAL_STORAGE_KEY = 'wtw_grayzone_chunks_v1';
+const GZ_MAX_LOCAL_CHUNKS = 140;
+
+// Ultra-compact RLE encoder/decoder for 64x64 chunk cells (0=unknown -> 'A', 1=3D -> 'B', 2=2D -> 'C')
+function encodeGzChunkRle(cells) {
+  let out = '';
+  let i = 0;
+  const n = cells.length;
+  while (i < n) {
+    const v = cells[i];
+    let j = i + 1;
+    while (j < n && cells[j] === v) j++;
+    const ch = v === 1 ? 'B' : v === 2 ? 'C' : 'A';
+    const cnt = j - i;
+    out += cnt > 1 ? ch + cnt : ch;
+    i = j;
+  }
+  return out;
+}
+
+function decodeGzChunkRle(str) {
+  if (typeof str !== 'string' || !str) return null;
+  const out = new Uint8Array(GZ_CHUNK_CELLS);
+  let idx = 0;
+  let i = 0;
+  const len = str.length;
+  while (i < len && idx < GZ_CHUNK_CELLS) {
+    const ch = str.charCodeAt(i++);
+    const val = ch === 66 ? 1 : ch === 67 ? 2 : ch === 65 ? 0 : -1; // 'B'=1, 'C'=2, 'A'=0
+    if (val < 0) return null;
+    let cnt = 0;
+    while (i < len) {
+      const d = str.charCodeAt(i) - 48;
+      if (d < 0 || d > 9) break;
+      cnt = cnt * 10 + d;
+      i++;
+    }
+    if (cnt <= 0) cnt = 1;
+    const end = Math.min(GZ_CHUNK_CELLS, idx + cnt);
+    out.fill(val, idx, end);
+    idx = end;
+  }
+  return out;
+}
+
 // Satellite/aerial 2D vendor copyrights that Google Photorealistic 3D Tiles attaches to 2D-only DEM tiles
 const VENDOR_2D_REGEX = /landsat|copernicus|airbus|maxar|cnes|terrametrics|data sio|gebco|u\.s\. navy|nga|noaa|digitalglobe|vexcel|usgs|spot|bluesky|infoterra|getmapping|geocontent|aerowest|nearmap|sanborn|pictometry|ibge|inegi|kartverket|lantm|estonian land|lgia|ign\b|bkg\b|linz/i;
 
@@ -377,9 +426,10 @@ function boundaryDetailOffsetDeg(latDeg, lonDeg) {
 // real 3D ground/buildings (0.000 m float, zero sky curtains, zero streaks!).
 
 export class PlanetaryOverlaysManager {
-  constructor(viewer, world) {
+  constructor(viewer, world, callbacks = {}) {
     this.viewer = viewer;
     this.world = world;
+    this.callbacks = callbacks;
     this.isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || window.innerWidth <= 768;
 
     // 1. Ground-Draped Night City Lights & 500 m Urban Footprint (NASA Black Marble Z2->Z3 + dynamic Z4..Z8)
@@ -431,11 +481,238 @@ export class PlanetaryOverlaysManager {
     this._obbNorth = new Cesium.Cartesian3();
     this._obbUp = new Cesium.Cartesian3();
 
+    // Persistent Local + Shared Global MQTT Refined Gray Zone Chunk Memory!
+    // Map<chunkKey "cLat_cLon", { cLat, cLon, cells: Uint8Array(4096), fresh: Uint8Array(4096), refinedCount, dirtyCells, lastPubMs, updatedAt }>
+    this._gzChunks = new Map();
+    this._localCacheDirty = false;
+    this._lastLocalSaveMs = 0;
+    this._lastChunkSyncLat = 999;
+    this._lastChunkSyncLon = 999;
+    this._sharedRxCount = 0;
+    this._sharedTxCount = 0;
+    this._loadLocalChunkCache();
+    window.addEventListener('pagehide', () => this._flushChunkPersistence(true));
+    window.addEventListener('beforeunload', () => this._flushChunkPersistence(true));
+
     // Optional live tile diagnostic HUD (?tileDebug=1) for inspecting exact Cesium 3D vs 2D tile metrics in-game
     const qs = new URLSearchParams(window.location.search);
     this._tileDebugEnabled = qs.get('tileDebug') === '1';
     this._tileDebugEl = null;
     this._lastTileDebugMs = 0;
+  }
+
+  _getOrCreateGzChunk(cLat, cLon) {
+    const key = `${cLat}_${cLon}`;
+    let ch = this._gzChunks.get(key);
+    if (!ch) {
+      ch = {
+        key,
+        cLat,
+        cLon,
+        cells: new Uint8Array(GZ_CHUNK_CELLS),
+        fresh: new Uint8Array(GZ_CHUNK_CELLS),
+        refinedCount: 0,
+        dirtyCells: 0,
+        lastPubMs: 0,
+        updatedAt: Date.now(),
+      };
+      this._gzChunks.set(key, ch);
+    }
+    return ch;
+  }
+
+  _loadLocalChunkCache() {
+    try {
+      const raw = localStorage.getItem(GZ_LOCAL_STORAGE_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object') return;
+      for (const [key, entry] of Object.entries(parsed)) {
+        const parts = key.split('_');
+        if (parts.length !== 2) continue;
+        const cLat = parseInt(parts[0], 10);
+        const cLon = parseInt(parts[1], 10);
+        if (!Number.isFinite(cLat) || !Number.isFinite(cLon)) continue;
+        const rle = typeof entry === 'string' ? entry : entry?.r;
+        const cells = decodeGzChunkRle(rle);
+        if (!cells) continue;
+        let refined = 0;
+        for (let i = 0; i < GZ_CHUNK_CELLS; i++) {
+          if (cells[i] !== 0) refined++;
+        }
+        if (refined === 0) continue;
+        this._gzChunks.set(key, {
+          key,
+          cLat,
+          cLon,
+          cells,
+          fresh: new Uint8Array(GZ_CHUNK_CELLS),
+          refinedCount: refined,
+          dirtyCells: 0,
+          lastPubMs: 0,
+          updatedAt: Number(entry?.t) || Date.now(),
+        });
+      }
+      if (this._gzChunks.size > 0) {
+        this._observedDirty = true;
+      }
+    } catch {}
+  }
+
+  _flushChunkPersistence(force = false) {
+    const now = performance.now();
+    // 1. Save locally to localStorage (debounced every 2.0 s) so reloads are instant!
+    if (this._localCacheDirty && (force || now - this._lastLocalSaveMs > 2000)) {
+      this._localCacheDirty = false;
+      this._lastLocalSaveMs = now;
+      try {
+        const list = Array.from(this._gzChunks.values())
+          .filter((c) => c.refinedCount > 0)
+          .sort((a, b) => b.updatedAt - a.updatedAt)
+          .slice(0, GZ_MAX_LOCAL_CHUNKS);
+        const obj = {};
+        for (const ch of list) {
+          obj[ch.key] = { r: encodeGzChunkRle(ch.cells), t: ch.updatedAt };
+        }
+        localStorage.setItem(GZ_LOCAL_STORAGE_KEY, JSON.stringify(obj));
+      } catch {}
+    }
+
+    // 2. Publish newly refined chunks to shared global MQTT retained cache for ALL future players!
+    if (typeof this.callbacks.onPublishGrayChunk === 'function') {
+      for (const ch of this._gzChunks.values()) {
+        if (ch.dirtyCells >= 8 || (ch.dirtyCells >= 3 && now - ch.lastPubMs > 5500)) {
+          if (!force && now - ch.lastPubMs < 3500) continue;
+          const rle = encodeGzChunkRle(ch.cells);
+          if (this.callbacks.onPublishGrayChunk(ch.key, rle, ch.refinedCount)) {
+            ch.dirtyCells = 0;
+            ch.lastPubMs = now;
+            this._sharedTxCount++;
+          }
+        }
+      }
+    }
+  }
+
+  /**
+   * Merge a shared retained Gray Zone chunk received from MQTT (refined by any player past or present!)
+   * so ANYONE who joins sees the exact refined border immediately!
+   */
+  receiveSharedGrayChunk(data) {
+    if (!data || !data.k || typeof data.r !== 'string') return;
+    const parts = String(data.k).split('_');
+    if (parts.length !== 2) return;
+    const cLat = parseInt(parts[0], 10);
+    const cLon = parseInt(parts[1], 10);
+    if (!Number.isFinite(cLat) || !Number.isFinite(cLon)) return;
+    const remoteCells = decodeGzChunkRle(data.r);
+    if (!remoteCells) return;
+
+    const ch = this._getOrCreateGzChunk(cLat, cLon);
+    let gainedFromRemote = 0;
+    let localExtraFresh = 0;
+
+    for (let i = 0; i < GZ_CHUNK_CELLS; i++) {
+      const rv = remoteCells[i];
+      const lv = ch.cells[i];
+      if (rv !== 0) {
+        if (lv === 0) {
+          ch.cells[i] = rv;
+          ch.refinedCount++;
+          gainedFromRemote++;
+        } else if (!ch.fresh[i] && lv !== rv) {
+          ch.cells[i] = rv;
+          gainedFromRemote++;
+        }
+      } else if (lv !== 0 && ch.fresh[i]) {
+        localExtraFresh++;
+      }
+    }
+
+    this._sharedRxCount++;
+    if (gainedFromRemote > 0) {
+      ch.updatedAt = Date.now();
+      this._localCacheDirty = true;
+      this._observedDirty = true;
+    }
+    // If our live session scanned strictly MORE cells than the retained copy, merge-publish the superset!
+    if (localExtraFresh >= 12) {
+      ch.dirtyCells = Math.max(ch.dirtyCells, localExtraFresh);
+    }
+  }
+
+  /**
+   * Stamp a resolved OBB tile (val: 1 = verified 3D, 2 = verified 2D) into overlapping persistent 64x64 chunks.
+   */
+  _stampResolvedObsIntoChunks(obs, resolvedIs3D, cosLat) {
+    const val = resolvedIs3D ? 1 : 2;
+    const extLat = (obs.extN || obs.rM * 0.72) / 111320;
+    const extLon = (obs.extE || obs.rM * 0.72) / (111320 * Math.max(0.2, cosLat));
+    const minLat = obs.lat - extLat;
+    const maxLat = obs.lat + extLat;
+    const minLon = obs.lon - extLon;
+    const maxLon = obs.lon + extLon;
+
+    const cLat0 = Math.floor(minLat / GZ_CHUNK_DEG);
+    const cLat1 = Math.floor(maxLat / GZ_CHUNK_DEG);
+    const cLon0 = Math.floor(minLon / GZ_CHUNK_DEG);
+    const cLon1 = Math.floor(maxLon / GZ_CHUNK_DEG);
+
+    const invDet = 1.0 / (obs.det || 1.0);
+    const mPerLat = 111320;
+    const mPerLon = 111320 * Math.max(0.2, cosLat);
+
+    for (let cLat = cLat0; cLat <= cLat1; cLat++) {
+      const baseLat = cLat * GZ_CHUNK_DEG;
+      for (let cLon = cLon0; cLon <= cLon1; cLon++) {
+        const baseLon = cLon * GZ_CHUNK_DEG;
+        const ch = this._getOrCreateGzChunk(cLat, cLon);
+
+        const py0 = Math.max(0, Math.floor(((minLat - baseLat) / GZ_CHUNK_DEG) * GZ_CHUNK_SZ));
+        const py1 = Math.min(GZ_CHUNK_SZ - 1, Math.ceil(((maxLat - baseLat) / GZ_CHUNK_DEG) * GZ_CHUNK_SZ));
+        const px0 = Math.max(0, Math.floor(((minLon - baseLon) / GZ_CHUNK_DEG) * GZ_CHUNK_SZ));
+        const px1 = Math.min(GZ_CHUNK_SZ - 1, Math.ceil(((maxLon - baseLon) / GZ_CHUNK_DEG) * GZ_CHUNK_SZ));
+
+        let changed = 0;
+        for (let py = py0; py <= py1; py++) {
+          const gLat = baseLat + ((py + 0.5) / GZ_CHUNK_SZ) * GZ_CHUNK_DEG;
+          const dN = (gLat - obs.lat) * mPerLat;
+          const row = py * GZ_CHUNK_SZ;
+          for (let px = px0; px <= px1; px++) {
+            const gLon = baseLon + ((px + 0.5) / GZ_CHUNK_SZ) * GZ_CHUNK_DEG;
+            const dE = (gLon - obs.lon) * mPerLon;
+            const u = (dE * obs.bN - dN * obs.bE) * invDet;
+            const v = (obs.aE * dN - obs.aN * dE) * invDet;
+            if (Math.abs(u) <= 1.05 && Math.abs(v) <= 1.05) {
+              const idx = row + px;
+              const prev = ch.cells[idx];
+              if (prev !== val) {
+                if (prev === 0) ch.refinedCount++;
+                ch.cells[idx] = val;
+                changed++;
+              }
+              ch.fresh[idx] = 1;
+            }
+          }
+        }
+        if (changed > 0) {
+          ch.dirtyCells += changed;
+          ch.updatedAt = Date.now();
+          this._localCacheDirty = true;
+        }
+      }
+    }
+  }
+
+  _sampleSavedChunkCell(latDeg, lonDeg) {
+    if (this._gzChunks.size === 0) return 0;
+    const cLat = Math.floor(latDeg / GZ_CHUNK_DEG);
+    const cLon = Math.floor(lonDeg / GZ_CHUNK_DEG);
+    const ch = this._gzChunks.get(`${cLat}_${cLon}`);
+    if (!ch) return 0;
+    const py = Math.max(0, Math.min(GZ_CHUNK_SZ - 1, Math.floor(((latDeg - cLat * GZ_CHUNK_DEG) / GZ_CHUNK_DEG) * GZ_CHUNK_SZ)));
+    const px = Math.max(0, Math.min(GZ_CHUNK_SZ - 1, Math.floor(((lonDeg - cLon * GZ_CHUNK_DEG) / GZ_CHUNK_DEG) * GZ_CHUNK_SZ)));
+    return ch.cells[py * GZ_CHUNK_SZ + px];
   }
 
   /**
@@ -953,12 +1230,14 @@ export class PlanetaryOverlaysManager {
     const kids = Array.isArray(tile.children) ? tile.children.length : 0;
     const isLeaf = kids === 0 || ge <= 4.5;
 
-    // Signal 1: Google's exact per-tile glTF `asset.credits` (100% ground-truth from Google's 3D Tiles server!)
-    //   - Real 3D photogrammetry tiles carry ONLY "Google" (zero 2D imagery vendor names!)
-    //   - 2D satellite DEM tiles carry imagery vendor names ("Airbus", "Maxar", "Landsat / Copernicus", "Vexcel", etc.)
+    // Signal 1: Google's exact per-tile glTF `asset.credits` (no root tileset credit contamination!)
+    //   - 2D satellite/aerial vendor credit ("Airbus", "Maxar", "Landsat", "Vexcel", etc.) -> ALWAYS definite '2D'
+    //   - Strictly "Google" credit + dense 3D mesh (td >= 0.32 OR gM2 >= 6.0 OR fine leaf tris >= 380) -> definite '3D_STRONG'
+    //   - Strictly "Google" credit + flat geometry (td < 0.32 && gM2 < 6.0) -> 'GOOGLE_FLAT':
+    //       Resolved by neighborhood check! If within 220 m of real 3D_STRONG buildings -> 3D street/park;
+    //       otherwise (NO 3D buildings anywhere nearby!) -> FLAT 2D AREA (prevents fake 3D bubble around player!)
     const copyStr = this._getTileCopyright(tile);
     const has2DVendor = Boolean(copyStr && VENDOR_2D_REGEX.test(copyStr));
-    // Also detect any non-Google vendor string (e.g., regional ortho vendors) on per-tile asset.credits!
     const creditTokens = copyStr
       ? copyStr.split(/[;,]+/).map((s) => s.replace(/<[^>]+>/g, '').trim()).filter(Boolean)
       : [];
@@ -967,17 +1246,20 @@ export class PlanetaryOverlaysManager {
     const hasOtherVendorCredit =
       creditTokens.length > 0 && creditTokens.some((tok) => !/^google$/i.test(tok));
 
-    // Signal 2: Geometry complexity fallback (only if a tile lacks glTF asset.credits):
-    //   - 2D satellite DEM leaf tiles stop at ge ≈ 2.01 m with td <= 0.24, gM2 <= 3.85
-    //   - Real 3D photogrammetry tiles have td >= 0.48 or gM2 >= 6.5 or ge < 1.45
+    const hasStrong3DGeom =
+      obb.rM <= 650 &&
+      (ge < 1.45 || triDensity >= 0.32 || geomPerM2 >= 6.0 || (obb.rM <= 60 && tris >= 380));
+
     let cls = 'unknown';
     if (has2DVendor || hasOtherVendorCredit) {
       cls = '2D';
-    } else if (hasOnlyGoogleCredit && obb.rM <= 1400) {
-      cls = '3D';
-    } else if (!copyStr && obb.rM <= 650 && (ge < 1.45 || triDensity >= 0.48 || geomPerM2 >= 6.5)) {
-      cls = '3D';
-    } else if (!copyStr && isLeaf && obb.rM <= 1600 && ge >= 1.75 && triDensity < 0.38 && geomPerM2 < 5.5) {
+    } else if (hasOnlyGoogleCredit && hasStrong3DGeom) {
+      cls = '3D_STRONG';
+    } else if (hasOnlyGoogleCredit && obb.rM <= 900) {
+      cls = 'GOOGLE_FLAT';
+    } else if (!copyStr && hasStrong3DGeom) {
+      cls = '3D_STRONG';
+    } else if (!copyStr && isLeaf && obb.rM <= 1600 && ge >= 1.75 && triDensity < 0.32 && geomPerM2 < 5.5) {
       cls = '2D';
     }
 
@@ -988,7 +1270,6 @@ export class PlanetaryOverlaysManager {
     const info = this._evaluateTileMetrics(tile);
     if (!info || info.cls === 'unknown') return;
 
-    const is3D = info.cls === '3D';
     const obb = info.obb;
     const carto = Cesium.Cartographic.fromCartesian(obb.center, Cesium.Ellipsoid.WGS84, this._tileCartoScratch);
     if (!carto) return;
@@ -1014,7 +1295,8 @@ export class PlanetaryOverlaysManager {
       det: obb.det,
       extE: obb.extE,
       extN: obb.extN,
-      is3D,
+      kind: info.cls, // '3D_STRONG' | 'GOOGLE_FLAT' | '2D'
+      is3D: info.cls === '3D_STRONG',
       ts: performance.now(),
     });
     this._observedDirty = true;
@@ -1067,7 +1349,7 @@ export class PlanetaryOverlaysManager {
     rows.sort((a, b) => a.obb.rM - b.obb.rM);
 
     const lines = [
-      `TILE DEBUG | cam=(${camLatDeg.toFixed(5)}, ${camLonDeg.toFixed(5)}) alt=${Math.round(camAltM)}m | GZ=${this.grayZonesEnabled ? 'ON' : 'OFF'} | sel=${selected.length} obs3D=${c3} obs2D=${c2}`,
+      `TILE DEBUG | cam=(${camLatDeg.toFixed(5)}, ${camLonDeg.toFixed(5)}) alt=${Math.round(camAltM)}m | GZ=${this.grayZonesEnabled ? 'ON' : 'OFF'} | sel=${selected.length} obs3D=${c3} obs2D=${c2} | memChunks=${this._gzChunks.size} rx=${this._sharedRxCount} tx=${this._sharedTxCount}`,
     ];
     if (firstKeyDump) lines.push(firstKeyDump);
     for (const r of rows.slice(0, 14)) {
@@ -1179,6 +1461,16 @@ export class PlanetaryOverlaysManager {
     this._hookTilesetObserver();
     this._scanVisibleTileset(latDeg, lonDeg);
 
+    // Subscribe to shared retained MQTT Gray Zone chunks around the player/camera!
+    if (
+      Math.abs(latDeg - this._lastChunkSyncLat) > GZ_CHUNK_DEG * 0.35 ||
+      Math.abs(lonDeg - this._lastChunkSyncLon) > GZ_CHUNK_DEG * 0.35
+    ) {
+      this._lastChunkSyncLat = latDeg;
+      this._lastChunkSyncLon = lonDeg;
+      this.callbacks.onSyncGrayChunks?.(latDeg, lonDeg, GZ_CHUNK_DEG);
+    }
+
     // 3 adaptive altitude tiers so the exact 2D-to-3D border stays razor-sharp at human scale
     // AND covers the full visible horizon at aerial / city-edge scale!
     //   Tier 3 (< 350 m, human/street scale): +/-1.4 km box (~11 m/texel!)
@@ -1218,9 +1510,26 @@ export class PlanetaryOverlaysManager {
     const sz = this.isMobile ? 192 : 256;
     const cellDeg = spanLat / sz;
 
-    // 1. Initialize binary occupancy grid (1 = Gray Zone / 2D, 0 = 3D Photogrammetry) from 500 m NASA + Country prior
+    // Pre-scan live observed tiles in this local window first so we know immediately whether ANY
+    // real 3D photogrammetry buildings exist here (prevents approximate city ovals from turning a
+    // flat 2D countryside area into a fake 3D bubble around the player!).
+    const localObs = [];
+    const strong3DList = [];
+    for (const obs of this._observedTiles.values()) {
+      if (Math.abs(obs.lat - latDeg) > halfLat + 0.025) continue;
+      let dl = obs.lon - minLon;
+      if (dl < 0) dl += 360;
+      if (dl > spanLon + 0.05) continue;
+      localObs.push(obs);
+      if (obs.kind === '3D_STRONG') strong3DList.push(obs);
+    }
+    const confirmedAll2DArea = localObs.length >= 8 && strong3DList.length === 0;
+
+    // 1. Initialize binary occupancy grid (1 = Gray Zone / 2D, 0 = 3D Photogrammetry)
+    //    Layer A: Water mask + Global Prior -> Layer B: Persistent Local & Shared Global Refined Chunks (INSTANT!)
     const inCountry = this._signedDistanceDeg(latDeg, lonDeg, COUNTRY_3D_ENVELOPES) <= 0.15;
     const isGrayGrid = new Uint8Array(sz * sz);
+    const obsMask = new Uint8Array(sz * sz);
     const nearbyCores = COVERAGE_3D_REGIONS.filter(
       (r) => Math.abs(latDeg - r[0]) <= halfLat + r[2] + 0.15 && Math.abs(lonDeg - r[1]) <= halfLon + r[3] + 0.2
     );
@@ -1231,43 +1540,85 @@ export class PlanetaryOverlaysManager {
       for (let px = 0; px < sz; px++) {
         let gLon = minLon + ((px + 0.5) / sz) * spanLon;
         if (gLon > 180) gLon -= 360;
+        const idx = rowOff + px;
         // Water is NEVER a Gray Zone!
         if (this._isGlobalWater(gLat, gLon)) {
-          isGrayGrid[rowOff + px] = 0;
+          isGrayGrid[idx] = 0;
           continue;
         }
-        if (!inCountry) {
-          isGrayGrid[rowOff + px] = 1;
+        // Check saved/shared refined chunk memory FIRST -> instant exact Gray Zone on join/reload!
+        const memVal = this._sampleSavedChunkCell(gLat, gLon);
+        if (memVal === 1) {
+          isGrayGrid[idx] = 0;
+          obsMask[idx] = 1;
+          continue;
+        } else if (memVal === 2) {
+          isGrayGrid[idx] = 1;
+          obsMask[idx] = 1;
+          continue;
+        }
+        // If live Google tiles around us confirm ZERO 3D buildings anywhere nearby, never let an approximate
+        // city oval or night-light blob paint a fake 3D bubble around the player!
+        if (confirmedAll2DArea || !inCountry) {
+          isGrayGrid[idx] = 1;
           continue;
         }
         const dCore = nearbyCores.length > 0 ? this._signedDistanceDeg(gLat, gLon, nearbyCores) : 1.0;
         if (dCore <= 0) {
-          isGrayGrid[rowOff + px] = 0;
+          isGrayGrid[idx] = 0;
         } else if (this._nightGlobalReady) {
           const dens = this._sampleNasaUrbanDensity(gLat, gLon);
-          isGrayGrid[rowOff + px] = dens >= 0.016 ? 0 : 1;
+          isGrayGrid[idx] = dens >= 0.016 ? 0 : 1;
         } else {
-          isGrayGrid[rowOff + px] = 1;
+          isGrayGrid[idx] = 1;
         }
       }
     }
 
-    // 2. Stamp LIVE observed Google 3D Tiles using their EXACT 2D oriented bounding box (OBB) footprints!
-    //    Sort coarsest -> finest so finer street-level tiles cleanly override coarser parent tiles right on the 2D/3D seam!
-    const localObs = [];
-    for (const obs of this._observedTiles.values()) {
-      if (Math.abs(obs.lat - latDeg) > halfLat + 0.025) continue;
-      let dl = obs.lon - minLon;
-      if (dl < 0) dl += 360;
-      if (dl > spanLon + 0.05) continue;
-      localObs.push(obs);
+    // 2. Resolve LIVE observed Google 3D Tiles!
+    //    CRITICAL ANTI-FAKE-3D-BUBBLE RULE:
+    //    A flat "Google"-only tile ('GOOGLE_FLAT', low tris/gM2) is ONLY marked 3D if there is
+    //    real '3D_STRONG' building/tree geometry within 220 m! In a flat 2D countryside/desert,
+    //    0 '3D_STRONG' tiles exist -> ALL flat tiles resolve cleanly to 2D (Gray Zone)!
+
+    const metersPerLat = 111320;
+    const metersPerLon = 111320 * cosLat;
+
+    for (let i = 0; i < localObs.length; i++) {
+      const obs = localObs[i];
+      if (obs.kind === '3D_STRONG') {
+        obs.is3D = true;
+      } else if (obs.kind === '2D') {
+        obs.is3D = false;
+      } else {
+        // 'GOOGLE_FLAT': only 3D if within 220 m of a real 3D_STRONG photogrammetry tile!
+        let nearStrong = false;
+        for (let j = 0; j < strong3DList.length; j++) {
+          const s3 = strong3DList[j];
+          const dN = (obs.lat - s3.lat) * metersPerLat;
+          if (Math.abs(dN) > 230) continue;
+          const dE = (obs.lon - s3.lon) * metersPerLon;
+          if (dE * dE + dN * dN <= 220 * 220) {
+            nearStrong = true;
+            break;
+          }
+        }
+        obs.is3D = nearStrong;
+      }
+      // Persist refined tile into local & global shared chunk memory!
+      if (obs.rM <= 350) {
+        this._stampResolvedObsIntoChunks(obs, obs.is3D, cosLat);
+      }
     }
+
+    // Flush debounced localStorage + shared MQTT retained chunks!
+    this._flushChunkPersistence(false);
+
+    // Sort coarsest -> finest so finer street-level tiles cleanly override coarser parent tiles right on the 2D/3D seam!
     localObs.sort((a, b) => b.rM - a.rM);
 
     const bestRadGrid = new Float32Array(sz * sz);
     bestRadGrid.fill(1e9);
-    const metersPerLat = 111320;
-    const metersPerLon = 111320 * cosLat;
 
     for (let i = 0; i < localObs.length; i++) {
       const obs = localObs[i];
@@ -1308,22 +1659,19 @@ export class PlanetaryOverlaysManager {
             if (obs.rM <= bestRadGrid[idx] * 1.05) {
               bestRadGrid[idx] = obs.rM;
               isGrayGrid[idx] = val;
+              obsMask[idx] = 1;
             }
           }
         }
       }
     }
 
-    // 2b. Fill tiny inter-tile cracks (up to ~6 px) strictly from nearest observed tile so approximate
+    // 2b. Fill tiny inter-tile cracks (up to ~6 px) strictly from nearest observed/cached cell so approximate
     //     background ovals NEVER peek through between real loaded Google 3D vs 2D OBB tiles!
-    if (localObs.length >= 6) {
-      const obsMask = new Uint8Array(sz * sz);
-      for (let i = 0; i < sz * sz; i++) {
-        if (bestRadGrid[i] < 1e8) obsMask[i] = 1;
-      }
+    if (localObs.length >= 4 || this._gzChunks.size > 0) {
       const nextGray = isGrayGrid.slice();
       const nextMask = obsMask.slice();
-      for (let pass = 0; pass < 5; pass++) {
+      for (let pass = 0; pass < 6; pass++) {
         let filledAny = false;
         for (let y = 1; y < sz - 1; y++) {
           const row = y * sz;

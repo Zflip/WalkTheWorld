@@ -207,20 +207,26 @@ export class HumanAvatar {
         },
       });
 
-    // 2b. ARTICULATED DETACHABLE 3D BACKPACK BODY (local center at pack center; +Y faces away from back when worn!)
+    // 2b. ARTICULATED DETACHABLE HOLLOW 3D BACKPACK BODY (true 5-wall hollow interior!)
     this._createLimb('backpack', [
-      // Main ballistic-nylon outer shell (hollowed look via dark inner mouth at top!)
-      box(0.28, 0.15, 0.36, 0, 0, 0, pack),
+      // Bottom floor + back wall + front wall + left & right sidewalls (true hollow interior cavity!)
+      box(0.28, 0.15, 0.025, 0, 0, -0.168, pack),
+      box(0.28, 0.024, 0.36, 0,  0.063, 0, pack),
+      box(0.28, 0.024, 0.34, 0, -0.063, -0.01, pack),
+      box(0.024, 0.15, 0.36, -0.128, 0, 0, pack),
+      box(0.024, 0.15, 0.36,  0.128, 0, 0, pack),
+      // Dark padded interior floor & inner rim visible as lid swings open!
+      box(0.23, 0.10, 0.014, 0, 0, -0.150, '#0b1220'),
+      box(0.26, 0.012, 0.012, 0, -0.068, 0.160, '#94a3b8'),
+      box(0.26, 0.012, 0.012, 0,  0.068, 0.172, '#94a3b8'),
       // Front zipped organizer pocket
-      box(0.22, 0.045, 0.18, 0, -0.085, -0.06, packAccent),
+      box(0.22, 0.045, 0.18, 0, -0.092, -0.06, packAccent),
       // Metallic zipper track & cyan reflective trim stripe
-      box(0.24, 0.018, 0.016, 0, -0.105, 0.025, '#94a3b8'),
-      box(0.20, 0.012, 0.012, 0, -0.108, -0.12, '#38bdf8'),
+      box(0.24, 0.018, 0.016, 0, -0.112, 0.025, '#94a3b8'),
+      box(0.20, 0.012, 0.012, 0, -0.115, -0.12, '#38bdf8'),
       // Side water-bottle mesh pockets
-      box(0.025, 0.09, 0.14, -0.145, -0.01, -0.09, '#253142'),
-      box(0.025, 0.09, 0.14,  0.145, -0.01, -0.09, '#253142'),
-      // Dark padded interior mouth visible when lid swings open!
-      box(0.24, 0.12, 0.04, 0, 0, 0.165, '#070b12'),
+      box(0.025, 0.09, 0.14, -0.148, -0.01, -0.09, '#253142'),
+      box(0.025, 0.09, 0.14,  0.148, -0.01, -0.09, '#253142'),
     ]);
 
     // 2c. HINGED 3D BACKPACK TOP FLAP LID (pivoted along rear-top edge so it swings wide open 0° -> 132°!)
@@ -1409,8 +1415,10 @@ export class HumanAvatar {
       const u = Cesium.Math.clamp(sp.u ?? 0, 0, 1);
 
       if (u < 0.34) {
-        // Sub-phase A: Both hands reach into the open backpack & lift the real 3D FPV quadcopter straight out!
+        // Sub-phase A: Both hands reach into the open 3D backpack & lift the 3D FPV quadcopter straight out
+        // starting from its EXACT 3D physics resting position inside the bag!
         const k = smooth(u / 0.34);
+        const startDr = sp.startDroneLocal || { x: 0, y: 0.42, z: 1.22, pitch: -0.25, yaw: 0.25 };
         bpAttached = false;
         torsoLean = -0.15;
         headPitch = lerp(-0.42, -0.22, k);
@@ -1421,13 +1429,13 @@ export class HumanAvatar {
         armRollL = -0.24;
         armRollR = 0.24;
 
-        bpX = 0; bpY = 0.36; bpZ = 1.18; bpYaw = Math.PI; bpPitch = 0.55; lidOpen = 2.2;
-        // Drone rises smoothly straight out of the dark backpack interior!
-        drX = 0;
-        drY = lerp(0.36, 0.46, k);
-        drZ = lerp(1.16, 1.42, k);
-        drPitch = lerp(-0.35, 0.08, k);
-        drYaw = lerp(0.4, 0, k);
+        bpX = 0; bpY = 0.40; bpZ = 1.22; bpYaw = Math.PI; bpPitch = 0.50; lidOpen = 2.2;
+        // Drone lifts smoothly from its exact clicked 3D physics coordinates straight out of the pack!
+        drX = lerp(startDr.x, 0, k);
+        drY = lerp(startDr.y, 0.48, k);
+        drZ = lerp(startDr.z, 1.44, k);
+        drPitch = lerp(startDr.pitch || -0.25, 0.08, k);
+        drYaw = lerp(startDr.yaw || 0.25, 0, k);
       } else if (u < 0.76) {
         // Sub-phase B: Backpack slings smoothly back onto shoulders while player crouches & sets drone gently on the ground!
         const k = smooth((u - 0.34) / 0.42);

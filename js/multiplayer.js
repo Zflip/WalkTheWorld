@@ -12,7 +12,7 @@
  *   - Automatic Last Will & Testament (LWT) disconnect cleanup + stale timeout
  */
 
-import { HumanAvatar } from './avatar.js?v=76';
+import { HumanAvatar } from './avatar.js?v=79';
 import { formatLength } from './config.js?v=59';
 
 const Cesium = window.Cesium;
@@ -160,12 +160,24 @@ class MiniMqttClient {
     this._sendRaw(packet);
   }
 
-  publish(topic, textPayload) {
+  unsubscribe(topicFilter) {
+    if (!this.connected) return;
+    const pid = this._packetId++ & 0xffff || 1;
+    const varHeader = new Uint8Array([(pid >> 8) & 0xff, pid & 0xff]);
+    const payload = encodeUtf8String(topicFilter);
+    const remLen = encodeRemainingLength(varHeader.length + payload.length);
+    const packet = concatBytes(new Uint8Array([0xa2]), remLen, varHeader, payload);
+    this._sendRaw(packet);
+  }
+
+  publish(topic, textPayload, retain = false) {
     if (!this.connected) return;
     const topicBytes = encodeUtf8String(topic);
     const msgBytes = textEncoder.encode(textPayload);
     const remLen = encodeRemainingLength(topicBytes.length + msgBytes.length);
-    const packet = concatBytes(new Uint8Array([0x30]), remLen, topicBytes, msgBytes);
+    // MQTT 3.1.1 PUBLISH fixed header: 0x30 (QoS 0) | (retain ? 0x01 : 0x00)
+    const headerByte = retain ? 0x31 : 0x30;
+    const packet = concatBytes(new Uint8Array([headerByte]), remLen, topicBytes, msgBytes);
     this._sendRaw(packet);
   }
 
@@ -285,6 +297,8 @@ export class MultiplayerManager {
     this._sendTimer = 0;
     this._cleanupTimer = 0;
     this._lastSentSig = '';
+    this._gzDesiredChunks = new Set();
+    this._gzSubscribedChunks = new Set();
 
     // Map<playerId, RemotePlayerState>
     this.remotes = new Map();
@@ -430,7 +444,64 @@ export class MultiplayerManager {
     this.brokerAttempt = 0;
     this._lastSentSig = '';
     this.client.subscribe(`${TOPIC_PREFIX}/${this.roomCode}/+`);
+    // Immediately re-subscribe to all active Gray Zone refined chunk topics so MQTT broker pushes retained data!
+    this._gzSubscribedChunks.clear();
+    for (const chunkKey of this._gzDesiredChunks) {
+      this.client.subscribe(`walktheworld/v1/gz/${chunkKey}`);
+      this._gzSubscribedChunks.add(chunkKey);
+    }
     this._notifyChange();
+  }
+
+  /**
+   * Subscribe to the 3x3 neighborhood of shared retained Gray Zone chunks around (latDeg, lonDeg)
+   * so ANY player who joins or travels near a previously refined region gets it instantaneously!
+   */
+  syncGrayZoneChunksAround(latDeg, lonDeg, chunkDeg = 0.04) {
+    if (!Number.isFinite(latDeg) || !Number.isFinite(lonDeg)) return;
+    const cLat = Math.floor(latDeg / chunkDeg);
+    const cLon = Math.floor(lonDeg / chunkDeg);
+    const wanted = new Set();
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        wanted.add(`${cLat + dy}_${cLon + dx}`);
+      }
+    }
+    this._gzDesiredChunks = wanted;
+    if (!this.client.connected) return;
+
+    for (const key of wanted) {
+      if (!this._gzSubscribedChunks.has(key)) {
+        this.client.subscribe(`walktheworld/v1/gz/${key}`);
+        this._gzSubscribedChunks.add(key);
+      }
+    }
+    for (const key of Array.from(this._gzSubscribedChunks)) {
+      if (!wanted.has(key)) {
+        this.client.unsubscribe(`walktheworld/v1/gz/${key}`);
+        this._gzSubscribedChunks.delete(key);
+      }
+    }
+  }
+
+  /**
+   * Persist a refined Gray Zone chunk to the shared global MQTT broker using RETAIN=true
+   * so every future player who joins receives the exact refined border immediately!
+   */
+  publishGrayZoneChunk(chunkKey, rlePayload, refinedCount = 0) {
+    if (!this.client.connected || !chunkKey || !rlePayload) return false;
+    const payload = JSON.stringify({
+      t: 'gz',
+      v: 1,
+      k: chunkKey,
+      r: rlePayload,
+      n: refinedCount,
+      from: this.playerId,
+      ts: Date.now(),
+    });
+    if (payload.length > 14000) return false;
+    this.client.publish(`walktheworld/v1/gz/${chunkKey}`, payload, true);
+    return true;
   }
 
   _handleDisconnected() {
@@ -555,6 +626,14 @@ export class MultiplayerManager {
     }
 
     if (!data) return;
+
+    // Handle retained & live shared refined Gray Zone chunks (from any player past or present!)
+    if (data.t === 'gz' && data.k && typeof data.r === 'string') {
+      if (data.from !== this.playerId) {
+        this.callbacks.onGrayZoneChunk?.(data);
+      }
+      return;
+    }
 
     // Handle instant combat hit messages targeted to local player
     if (data.t === 'hit') {

@@ -11,21 +11,22 @@ import {
   STORAGE_KEYS,
 } from './config.js?v=70';
 import { WorldManager } from './world.js?v=76';
-import { HumanAvatar } from './avatar.js?v=76';
-import { PlayerController } from './player.js?v=72';
+import { HumanAvatar } from './avatar.js?v=79';
+import { PlayerController } from './player.js?v=79';
+import { Backpack3DManager } from './backpack3d.js?v=79';
 import { InputController } from './controls.js?v=76';
 import { GamepadManager } from './gamepad.js?v=74';
 import { GoogleAuthManager } from './auth.js?v=76';
 import { HouseInteriorManager } from './interiors.js?v=76';
 import { WeatherManager } from './weather.js?v=69';
 import { WaterManager } from './water.js?v=66';
-import { MultiplayerManager, PLAYER_COLORS } from './multiplayer.js?v=76';
+import { MultiplayerManager, PLAYER_COLORS } from './multiplayer.js?v=79';
 import { ProximityVoiceManager } from './voice.js?v=69';
 import { CountryBordersManager } from './borders.js?v=59';
 import { VehicleManager } from './vehicles.js?v=65';
 import { BoatManager } from './boats.js?v=59';
 import { CombatManager } from './combat.js?v=69';
-import { PlanetaryOverlaysManager } from './overlays.js?v=78';
+import { PlanetaryOverlaysManager } from './overlays.js?v=79';
 import { SoundEngine } from './audio.js?v=73';
 import { ARCameraManager } from './ar-camera.js?v=59';
 import { WorldScanManager, SUPABASE_SETUP_SQL } from './scans.js?v=59';
@@ -43,8 +44,19 @@ class WalkTheWorldApp {
     this.avatar = new HumanAvatar(this.world.viewer);
     this.weather = new WeatherManager(this.world.viewer, this.world);
     this.water = new WaterManager(this.world.viewer, this.world, this.weather);
-    this.overlays = new PlanetaryOverlaysManager(this.world.viewer, this.world);
+    this.overlays = new PlanetaryOverlaysManager(this.world.viewer, this.world, {
+      onSyncGrayChunks: (latDeg, lonDeg, chunkDeg) =>
+        this.multiplayer?.syncGrayZoneChunksAround(latDeg, lonDeg, chunkDeg),
+      onPublishGrayChunk: (chunkKey, rle, count) =>
+        this.multiplayer?.publishGrayZoneChunk(chunkKey, rle, count),
+    });
     this.player = new PlayerController(this.world, this.avatar, this.water, this.audio);
+    this.backpack3d = new Backpack3DManager(this.world.viewer, this.audio, {
+      onSelectDrone: () => this._deployDroneFromBackpack(),
+      onHintChange: (txt) => {
+        if (this.elBackpack3dHintText) this.elBackpack3dHintText.textContent = txt;
+      },
+    });
     this.arCamera = new ARCameraManager(this.world, this.player, {
       onStateChange: (active) => this._handleArStateChange(active),
       onError: (msg) => {
@@ -97,6 +109,7 @@ class WalkTheWorldApp {
       onChatMessage: (msg) => this._appendChatMessage(msg, false),
       onVoiceSignal: (data) => this.voice?.receiveSignal(data),
       onPeerHouse: (data) => this.interiors?.receiveNetworkUpdate(data),
+      onGrayZoneChunk: (data) => this.overlays?.receiveSharedGrayChunk(data),
     });
     this.voice = new ProximityVoiceManager(this.world.viewer, this.multiplayer, {
       onStateChange: () => this._syncVoiceUI(),
@@ -264,10 +277,10 @@ class WalkTheWorldApp {
     this.btnBackpack = document.getElementById('btnBackpack');
     this.btnFpvDrone = document.getElementById('btnFpvDrone');
 
-    // Full-Screen Open Backpack Overlay elements
-    this.elBackpackOverlay = document.getElementById('backpackOverlay');
+    // Real 3D Open Backpack minimal floating hint bar (NO 2D HTML inventory UI!)
+    this.elBackpack3dBar = document.getElementById('backpack3dBar');
+    this.elBackpack3dHintText = document.getElementById('backpack3dHintText');
     this.btnBackpackClose = document.getElementById('btnBackpackClose');
-    this.btnBpItemDrone = document.getElementById('btnBpItemDrone');
     this.backpackOpen = false;
     this.backpackBusy = false;
     this.btnHouseBuilder = document.getElementById('btnHouseBuilder');
@@ -1885,14 +1898,13 @@ class WalkTheWorldApp {
     this.btnBackpack?.classList.add('active');
     this.input.setPaused(true);
 
-    // Play full 3D take-off, swing-to-front, unzip & zoom-into-backpack animation (works in both 1P & 3P!)
+    // Play full 3D take-off, swing-to-front & unzip animation, then seamlessly hand off
+    // directly to the real 3D hollow backpack with live rigid-body item physics!
     this.player.startBackpackAnimation('open', () => {
       this.backpackBusy = false;
       this.backpackOpen = true;
-      if (this.elBackpackOverlay) {
-        this.elBackpackOverlay.classList.remove('hidden');
-        requestAnimationFrame(() => this.elBackpackOverlay?.classList.add('visible'));
-      }
+      this.backpack3d.open(this.player);
+      this.elBackpack3dBar?.classList.remove('hidden');
     });
   }
 
@@ -1901,10 +1913,8 @@ class WalkTheWorldApp {
     this.backpackOpen = false;
     this.backpackBusy = true;
 
-    if (this.elBackpackOverlay) {
-      this.elBackpackOverlay.classList.remove('visible');
-      setTimeout(() => this.elBackpackOverlay?.classList.add('hidden'), 260);
-    }
+    this.backpack3d.close();
+    this.elBackpack3dBar?.classList.add('hidden');
 
     // Play smooth reverse zip-shut & sling-onto-shoulders animation!
     this.player.startBackpackAnimation('close', () => {
@@ -1919,20 +1929,24 @@ class WalkTheWorldApp {
     this.backpackOpen = false;
     this.backpackBusy = true;
 
-    if (this.elBackpackOverlay) {
-      this.elBackpackOverlay.classList.remove('visible');
-      setTimeout(() => this.elBackpackOverlay?.classList.add('hidden'), 240);
-    }
+    // Capture the clicked 3D drone's EXACT live physics position & rotation inside the 3D backpack!
+    const startDroneLocal = this.backpack3d.getDroneStartPoseInPlayerSpace(this.player);
+    this.backpack3d.close();
+    this.elBackpack3dBar?.classList.add('hidden');
     this.btnBackpack?.classList.remove('active');
     this.player.resetToHumanSize();
 
-    // Play full 3D animation: lift 5" FPV drone out of backpack -> crouch & set on ground ->
-    // put on FPV Goggles + grip FPV Radio Controller -> smoothly dive camera into drone FPV lens!
-    this.player.startBackpackAnimation('drone_deploy', () => {
-      this.backpackBusy = false;
-      this.input.setPaused(false);
-      this.drone.launch(this.player, { fromGroundSetDown: true, forwardDistM: 1.35 });
-    });
+    // Play full 3D animation: lift the 3D FPV drone straight out of its exact spot in the open backpack ->
+    // crouch & set gently on the ground -> put on FPV Goggles & Radio Controller -> dive camera into drone!
+    this.player.startBackpackAnimation(
+      'drone_deploy',
+      () => {
+        this.backpackBusy = false;
+        this.input.setPaused(false);
+        this.drone.launch(this.player, { fromGroundSetDown: true, forwardDistM: 1.35 });
+      },
+      { startDroneLocal }
+    );
   }
 
   _handleToggleFpvDrone() {
@@ -2562,9 +2576,12 @@ class WalkTheWorldApp {
       const inputState = this.input.pollFrameInput(gpState);
       const inVehicleOrBoat = this.vehicles.isControllingPlayer() || this.boats.isControllingPlayer();
       const inDrone = this.drone.isActive();
+      const inBackpack3d = this.backpack3d.isActive();
       this.arCamera.update(dt);
-      this.combat.update(dt, inputState, inVehicleOrBoat || inDrone || this.arCamera.isActive() || this.graffiti.isActive());
-      if (inDrone) {
+      this.combat.update(dt, inputState, inVehicleOrBoat || inDrone || inBackpack3d || this.arCamera.isActive() || this.graffiti.isActive());
+      if (inBackpack3d) {
+        this.backpack3d.update(dt, this.player);
+      } else if (inDrone) {
         this.drone.update(dt, inputState, this.player);
       } else if (!inVehicleOrBoat) {
         this.player.update(dt, inputState);
