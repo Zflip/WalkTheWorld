@@ -12,7 +12,7 @@
 
   <!-- CesiumJS 1.128.0 CDN (Official Google Photorealistic 3D Tiles support) -->
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/cesium@1.128.0/Build/Cesium/Widgets/widgets.css" />
-  <link rel="stylesheet" href="./styles.css?v=79" />
+  <link rel="stylesheet" href="./styles.css?v=81" />
 </head>
 <body>
   <!-- Mandatory Location Gate (prompt for browser popup + full-screen refusal screen) -->
@@ -135,6 +135,9 @@
       </button>
       <button id="btnAudioMute" class="hud-icon-btn" type="button" title="Toggle Sound Effects">
         <span id="audioMuteLabel">🔊</span>
+      </button>
+      <button id="btnFullscreen" class="hud-icon-btn mobile-only-btn" type="button" title="Toggle Fullscreen">
+        <span id="fullscreenIcon">⛶</span>
       </button>
       <button id="btnGoogleAuth" class="hud-icon-btn hud-google-btn" type="button" title="Sign in with Google">
         <span id="googleAuthBtnInner" class="google-g-badge">G</span>
@@ -871,6 +874,6 @@
   <!-- CesiumJS Global Script -->
   <script src="https://cdn.jsdelivr.net/npm/cesium@1.128.0/Build/Cesium/Cesium.js"></script>
   <!-- App Entry Module -->
-  <script type="module" src="./js/app.js?v=80"></script>
+  <script type="module" src="./js/app.js?v=81"></script>
 </body>
 </html>

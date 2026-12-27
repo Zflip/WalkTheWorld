@@ -3404,6 +3404,16 @@ html, body {
   }
 }
 
+.mobile-only-btn {
+  display: none;
+}
+
+@media (max-width: 900px), (hover: none) and (pointer: coarse) {
+  .mobile-only-btn {
+    display: inline-flex;
+  }
+}
+
 /* Minimal floating hint pill while real 3D open backpack physics view is active */
 .bp3d-bar {
   position: fixed;
