@@ -205,13 +205,12 @@
     <!-- Top OSD Telemetry & Quick Controls -->
     <div class="fpv-osd-top">
       <div class="fpv-osd-stats">
-        <span id="fpvModeTag" class="fpv-tag fpv-tag-mode">ANGLE</span>
+        <span id="fpvModeTag" class="fpv-tag fpv-tag-mode acro">ACRO</span>
         <span id="fpvGamepadTag" class="fpv-tag">KB / Touch</span>
         <span id="fpvRssiTag" class="fpv-tag">RSSI -45 dBm</span>
         <span id="fpvHomeTag" class="fpv-tag">HOME 2 m</span>
       </div>
       <div class="fpv-osd-actions">
-        <button id="btnFpvMode" class="ar-mini-btn active" type="button" title="Toggle Stabilized ANGLE vs Freestyle ACRO (C)">ACRO / ANGLE</button>
         <button id="btnFpvCam" class="ar-mini-btn" type="button" title="Switch 1P Goggles / 3P Chase (V)">🎥 FPV</button>
         <button id="btnFpvTiltDown" class="ar-mini-btn" type="button" title="Lower FPV Camera Tilt (-5°)">Tilt -</button>
         <span id="fpvTiltVal" class="ar-val-pill">24°</span>
@@ -442,10 +441,10 @@
           <label class="setting-item">
             <span>Graphics Detail (3D Tiles)</span>
             <select id="selectQuality" class="select-input">
-              <option value="auto" selected>Auto (Recommended)</option>
-              <option value="high">High Detail (Desktop)</option>
-              <option value="balanced">Balanced</option>
-              <option value="mobile">Performance (Phone)</option>
+              <option value="auto" selected>Auto (60 FPS Balanced)</option>
+              <option value="high">High Detail (2K Soft Shadows)</option>
+              <option value="balanced">Medium</option>
+              <option value="mobile">Performance (Max FPS / No Shadows)</option>
             </select>
           </label>
 
@@ -648,6 +647,6 @@
   <!-- CesiumJS Global Script -->
   <script src="https://cdn.jsdelivr.net/npm/cesium@1.128.0/Build/Cesium/Cesium.js"></script>
   <!-- App Entry Module -->
-  <script type="module" src="./js/app.js?v=64"></script>
+  <script type="module" src="./js/app.js?v=65"></script>
 </body>
 </html>
