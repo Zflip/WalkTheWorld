@@ -23,10 +23,61 @@ const NIGHT_LIGHTS_FALLBACK_URLS = [
 ];
 
 /**
- * Comprehensive global Google Photorealistic 3D Tiles photogrammetry coverage footprints:
- * [latDeg, lonDeg, radiusLatDeg, radiusLonDeg] covering verified 3D-scanned cities,
- * metropolitan rings, towns, valleys & coastal corridors worldwide.
- * Everywhere outside = 2D satellite ("Gray Zone").
+ * Verified Google Photorealistic 3D Tiles Country & Macro-Region Envelopes:
+ * [latDeg, lonDeg, radiusLatDeg, radiusLonDeg].
+ * Inside these verified countries/regions, 500 m NASA Black Marble urban density
+ * traces the EXACT real geographic silhouette of every 3D-scanned city & suburb!
+ * Outside these regions (e.g. China, Russia, India, most of Africa, oceans) = strictly 2D Gray Zone.
+ */
+const COUNTRY_3D_ENVELOPES = [
+  // North America (Contiguous US, Southern Canada, Central/North Mexico, Hawaii, Anchorage)
+  [38.5, -96.5, 13.0, 28.5],  // Contiguous USA & Southern Canada
+  [44.5, -75.0, 6.5, 13.0],   // US Northeast / Quebec / Ontario / Maritimes
+  [49.5, -122.0, 4.5, 8.5],   // Pacific NW / BC / Alberta
+  [21.0, -101.0, 6.0, 6.5],   // Central & Northern Mexico
+  [21.1, -87.5, 1.8, 2.2],    // Yucatan / Cancun
+  [21.3, -157.8, 2.2, 3.0],   // Hawaii
+  [61.2, -149.9, 1.5, 2.5],   // Anchorage
+
+  // Europe (Western, Central, Northern & Southern Google-3D Countries)
+  [54.2, -2.5, 5.2, 6.8],     // UK & Ireland
+  [46.8, 2.5, 5.4, 6.4],      // France
+  [51.5, 5.0, 2.5, 3.2],      // Benelux (Netherlands, Belgium, Luxembourg)
+  [51.2, 10.4, 4.2, 5.2],     // Germany
+  [47.0, 11.2, 2.4, 5.8],     // Switzerland & Austria
+  [42.2, 12.6, 5.4, 5.8],     // Italy (Alps to Sicily)
+  [40.2, -3.8, 4.4, 6.8],     // Spain & Portugal
+  [28.2, -15.8, 1.4, 2.6],    // Canary Islands
+  [58.5, 14.5, 5.5, 10.5],    // Denmark, Norway, Sweden, Finland, Baltics
+  [64.1, -21.9, 1.5, 3.0],    // Iceland
+  [50.2, 17.5, 4.4, 6.8],     // Poland, Czechia, Slovakia, Hungary
+  [44.5, 17.5, 3.2, 5.2],     // Slovenia, Croatia, Romania, Bulgaria
+  [38.5, 23.5, 3.6, 4.4],     // Greece & Aegean Islands
+
+  // East Asia & Oceania (Japan, Taiwan, HK, Singapore, Australia, New Zealand)
+  [36.2, 137.8, 7.6, 8.2],    // Japan (Kyushu to Hokkaido)
+  [23.7, 121.0, 2.0, 1.6],    // Taiwan
+  [22.3, 114.2, 0.8, 1.0],    // Hong Kong / Macau
+  [1.35, 103.8, 0.8, 1.0],    // Singapore
+  [-32.5, 148.5, 8.5, 7.5],   // Eastern Australia (Brisbane, Sydney, Canberra, Melbourne, Adelaide)
+  [-32.0, 115.9, 2.5, 2.5],   // Perth / Western Australia
+  [-41.0, 172.5, 6.2, 5.5],   // New Zealand (North & South Islands)
+
+  // South America, Middle East & South Africa verified 3D regions
+  [-23.5, -45.5, 6.5, 5.5],   // SE/South Brazil (SP, Rio, BH, Curitiba, Porto Alegre)
+  [-34.6, -58.4, 2.2, 2.5],   // Buenos Aires
+  [-33.4, -70.7, 2.2, 1.8],   // Central Chile (Santiago / Valparaiso)
+  [5.4, -74.8, 2.2, 2.0],     // Bogota / Medellin
+  [-12.0, -77.0, 1.5, 1.5],   // Lima
+  [32.0, 34.9, 1.6, 1.3],     // Israel
+  [24.9, 55.0, 1.4, 1.8],     // UAE (Dubai / Abu Dhabi)
+  [-33.9, 18.6, 1.5, 1.8],    // Cape Town
+  [-26.0, 28.1, 1.6, 1.8],    // Johannesburg / Pretoria
+];
+
+/**
+ * Core high-confidence 3D-scanned metro centers (used for KOTH/respawn checks and
+ * fallback prior before NASA Black Marble / live 3D tile geometry finishes loading).
  */
 const COVERAGE_3D_REGIONS = [
   // ── North America (Detailed Metro & City 3D Photogrammetry) ──
@@ -323,10 +374,14 @@ export class PlanetaryOverlaysManager {
     this.world = world;
     this.isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || window.innerWidth <= 768;
 
-    // 1. Ground-Draped Night City Lights (NASA Black Marble Z2->Z3 global + dynamic Z4..Z8 detail patch)
+    // 1. Ground-Draped Night City Lights & 500 m Urban Footprint (NASA Black Marble Z2->Z3 + dynamic Z4..Z8)
     this._nightStarted = false;
     this._nightGlobalReady = false;
     this._globalBaseCanvas = null;
+    this._globalBasePixels = null; // Cached RGBA pixels for instant CPU 500 m urban prior sampling
+    this._detailCanvas = null;
+    this._detailPixels = null;
+    this._detailRect = null;
     this._tileCache = new Map(); // "z/y/x" -> HTMLImageElement
     this._detailZoom = -1;
     this._detailCenterX = -999;
@@ -338,13 +393,19 @@ export class PlanetaryOverlaysManager {
     this._nlDetailRectScratch = new Cesium.Cartesian4(0, 0, 1, 1);
     this._sunDirScratch = new Cesium.Cartesian3(1, 0, 0);
 
-    // 2. Ground-Draped Gray Zones (50% gray at large scale; ONLY thin light-blue dividing line at human scale!)
+    // 2. Ultra-Precise Ground-Draped Gray Zones:
+    //    - Global/Regional: 500 m NASA urban footprint inside verified 3D countries
+    //    - Local/Human scale: LIVE Google 3D Tiles triangle/geometry-density classifier (~15 m precision!)
     this.grayZonesEnabled = false;
     this._grayGlobalUploaded = false;
     this._grayLocalCenterLat = 999;
     this._grayLocalCenterLon = 999;
     this._grayLocalTier = -1;
     this._lastGrayLocalCheckMs = 0;
+    this._observedTiles = new Map(); // quantized ~30 m cellKey -> { lat, lon, rM, is3D, ts }
+    this._observedDirty = false;
+    this._hookedTileset = null;
+    this._tileCartoScratch = new Cesium.Cartographic();
     this._enuScratch = new Cesium.Matrix4();
     this._eastScratch = new Cesium.Cartesian3();
     this._northScratch = new Cesium.Cartesian3();
@@ -506,6 +567,7 @@ export class PlanetaryOverlaysManager {
     }
 
     this._globalBaseCanvas = baseCanvas;
+    this._globalBasePixels = baseCanvas.getContext('2d').getImageData(0, 0, baseCanvas.width, baseCanvas.height);
     this._nightGlobalReady = true;
     const activeShader = this.world?.tilesetShader;
     if (activeShader) {
@@ -517,7 +579,9 @@ export class PlanetaryOverlaysManager {
       this._buildGlobalBaseCanvas(3).then((z3Canvas) => {
         if (z3Canvas && this.world?.tilesetShader) {
           this._globalBaseCanvas = z3Canvas;
+          this._globalBasePixels = z3Canvas.getContext('2d').getImageData(0, 0, z3Canvas.width, z3Canvas.height);
           this.world.tilesetShader.setUniform('u_nlGlobalTex', this._canvasToTextureUniform(z3Canvas));
+          this._observedDirty = true;
         }
       });
     }
@@ -620,11 +684,20 @@ export class PlanetaryOverlaysManager {
 
       // Atomically swap TextureUniform + Rect in the exact same JS turn (zero sync glitch!)
       const texUniform = this._canvasToTextureUniform(detailCanvas);
-      this._nlDetailRectScratch.x = startX / n;
-      this._nlDetailRectScratch.y = startY / n;
-      this._nlDetailRectScratch.z = gridTiles / n;
-      this._nlDetailRectScratch.w = gridTiles / n;
+      this._detailCanvas = detailCanvas;
+      this._detailPixels = detailCanvas.getContext('2d').getImageData(0, 0, detailCanvas.width, detailCanvas.height);
+      this._detailRect = {
+        ox: startX / n,
+        oy: startY / n,
+        sx: gridTiles / n,
+        sy: gridTiles / n,
+      };
+      this._nlDetailRectScratch.x = this._detailRect.ox;
+      this._nlDetailRectScratch.y = this._detailRect.oy;
+      this._nlDetailRectScratch.z = this._detailRect.sx;
+      this._nlDetailRectScratch.w = this._detailRect.sy;
       this._nlHasDetail = 1.0;
+      this._observedDirty = true;
 
       activeShader.setUniform('u_nlDetailTex', texUniform);
       activeShader.setUniform('u_nlDetailRect', this._nlDetailRectScratch);
@@ -632,69 +705,165 @@ export class PlanetaryOverlaysManager {
   }
 
   /**
-   * Builds a bottom-to-top RGBA Uint8Array Dual-Range Signed Distance Field (R = coarse, G = 10x fine)
-   * matching WebGL TextureUniform typedArray origin (py = 0 is SOUTH minLat -> uv.y = 0.0!).
+   * Sample 500 m NASA Black Marble urban light density [0..1] on CPU for exact prior initialization!
    */
-  _buildSdfTextureUniform(w, h, minLon, minLat, spanLon, spanLat, coarseRange, fineRange, regions) {
+  _sampleNasaUrbanDensity(latDeg, lonDeg) {
+    const latRad = (Math.max(-85, Math.min(85, latDeg)) * Math.PI) / 180;
+    const lonRad = (lonDeg * Math.PI) / 180;
+    const mercX = ((lonRad / (Math.PI * 2)) + 0.5 + 1.0) % 1.0;
+    const sinLat = Math.max(-0.9958, Math.min(0.9958, Math.sin(latRad)));
+    const mercY = Math.max(0.0005, Math.min(0.9995, 0.5 - Math.log((1 + sinLat) / (1 - sinLat)) / (4 * Math.PI)));
+
+    let r = 0;
+    let b = 0;
+    if (this._detailPixels && this._detailRect) {
+      const dr = this._detailRect;
+      const dx = ((mercX - dr.ox) % 1 + 1) % 1;
+      const dy = mercY - dr.oy;
+      const du = dx / dr.sx;
+      const dv = dy / dr.sy;
+      if (du >= 0 && du < 1 && dv >= 0 && dv < 1) {
+        const px = Math.min(this._detailPixels.width - 1, Math.floor(du * this._detailPixels.width));
+        const py = Math.min(this._detailPixels.height - 1, Math.floor(dv * this._detailPixels.height));
+        const idx = (py * this._detailPixels.width + px) * 4;
+        r = this._detailPixels.data[idx] / 255;
+        b = this._detailPixels.data[idx + 2] / 255;
+      }
+    }
+    if (r === 0 && this._globalBasePixels) {
+      const px = Math.min(this._globalBasePixels.width - 1, Math.floor(mercX * this._globalBasePixels.width));
+      const py = Math.min(this._globalBasePixels.height - 1, Math.floor(mercY * this._globalBasePixels.height));
+      const idx = (py * this._globalBasePixels.width + px) * 4;
+      r = this._globalBasePixels.data[idx] / 255;
+      b = this._globalBasePixels.data[idx + 2] / 255;
+    }
+    const warmth = r - b * 0.93;
+    const warmGate = Math.max(0, Math.min(1, (warmth - 0.005) / 0.039)) + Math.max(0, Math.min(1, (r - 0.46) / 0.26));
+    const rawLight = Math.max(0, Math.min(1, (r - 0.138) / 0.862));
+    return Math.pow(rawLight * Math.min(1, warmGate), 0.78);
+  }
+
+  /**
+   * Inspect a loaded Google Photorealistic 3D Tile and classify whether Google actually
+   * streamed a 3D photogrammetry mesh (houses/buildings/trees) vs a flat 2D satellite DEM tile!
+   */
+  _classifyGoogleTile(tile) {
+    if (!tile || !tile.content || !tile.content.ready) return;
+    const sphere = tile.boundingSphere;
+    if (!sphere || !sphere.center) return;
+    const rM = sphere.radius;
+    if (!Number.isFinite(rM) || rM < 6 || rM > 950) return;
+
+    const tris = tile.content.trianglesLength || 0;
+    if (tris <= 0) return;
+
+    const geomBytes = tile.content.geometryByteLength || 0;
+    const texBytes = Math.max(1, tile.content.texturesByteLength || 1);
+    const areaM2 = Math.PI * rM * rM;
+    const triDensity = tris / areaM2;
+    const geomPerM2 = geomBytes / areaM2;
+    const geomToTex = geomBytes / texBytes;
+    const ge = Number.isFinite(tile.geometricError) ? tile.geometricError : 99;
+    const isLeaf = !tile.children || tile.children.length === 0 || ge <= 4.0;
+
+    // 3D photogrammetry tiles pack dense vertical building/house/tree geometry (20x-100x higher density than 2D DEM!)
+    const is3D = (rM <= 420) && (triDensity >= 0.052 || geomPerM2 >= 3.0 || (ge <= 2.2 && geomToTex >= 0.24));
+    // Only mark a tile strictly 2D-only when it is a leaf/near-leaf tile with genuinely sparse flat terrain geometry
+    const is2D = !is3D && isLeaf && triDensity < 0.040 && geomPerM2 < 2.2 && (ge > 2.2 || geomToTex < 0.17);
+    if (!is3D && !is2D) return;
+
+    const carto = Cesium.Cartographic.fromCartesian(sphere.center, Cesium.Ellipsoid.WGS84, this._tileCartoScratch);
+    if (!carto) return;
+    const latDeg = Cesium.Math.toDegrees(carto.latitude);
+    const lonDeg = Cesium.Math.toDegrees(carto.longitude);
+
+    // Quantize to ~35 m spatial cells so street-level boundaries stay razor-sharp without unbounded growth
+    const qLat = Math.round(latDeg * 3200);
+    const qLon = Math.round(lonDeg * 3200);
+    const key = `${qLat}_${qLon}`;
+    const prev = this._observedTiles.get(key);
+    // Finer smaller-radius tile always overrides coarser parent tile
+    if (prev && prev.rM < rM * 0.85 && prev.is3D === is3D) return;
+
+    this._observedTiles.set(key, {
+      lat: latDeg,
+      lon: lonDeg,
+      rM,
+      is3D,
+      ts: performance.now(),
+    });
+    this._observedDirty = true;
+
+    if (this._observedTiles.size > 1600) {
+      const oldestKey = this._observedTiles.keys().next().value;
+      this._observedTiles.delete(oldestKey);
+    }
+  }
+
+  _hookTilesetObserver() {
+    const ts = this.world?.googleTileset;
+    if (!ts || ts === this._hookedTileset) return;
+    this._hookedTileset = ts;
+    try {
+      ts.tileLoad.addEventListener((tile) => {
+        if (this.grayZonesEnabled) this._classifyGoogleTile(tile);
+      });
+    } catch {}
+  }
+
+  _scanVisibleTileset(camLatDeg, camLonDeg) {
+    const ts = this.world?.googleTileset;
+    if (!ts) return;
+    const selected = ts._selectedTiles;
+    if (Array.isArray(selected)) {
+      for (let i = 0; i < selected.length; i++) {
+        this._classifyGoogleTile(selected[i]);
+      }
+    }
+    // Prune stale tiles > 16 km away from camera
+    if (this._observedTiles.size > 250) {
+      const cosLat = Math.max(0.2, Math.cos((camLatDeg * Math.PI) / 180));
+      for (const [k, v] of this._observedTiles) {
+        const dM = Math.hypot((v.lat - camLatDeg) * 111320, (v.lon - camLonDeg) * 111320 * cosLat);
+        if (dM > 16000) this._observedTiles.delete(k);
+      }
+    }
+  }
+
+  /**
+   * Global Dual-Channel SDF:
+   *   R = Verified 3D-Country Envelope SDF (range +/-2.0 deg -> < 0 inside Google-3D countries)
+   *   G = Core Metro Fallback SDF (range +/-1.2 deg -> used before NASA urban tiles finish loading)
+   */
+  _uploadGlobalGraySdf(shader) {
+    if (this._grayGlobalUploaded || !shader) return;
+    this._grayGlobalUploaded = true;
+    const w = this.isMobile ? 960 : 1440;
+    const h = this.isMobile ? 480 : 720;
     const data = new Uint8Array(w * h * 4);
-    const inv2Coarse = 1.0 / (coarseRange * 2.0);
-    const inv2Fine = 1.0 / (fineRange * 2.0);
-    const padLat = coarseRange + 0.25;
+
+    const inv2Country = 1.0 / 4.0;
+    const inv2Core = 1.0 / 2.4;
 
     for (let py = 0; py < h; py++) {
-      // Bottom-to-top for WebGL TextureUniform typedArray: py = 0 is SOUTH (minLat), py = h-1 is NORTH (maxLat)
-      const latDeg = minLat + ((py + 0.5) / h) * spanLat;
-
-      const rowRegions = [];
-      for (let i = 0; i < regions.length; i++) {
-        const r = regions[i];
-        if (Math.abs(latDeg - r[0]) <= r[2] + padLat) {
-          rowRegions.push(r);
-        }
-      }
-
+      const latDeg = -90 + ((py + 0.5) / h) * 180;
+      const rowCountries = COUNTRY_3D_ENVELOPES.filter((r) => Math.abs(latDeg - r[0]) <= r[2] + 2.2);
+      const rowCores = COVERAGE_3D_REGIONS.filter((r) => Math.abs(latDeg - r[0]) <= r[2] + 1.4);
       const rowOff = py * w * 4;
-      if (rowRegions.length === 0) {
-        for (let px = 0; px < w; px++) {
-          const idx = rowOff + px * 4;
-          data[idx] = 255;
-          data[idx + 1] = 255;
-          data[idx + 2] = 0;
-          data[idx + 3] = 255;
-        }
-        continue;
-      }
 
       for (let px = 0; px < w; px++) {
-        let lonDeg = minLon + ((px + 0.5) / w) * spanLon;
-        if (lonDeg > 180) lonDeg -= 360;
-        if (lonDeg < -180) lonDeg += 360;
-
-        let minD = coarseRange + 0.2;
-        for (let i = 0; i < rowRegions.length; i++) {
-          const r = rowRegions[i];
-          let dLonRaw = lonDeg - r[1];
-          if (dLonRaw > 180) dLonRaw -= 360;
-          if (dLonRaw < -180) dLonRaw += 360;
-          const dLonAbs = Math.abs(dLonRaw);
-          if (dLonAbs - r[3] > minD) continue;
-          const dLatAbs = Math.abs(latDeg - r[0]);
-          const normR = Math.hypot(dLatAbs / r[2], dLonAbs / r[3]);
-          const d = (normR - 1.0) * Math.min(r[2], r[3]);
-          if (d < minD) minD = d;
-        }
-
-        const rVal = Math.max(0, Math.min(255, Math.round((minD * inv2Coarse + 0.5) * 255)));
-        const gVal = Math.max(0, Math.min(255, Math.round((minD * inv2Fine + 0.5) * 255)));
+        const lonDeg = -180 + ((px + 0.5) / w) * 360;
+        const cD = rowCountries.length > 0 ? this._signedDistanceDeg(latDeg, lonDeg, rowCountries) : 2.2;
+        const mD = rowCores.length > 0 ? this._signedDistanceDeg(latDeg, lonDeg, rowCores) : 1.4;
         const idx = rowOff + px * 4;
-        data[idx] = rVal;
-        data[idx + 1] = gVal;
+        data[idx] = Math.max(0, Math.min(255, Math.round((cD * inv2Country + 0.5) * 255)));
+        data[idx + 1] = Math.max(0, Math.min(255, Math.round((mD * inv2Core + 0.5) * 255)));
         data[idx + 2] = 0;
         data[idx + 3] = 255;
       }
     }
 
-    return new Cesium.TextureUniform({
+    const globalTex = new Cesium.TextureUniform({
       typedArray: data,
       width: w,
       height: h,
@@ -704,38 +873,21 @@ export class PlanetaryOverlaysManager {
       magnificationFilter: Cesium.TextureMagnificationFilter.LINEAR,
       repeat: false,
     });
-  }
-
-  _uploadGlobalGraySdf(shader) {
-    if (this._grayGlobalUploaded || !shader) return;
-    this._grayGlobalUploaded = true;
-    const gw = this.isMobile ? 960 : 1440;
-    const gh = this.isMobile ? 480 : 720;
-    const globalTex = this._buildSdfTextureUniform(
-      gw,
-      gh,
-      -180,
-      -90,
-      360,
-      180,
-      1.2,
-      0.12,
-      COVERAGE_3D_REGIONS
-    );
     shader.setUniform('u_gzGlobalSdf', globalTex);
   }
 
   /**
-   * Uploads an ultra-high-resolution camera-centered local analytical SDF directly to the
-   * Google 3D Tiles CustomShader whenever zoomed to regional / city / street scale (< 450 km)!
+   * Builds a hyper-precise 256x256 camera-centered Live Signed Distance Field (down to ~15 m/texel!)
+   * combining 500 m NASA urban prior + LIVE observed Google 3D Tiles triangle/geometry density,
+   * transformed via an exact fast 2-pass Chamfer Signed Distance Transform (< 2.5 ms!).
    */
   _maybeUpdateGrayLocalSdf(shader, camAltM, camCarto) {
     if (!shader || !camCarto) return;
     const now = performance.now();
-    if (now - this._lastGrayLocalCheckMs < 450) return;
+    if (now - this._lastGrayLocalCheckMs < 400) return;
     this._lastGrayLocalCheckMs = now;
 
-    if (camAltM > 450000) {
+    if (camAltM > 22000) {
       if (this._grayLocalTier !== 0) {
         this._grayLocalTier = 0;
         shader.setUniform('u_gzHasLocal', 0.0);
@@ -745,57 +897,203 @@ export class PlanetaryOverlaysManager {
 
     const latDeg = Cesium.Math.toDegrees(camCarto.latitude);
     const lonDeg = Cesium.Math.toDegrees(camCarto.longitude);
+    this._hookTilesetObserver();
+    this._scanVisibleTileset(latDeg, lonDeg);
 
-    // Tier 1 (45..450 km): 4.8 deg box (~1 km/texel) | Tier 2 (< 45 km, small/street scale): 1.1 deg box (~230 m/texel, 17 m fine SDF!)
-    const tier = camAltM < 45000 ? 2 : 1;
-    const halfLat = tier === 2 ? 0.55 : 2.4;
+    // Tier 2 (< 2.5 km, human/street scale!): +/-2.2 km box (~17 m/texel!)
+    // Tier 1 (2.5..22 km, city scale!): +/-10 km box (~78 m/texel!)
+    const tier = camAltM < 2500 ? 2 : 1;
+    const halfM = tier === 2 ? 2200 : 10000;
+    const halfLat = halfM / 111320;
     const cosLat = Math.max(0.25, Math.cos(camCarto.latitude));
-    const halfLon = Math.min(30, halfLat / cosLat);
+    const halfLon = halfM / (111320 * cosLat);
 
     const dLat = Math.abs(latDeg - this._grayLocalCenterLat);
     let dLon = Math.abs(lonDeg - this._grayLocalCenterLon);
     if (dLon > 180) dLon = 360 - dLon;
 
-    if (tier === this._grayLocalTier && dLat < halfLat * 0.42 && dLon < halfLon * 0.42) {
+    if (!this._observedDirty && tier === this._grayLocalTier && dLat < halfLat * 0.35 && dLon < halfLon * 0.35) {
       return;
     }
+    const nowMs = performance.now();
+    if (this._lastLocalSdfBuildMs && nowMs - this._lastLocalSdfBuildMs < 260 && tier === this._grayLocalTier) {
+      return;
+    }
+    this._lastLocalSdfBuildMs = nowMs;
 
+    this._observedDirty = false;
     this._grayLocalTier = tier;
     this._grayLocalCenterLat = latDeg;
     this._grayLocalCenterLon = lonDeg;
 
     const minLat = Math.max(-88, latDeg - halfLat);
     const maxLat = Math.min(88, latDeg + halfLat);
-    const spanLat = Math.max(0.2, maxLat - minLat);
+    const spanLat = Math.max(0.01, maxLat - minLat);
     let minLon = lonDeg - halfLon;
     if (minLon < -180) minLon += 360;
     const spanLon = halfLon * 2.0;
 
-    const coarseRange = tier === 2 ? 0.25 : 0.65;
-    const fineRange = tier === 2 ? 0.025 : 0.065;
+    const sz = this.isMobile ? 192 : 256;
+    const cellDeg = spanLat / sz;
 
-    const nearby = [];
-    for (let i = 0; i < COVERAGE_3D_REGIONS.length; i++) {
-      const r = COVERAGE_3D_REGIONS[i];
-      if (Math.abs(latDeg - r[0]) > halfLat + r[2] + coarseRange + 0.2) continue;
-      let dl = Math.abs(lonDeg - r[1]);
-      if (dl > 180) dl = 360 - dl;
-      if (dl > halfLon + r[3] + coarseRange + 0.2) continue;
-      nearby.push(r);
+    // 1. Initialize binary occupancy grid (1 = Gray Zone / 2D, 0 = 3D Photogrammetry) from 500 m NASA + Country prior
+    const inCountry = this._signedDistanceDeg(latDeg, lonDeg, COUNTRY_3D_ENVELOPES) <= 0.15;
+    const isGrayGrid = new Uint8Array(sz * sz);
+    const nearbyCores = COVERAGE_3D_REGIONS.filter(
+      (r) => Math.abs(latDeg - r[0]) <= halfLat + r[2] + 0.15 && Math.abs(lonDeg - r[1]) <= halfLon + r[3] + 0.2
+    );
+
+    for (let py = 0; py < sz; py++) {
+      const gLat = minLat + ((py + 0.5) / sz) * spanLat;
+      const rowOff = py * sz;
+      for (let px = 0; px < sz; px++) {
+        let gLon = minLon + ((px + 0.5) / sz) * spanLon;
+        if (gLon > 180) gLon -= 360;
+        if (!inCountry) {
+          isGrayGrid[rowOff + px] = 1;
+          continue;
+        }
+        if (this._nightGlobalReady) {
+          const dens = this._sampleNasaUrbanDensity(gLat, gLon);
+          isGrayGrid[rowOff + px] = dens >= 0.048 ? 0 : 1;
+        } else {
+          const dCore = nearbyCores.length > 0 ? this._signedDistanceDeg(gLat, gLon, nearbyCores) : 1.0;
+          isGrayGrid[rowOff + px] = dCore > 0 ? 1 : 0;
+        }
+      }
     }
 
-    const sz = this.isMobile ? 256 : 512;
-    const localTex = this._buildSdfTextureUniform(
-      sz,
-      sz,
-      minLon,
-      minLat,
-      spanLon,
-      spanLat,
-      coarseRange,
-      fineRange,
-      nearby
-    );
+    // 2. Stamp LIVE observed Google 3D Tiles (sorted coarsest -> finest so exact ~30 m leaf tiles win!)
+    const localObs = [];
+    for (const obs of this._observedTiles.values()) {
+      if (Math.abs(obs.lat - latDeg) > halfLat + 0.02) continue;
+      let dl = obs.lon - minLon;
+      if (dl < 0) dl += 360;
+      if (dl > spanLon + 0.04) continue;
+      localObs.push(obs);
+    }
+    localObs.sort((a, b) => b.rM - a.rM);
+
+    for (let i = 0; i < localObs.length; i++) {
+      const obs = localObs[i];
+      let dl = obs.lon - minLon;
+      if (dl < 0) dl += 360;
+      const cx = (dl / spanLon) * sz;
+      const cy = ((obs.lat - minLat) / spanLat) * sz;
+      const radPx = Math.max(1.5, ((obs.rM * 0.92) / (halfM * 2)) * sz);
+      const r2 = radPx * radPx;
+      const x0 = Math.max(0, Math.floor(cx - radPx));
+      const x1 = Math.min(sz - 1, Math.ceil(cx + radPx));
+      const y0 = Math.max(0, Math.floor(cy - radPx));
+      const y1 = Math.min(sz - 1, Math.ceil(cy + radPx));
+      const val = obs.is3D ? 0 : 1;
+      for (let py = y0; py <= y1; py++) {
+        const dy = py + 0.5 - cy;
+        const rowOff = py * sz;
+        for (let px = x0; px <= x1; px++) {
+          const dx = px + 0.5 - cx;
+          if (dx * dx + dy * dy <= r2) {
+            isGrayGrid[rowOff + px] = val;
+          }
+        }
+      }
+    }
+
+    // 3. Fast exact 2-pass Chamfer Signed Distance Transform (O(N), ~2 ms!)
+    const INF = 1e6;
+    const dOut = new Float32Array(sz * sz); // distance inside Gray Zone to nearest 3D cell
+    const dIn = new Float32Array(sz * sz);  // distance inside 3D Zone to nearest Gray cell
+    for (let i = 0; i < sz * sz; i++) {
+      if (isGrayGrid[i]) {
+        dOut[i] = INF;
+        dIn[i] = 0;
+      } else {
+        dOut[i] = 0;
+        dIn[i] = INF;
+      }
+    }
+
+    const chamfer = (arr) => {
+      for (let y = 0; y < sz; y++) {
+        const row = y * sz;
+        for (let x = 0; x < sz; x++) {
+          let v = arr[row + x];
+          if (v === 0) continue;
+          if (x > 0 && arr[row + x - 1] + 1 < v) v = arr[row + x - 1] + 1;
+          if (y > 0) {
+            const up = row - sz;
+            if (arr[up + x] + 1 < v) v = arr[up + x] + 1;
+            if (x > 0 && arr[up + x - 1] + 1.414 < v) v = arr[up + x - 1] + 1.414;
+            if (x < sz - 1 && arr[up + x + 1] + 1.414 < v) v = arr[up + x + 1] + 1.414;
+          }
+          arr[row + x] = v;
+        }
+      }
+      for (let y = sz - 1; y >= 0; y--) {
+        const row = y * sz;
+        for (let x = sz - 1; x >= 0; x--) {
+          let v = arr[row + x];
+          if (v === 0) continue;
+          if (x < sz - 1 && arr[row + x + 1] + 1 < v) v = arr[row + x + 1] + 1;
+          if (y < sz - 1) {
+            const dn = row + sz;
+            if (arr[dn + x] + 1 < v) v = arr[dn + x] + 1;
+            if (x > 0 && arr[dn + x - 1] + 1.414 < v) v = arr[dn + x - 1] + 1.414;
+            if (x < sz - 1 && arr[dn + x + 1] + 1.414 < v) v = arr[dn + x + 1] + 1.414;
+          }
+          arr[row + x] = v;
+        }
+      }
+    };
+
+    chamfer(dOut);
+    chamfer(dIn);
+
+    // 4. Encode continuous smooth Signed Distance (degrees) into Dual-Range RGBA TextureUniform!
+    const coarseRange = tier === 2 ? 0.018 : 0.085;
+    const fineRange = tier === 2 ? 0.0022 : 0.010;
+    const inv2Coarse = 1.0 / (coarseRange * 2.0);
+    const inv2Fine = 1.0 / (fineRange * 2.0);
+    const rgba = new Uint8Array(sz * sz * 4);
+
+    for (let y = 0; y < sz; y++) {
+      const row = y * sz;
+      for (let x = 0; x < sz; x++) {
+        // Light 3x3 smooth around signed distance for silky sub-pixel contour curves
+        let sum = 0;
+        let cnt = 0;
+        const y0 = y > 0 ? y - 1 : 0;
+        const y1 = y < sz - 1 ? y + 1 : sz - 1;
+        const x0 = x > 0 ? x - 1 : 0;
+        const x1 = x < sz - 1 ? x + 1 : sz - 1;
+        for (let yy = y0; yy <= y1; yy++) {
+          const r2 = yy * sz;
+          for (let xx = x0; xx <= x1; xx++) {
+            const k = r2 + xx;
+            const sdPx = (dOut[k] >= INF ? 64 : dOut[k]) - (dIn[k] >= INF ? 64 : dIn[k]);
+            sum += sdPx;
+            cnt++;
+          }
+        }
+        const sdDeg = (sum / cnt) * cellDeg;
+        const idx = (row + x) * 4;
+        rgba[idx] = Math.max(0, Math.min(255, Math.round((sdDeg * inv2Coarse + 0.5) * 255)));
+        rgba[idx + 1] = Math.max(0, Math.min(255, Math.round((sdDeg * inv2Fine + 0.5) * 255)));
+        rgba[idx + 2] = 0;
+        rgba[idx + 3] = 255;
+      }
+    }
+
+    const localTex = new Cesium.TextureUniform({
+      typedArray: rgba,
+      width: sz,
+      height: sz,
+      pixelFormat: Cesium.PixelFormat.RGBA,
+      pixelDatatype: Cesium.PixelDatatype.UNSIGNED_BYTE,
+      minificationFilter: Cesium.TextureMinificationFilter.LINEAR,
+      magnificationFilter: Cesium.TextureMagnificationFilter.LINEAR,
+      repeat: false,
+    });
 
     this._localRectScratch.x = minLon;
     this._localRectScratch.y = minLat;
@@ -818,8 +1116,8 @@ export class PlanetaryOverlaysManager {
     const camCarto = this.viewer.camera.positionCartographic;
     const camAltM = camCarto ? camCarto.height : 5.0;
 
-    // 1. Ground-Draped Night City Lights (directly on Google 3D Tiles — 0.000 m float, zero streaks!)
-    if (camAltM > 2200) {
+    // 1. Eagerly load 500 m NASA Black Marble textures whenever high up OR Gray Zones are enabled!
+    if (camAltM > 2200 || this.grayZonesEnabled) {
       this._ensureNightLightsTextures(shader);
     }
 
@@ -827,18 +1125,21 @@ export class PlanetaryOverlaysManager {
     const nlAlpha = this._nightGlobalReady ? nlT * nlT * (3 - 2 * nlT) : 0.0;
     this._nlParamsScratch.x = nlAlpha;
     this._nlParamsScratch.y = this._nlHasDetail;
+    this._nlParamsScratch.z = this._nightGlobalReady ? 1.0 : 0.0;
     shader.setUniform('u_nlParams', this._nlParamsScratch);
 
-    if (nlAlpha > 0.005) {
+    if (nlAlpha > 0.005 || this.grayZonesEnabled) {
       this._maybeUpdateNightDetailPatch(shader, camAltM);
-      const sf = this.world?.sunFixedDir || { x: 1, y: 0, z: 0 };
-      this._sunDirScratch.x = sf.x;
-      this._sunDirScratch.y = sf.y;
-      this._sunDirScratch.z = sf.z;
-      shader.setUniform('u_sunFixedDir', this._sunDirScratch);
+      if (nlAlpha > 0.005) {
+        const sf = this.world?.sunFixedDir || { x: 1, y: 0, z: 0 };
+        this._sunDirScratch.x = sf.x;
+        this._sunDirScratch.y = sf.y;
+        this._sunDirScratch.z = sf.z;
+        shader.setUniform('u_sunFixedDir', this._sunDirScratch);
+      }
     }
 
-    // 2. Ground-Draped Gray Zones (at human/small scale: gray fill disappears -> ONLY dividing light-blue line!)
+    // 2. Ultra-Precise Ground-Draped Gray Zones (500 m NASA urban footprints + LIVE Google 3D Tiles geometry!)
     if (this.grayZonesEnabled && !this._grayGlobalUploaded) {
       this._uploadGlobalGraySdf(shader);
     }
@@ -849,8 +1150,6 @@ export class PlanetaryOverlaysManager {
 
       const useLocalTangent = camAltM < 30000 ? 1.0 : 0.0;
       const pScale = player ? player.scale : 1.0;
-      // At human / small scale (scale <= 15 or camAlt < 350 m), fade gray fill to 0.0 so ground stays 100% clear
-      // and ONLY the crisp dividing light-blue line shows! Smoothly fade in 50% gray at larger scales (350..1800 m).
       const fillT = pScale <= 15
         ? 0.0
         : Cesium.Math.clamp((camAltM - 350) / 1450, 0, 1);

@@ -394,72 +394,72 @@ export class WorldManager {
             float latRad = asin(clamp(geodN.z, -1.0, 1.0));
             float lonRad = atan(geodN.y, geodN.x);
 
-            // ── 1. Ground-Draped NASA Black Marble Night City Illumination (0.000 m float, zero streaks!) ──
-            if (needNight) {
+            // Sample 500 m NASA Black Marble VIIRS (used BOTH for Night City Lights AND real-shape Gray Zones!)
+            float nlDensity = 0.0;
+            if (needNight || (needGray && u_nlParams.z > 0.5)) {
+              float mercX = clamp(fract(lonRad / 6.28318530718 + 0.5), 0.0005, 0.9995);
+              float sinLat = clamp(sin(latRad), -0.9958, 0.9958);
+              float mercY = clamp(0.5 - log((1.0 + sinLat) / (1.0 - sinLat)) / 12.56637061436, 0.0005, 0.9995);
+
+              vec3 nlTex = texture(u_nlGlobalTex, vec2(mercX, mercY)).rgb;
+
+              if (u_nlParams.y > 0.5 && u_nlDetailRect.z > 0.0005 && u_nlDetailRect.w > 0.0005) {
+                float dx = fract(mercX - u_nlDetailRect.x);
+                float dy = mercY - u_nlDetailRect.y;
+                float du = dx / u_nlDetailRect.z;
+                float dv = dy / u_nlDetailRect.w;
+                if (du > 0.005 && du < 0.995 && dv > 0.005 && dv < 0.995) {
+                  float edge = min(min(du - 0.005, 0.995 - du), min(dv - 0.005, 0.995 - dv));
+                  float blend = smoothstep(0.0, 0.065, edge);
+                  vec3 detTex = texture(u_nlDetailTex, vec2(clamp(du, 0.002, 0.998), clamp(dv, 0.002, 0.998))).rgb;
+                  nlTex = mix(nlTex, detTex, blend);
+                }
+              }
+
+              float warmth = nlTex.r - nlTex.b * 0.93;
+              float warmGate = clamp(smoothstep(0.005, 0.044, warmth) + smoothstep(0.46, 0.72, nlTex.r), 0.0, 1.0);
+              float rawLight = clamp((nlTex.r - 0.138) / 0.862, 0.0, 1.0);
+              nlDensity = pow(rawLight * warmGate, 0.78);
+            }
+
+            // ── 1. Ground-Draped NASA Black Marble Pinpoint Night City Illumination ──
+            if (needNight && nlDensity > 0.015) {
               float sunDot = dot(geodN, normalize(u_sunFixedDir));
               float nightMask = smoothstep(0.05, -0.14, sunDot);
               if (nightMask > 0.004) {
-                float mercX = clamp(fract(lonRad / 6.28318530718 + 0.5), 0.0005, 0.9995);
-                float sinLat = clamp(sin(latRad), -0.9958, 0.9958);
-                float mercY = clamp(0.5 - log((1.0 + sinLat) / (1.0 - sinLat)) / 12.56637061436, 0.0005, 0.9995);
+                float cosLatNl = max(0.2, cos(latRad));
+                vec2 nlCoord = vec2(degrees(lonRad) * cosLatNl, degrees(latRad));
+                float degPerPx = max(length(fwidth(nlCoord)), 0.00035);
+                float targetFreq = clamp(0.18 / degPerPx, 16.0, 480.0);
+                float logF = log2(targetFreq);
+                float fLo = exp2(floor(logF));
+                float fMix = fract(logF);
 
-                // TextureUniform typedArray stores canvas row 0 (North, mercY=0) at uv.y=0 -> direct match!
-                vec3 nlTex = texture(u_nlGlobalTex, vec2(mercX, mercY)).rgb;
+                float dotsA = nlPinpointLayer(nlCoord, fLo, nlDensity);
+                float dotsB = nlPinpointLayer(nlCoord, fLo * 2.0, nlDensity);
+                float dotsFine = nlPinpointLayer(nlCoord + vec2(0.37, 0.61), fLo * 2.5, nlDensity * 0.9);
+                float pinpoint = mix(dotsA, dotsB, fMix) * 0.85 + dotsFine * 0.55;
 
-                if (u_nlParams.y > 0.5 && u_nlDetailRect.z > 0.0005 && u_nlDetailRect.w > 0.0005) {
-                  float dx = fract(mercX - u_nlDetailRect.x);
-                  float dy = mercY - u_nlDetailRect.y;
-                  float du = dx / u_nlDetailRect.z;
-                  float dv = dy / u_nlDetailRect.w;
-                  if (du > 0.005 && du < 0.995 && dv > 0.005 && dv < 0.995) {
-                    float edge = min(min(du - 0.005, 0.995 - du), min(dv - 0.005, 0.995 - dv));
-                    float blend = smoothstep(0.0, 0.065, edge);
-                    vec3 detTex = texture(u_nlDetailTex, vec2(clamp(du, 0.002, 0.998), clamp(dv, 0.002, 0.998))).rgb;
-                    nlTex = mix(nlTex, detTex, blend);
-                  }
-                }
+                float ambientGlow = nlDensity * nlDensity * 0.14;
+                float sparkle = clamp(pinpoint * (0.65 + 0.55 * nlDensity) + ambientGlow, 0.0, 1.35);
 
-                float warmth = nlTex.r - nlTex.b * 0.93;
-                float warmGate = clamp(smoothstep(0.005, 0.044, warmth) + smoothstep(0.46, 0.72, nlTex.r), 0.0, 1.0);
-                float rawLight = clamp((nlTex.r - 0.138) / 0.862, 0.0, 1.0);
-                float density = pow(rawLight * warmGate, 0.78);
+                if (sparkle > 0.012) {
+                  vec3 deepAmber  = vec3(0.84, 0.38, 0.05);
+                  vec3 warmGold   = vec3(1.00, 0.68, 0.16);
+                  vec3 brightCore = vec3(1.00, 0.95, 0.76);
+                  vec3 nlCol = mix(deepAmber, warmGold, smoothstep(0.06, 0.45, sparkle));
+                  nlCol = mix(nlCol, brightCore, smoothstep(0.58, 1.15, sparkle));
+                  nlCol *= (0.95 + 0.45 * smoothstep(0.35, 1.1, sparkle));
 
-                if (density > 0.015) {
-                  // Break every city into thousands of tiny individual glittering pinpoint dots
-                  // (no large ugly solid white/yellow splotches at ANY altitude!)
-                  float cosLatNl = max(0.2, cos(latRad));
-                  vec2 nlCoord = vec2(degrees(lonRad) * cosLatNl, degrees(latRad));
-                  float degPerPx = max(length(fwidth(nlCoord)), 0.00035);
-                  float targetFreq = clamp(0.18 / degPerPx, 16.0, 480.0);
-                  float logF = log2(targetFreq);
-                  float fLo = exp2(floor(logF));
-                  float fMix = fract(logF);
-
-                  float dotsA = nlPinpointLayer(nlCoord, fLo, density);
-                  float dotsB = nlPinpointLayer(nlCoord, fLo * 2.0, density);
-                  float dotsFine = nlPinpointLayer(nlCoord + vec2(0.37, 0.61), fLo * 2.5, density * 0.9);
-                  float pinpoint = mix(dotsA, dotsB, fMix) * 0.85 + dotsFine * 0.55;
-
-                  // Subtle warm city ambient floor (12% max) + crisp sparkling individual golden dots!
-                  float ambientGlow = density * density * 0.14;
-                  float sparkle = clamp(pinpoint * (0.65 + 0.55 * density) + ambientGlow, 0.0, 1.35);
-
-                  if (sparkle > 0.012) {
-                    vec3 deepAmber  = vec3(0.84, 0.38, 0.05);
-                    vec3 warmGold   = vec3(1.00, 0.68, 0.16);
-                    vec3 brightCore = vec3(1.00, 0.95, 0.76);
-                    vec3 nlCol = mix(deepAmber, warmGold, smoothstep(0.06, 0.45, sparkle));
-                    nlCol = mix(nlCol, brightCore, smoothstep(0.58, 1.15, sparkle));
-                    nlCol *= (0.95 + 0.45 * smoothstep(0.35, 1.1, sparkle));
-
-                    float finalNl = clamp(smoothstep(0.012, 0.35, sparkle) * nightMask * u_nlParams.x * 0.95, 0.0, 0.95);
-                    material.diffuse = mix(material.diffuse, clamp(nlCol, 0.0, 1.55), finalNl);
-                  }
+                  float finalNl = clamp(smoothstep(0.012, 0.35, sparkle) * nightMask * u_nlParams.x * 0.95, 0.0, 0.95);
+                  material.diffuse = mix(material.diffuse, clamp(nlCol, 0.0, 1.55), finalNl);
                 }
               }
             }
 
-            // ── 2. Ground-Draped Gray Zones (at human scale: gray fill fades out -> ONLY thin blue edge line!) ──
+            // ── 2. Ultra-Precise Ground-Draped Gray Zones ──
+            // Global/Regional: Real 500 m NASA VIIRS urban footprints masked by verified 3D countries (zero fake ovals!)
+            // Local/Human Scale: Live real Google 3D Tiles triangle/geometry-density classifier (~15 m precision!)
             if (needGray) {
               float latDeg;
               float lonDeg;
@@ -477,13 +477,21 @@ export class WorldManager {
                 lonDeg = degrees(lonRad);
               }
 
+              // Global mask: R = verified 3D-country envelope SDF (< 0 inside country), G = tight urban core fallback SDF
               vec2 gUv = vec2(fract((lonDeg + 180.0) / 360.0), clamp((latDeg + 90.0) / 180.0, 0.001, 0.999));
               vec2 gRG = texture(u_gzGlobalSdf, gUv).rg;
-              float gCoarse = (gRG.r - 0.5) * 2.4;
-              float gFine   = (gRG.g - 0.5) * 0.24;
-              float baseSdf = abs(gCoarse) < 0.095 ? gFine : gCoarse;
+              float countrySdf = (gRG.r - 0.5) * 4.0;
+              float coreFallbackSdf = (gRG.g - 0.5) * 2.4;
 
-              if (u_gzHasLocal > 0.5 && u_gzLocalRect.z > 0.001 && u_gzLocalRect.w > 0.001) {
+              // Combine verified 3D-country envelope with real 500 m NASA Black Marble urban silhouette (zero fake ovals!)
+              float sdf = coreFallbackSdf;
+              if (u_nlParams.z > 0.5) {
+                float urbanSdf = (0.048 - nlDensity) * 0.45;
+                sdf = max(countrySdf, urbanSdf);
+              }
+
+              // Override seamlessly with LIVE Google 3D Tiles geometry-classified local SDF (< 18 km -> ~14 m/texel!)
+              if (u_gzHasLocal > 0.5 && u_gzLocalRect.z > 0.0005 && u_gzLocalRect.w > 0.0005) {
                 float dLon = fract((lonDeg - u_gzLocalRect.x) / 360.0) * 360.0;
                 float lu = dLon / u_gzLocalRect.z;
                 float lv = (latDeg - u_gzLocalRect.y) / u_gzLocalRect.w;
@@ -493,26 +501,15 @@ export class WorldManager {
                   float lFine   = (lRG.g - 0.5) * (u_gzLocalParams.y * 2.0);
                   float lSdf = abs(lCoarse) < (u_gzLocalParams.y * 0.82) ? lFine : lCoarse;
                   float edge = min(min(lu, 1.0 - lu), min(lv, 1.0 - lv));
-                  float w = smoothstep(0.0, 0.05, edge);
-                  baseSdf = mix(baseSdf, lSdf, w);
+                  float w = smoothstep(0.0, 0.06, edge);
+                  sdf = mix(sdf, lSdf, w);
                 }
-              }
-
-              // Subtle realistic boundary detail without cutting wildly into real 3D suburbs
-              float sdf = baseSdf;
-              if (abs(baseSdf) < 0.08) {
-                float cosLat = max(0.2, cos(radians(latDeg)));
-                vec2 np = vec2(lonDeg * cosLat, latDeg);
-                float n1 = (gzNoise(np * 12.0)  - 0.5) * 0.014;
-                float n2 = (gzNoise(np * 48.0)  - 0.5) * 0.0052;
-                float n3 = (gzNoise(np * 180.0) - 0.5) * 0.0018;
-                sdf += (n1 + n2 + n3);
               }
 
               float fw = max(fwidth(sdf), 1e-6);
               float pxDist = sdf / fw;
 
-              // u_gzLocalParams.w smoothly fades from 0.0 at human/small scale -> 0.50 at large/global scale!
+              // At human/small scale: gray fill = 0.0 (ground stays 100% clear!), ONLY crisp dividing light-blue line!
               float grayFill = smoothstep(-0.5, 0.5, pxDist) * u_gzLocalParams.w;
               float thinBlueEdge = 1.0 - smoothstep(0.30, 1.15, abs(pxDist));
 

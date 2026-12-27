@@ -822,9 +822,10 @@ export class InputController {
   }
 
   /**
-   * Read combined frame input for PlayerController.update()
+   * Read combined frame input for PlayerController, Vehicles, Boats, Combat & FPV Drone.
+   * Accepts calibrated GamepadManager state so Xbox/PS/Switch/FPV Radio controllers work everywhere!
    */
-  pollFrameInput() {
+  pollFrameInput(gp = null) {
     if (this.paused) {
       this.jumpQueued = false;
       this.punchQueued = false;
@@ -844,7 +845,34 @@ export class InputController {
         fireHeld: false,
         reloadPressed: false,
         blockHeld: false,
+        gp: null,
       };
+    }
+
+    // Dispatch edge-triggered & continuous Gamepad actions across all modes
+    const hasGp = Boolean(gp && gp.connected);
+    if (hasGp) {
+      if (this.fpvDroneMode) {
+        if (gp.interactPressed) this.callbacks.onToggleView?.();
+        if (gp.bPressed) this.callbacks.onResetDrone?.();
+        if (gp.lbPressed) this.callbacks.onDroneTiltStep?.(-5);
+        if (gp.rbPressed) this.callbacks.onDroneTiltStep?.(5);
+        if (gp.toggleDronePressed) this.callbacks.onToggleFpvDrone?.();
+      } else {
+        // Right stick analog camera look (on foot, swimming, driving, or boating!)
+        if (Math.abs(gp.lookYawDelta) > 0 || Math.abs(gp.lookPitchDelta) > 0) {
+          this.callbacks.onLook?.(gp.lookYawDelta, gp.lookPitchDelta);
+        }
+        if (gp.interactPressed) this.callbacks.onInteractVehicle?.();
+        if (gp.toggleViewPressed) this.callbacks.onToggleView?.();
+        if (!this.inVehicle) {
+          if (gp.toggleFlyPressed) this.callbacks.onToggleFly?.();
+          if (gp.resetSizePressed) this.callbacks.onResetSize?.();
+          if (gp.toggleDronePressed) this.callbacks.onToggleFpvDrone?.();
+          if (gp.weaponCycleDelta !== 0) this.callbacks.onCycleWeapon?.(gp.weaponCycleDelta);
+          if (gp.scaleFactor !== 1.0) this.callbacks.onScaleStep?.(gp.scaleFactor);
+        }
+      }
     }
 
     const kbFwd =
@@ -857,41 +885,70 @@ export class InputController {
     const mobileSteer = this.inVehicle
       ? (this.mobileSteerRightHeld ? 1 : 0) - (this.mobileSteerLeftHeld ? 1 : 0)
       : 0;
-    const forward = Math.max(-1, Math.min(1, kbFwd + (this.inVehicle ? 0 : this.joyY)));
-    const right = Math.max(-1, Math.min(1, kbRight + (this.inVehicle ? mobileSteer : this.joyX)));
+
+    const gpMoveFwd = hasGp && !this.fpvDroneMode
+      ? (this.inVehicle ? (gp.rt - gp.lt) + gp.ly : gp.ly)
+      : 0;
+    const gpMoveRight = hasGp && !this.fpvDroneMode ? gp.lx : 0;
+
+    const forward = Math.max(-1, Math.min(1, kbFwd + (this.inVehicle ? 0 : this.joyY) + gpMoveFwd));
+    const right = Math.max(-1, Math.min(1, kbRight + (this.inVehicle ? mobileSteer : this.joyX) + gpMoveRight));
 
     const driveThrottle = Math.max(
       0,
-      Math.min(1, (kbFwd > 0 ? 1 : 0) + (this.mobileGasHeld ? 1 : 0))
+      Math.min(
+        1,
+        (kbFwd > 0 ? 1 : 0) +
+          (this.mobileGasHeld ? 1 : 0) +
+          (hasGp && this.inVehicle ? gp.rt + Math.max(0, gp.ly) : 0)
+      )
     );
     const driveBrake = Math.max(
       0,
-      Math.min(1, (kbFwd < 0 ? 1 : 0) + (this.mobileBrakeHeld ? 1 : 0))
+      Math.min(
+        1,
+        (kbFwd < 0 ? 1 : 0) +
+          (this.mobileBrakeHeld ? 1 : 0) +
+          (hasGp && this.inVehicle ? gp.lt + Math.max(0, -gp.ly) : 0)
+      )
     );
 
     const sprint =
       this.keys.has('ShiftLeft') ||
       this.keys.has('ShiftRight') ||
       this.mobileSprint ||
-      this.joyAutoSprint;
+      this.joyAutoSprint ||
+      (hasGp && !this.inVehicle && gp.sprintHeld);
 
     const crouch =
       this.keys.has('KeyC') ||
       this.keys.has('ControlLeft') ||
-      this.keys.has('ControlRight');
+      this.keys.has('ControlRight') ||
+      (hasGp && !this.inVehicle && gp.crouchHeld);
 
-    const jumpPressed = this.jumpQueued;
+    const jumpPressed = this.jumpQueued || (hasGp && !this.inVehicle && !this.fpvDroneMode && gp.jumpPressed);
     this.jumpQueued = false;
-    const jumpHeld = this.keys.has('Space') || this.mobileJumpHeld || this.mobileDriftHeld;
+    const jumpHeld =
+      this.keys.has('Space') ||
+      this.mobileJumpHeld ||
+      this.mobileDriftHeld ||
+      (hasGp && !this.fpvDroneMode && (gp.jumpHeld || (this.inVehicle && gp.crouchHeld)));
 
-    const attackPunchPressed = this.punchQueued;
+    const attackPunchPressed = this.punchQueued || (hasGp && !this.inVehicle && !this.fpvDroneMode && gp.firePressed);
     this.punchQueued = false;
-    const attackKickPressed = this.kickQueued;
+    const attackKickPressed = this.kickQueued || (hasGp && !this.inVehicle && !this.fpvDroneMode && gp.kickPressed);
     this.kickQueued = false;
-    const reloadPressed = this.reloadQueued;
+    const reloadPressed = this.reloadQueued || (hasGp && !this.inVehicle && !this.fpvDroneMode && gp.reloadPressed);
     this.reloadQueued = false;
-    const fireHeld = this.mouseFireHeld || this.mobileFireHeld || this.keys.has('KeyQ');
-    const blockHeld = this.keys.has('KeyB') || this.mobileBlockHeld;
+    const fireHeld =
+      this.mouseFireHeld ||
+      this.mobileFireHeld ||
+      this.keys.has('KeyQ') ||
+      (hasGp && !this.inVehicle && !this.fpvDroneMode && gp.fireHeld);
+    const blockHeld =
+      this.keys.has('KeyB') ||
+      this.mobileBlockHeld ||
+      (hasGp && !this.inVehicle && !this.fpvDroneMode && gp.blockHeld);
 
     const kbPitch =
       (this.keys.has('ArrowUp') || this.keys.has('KeyI') ? 1 : 0) -
@@ -936,6 +993,7 @@ export class InputController {
       fpvYaw: this.fpvYaw,
       fpvPitch,
       fpvRoll,
+      gp: hasGp ? gp : null,
     };
   }
 }

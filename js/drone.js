@@ -401,18 +401,27 @@ export class FpvDroneManager {
       player.avatar.setVisible(true);
     }
 
-    // 1. Merge Inputs: Gamepad/FPV Radio > Mobile Dual FPV Sticks > Keyboard+Mouse
-    const gp = this._pollGamepad(player);
+    // 1. Merge Inputs: Calibrated GamepadManager/FPV Radio > Mobile Dual FPV Sticks > Keyboard+Mouse
+    const gpState = input.gp || null;
+    if (gpState && gpState.connected) {
+      this.gamepadConnected = true;
+      this.gamepadName = gpState.name || 'Controller';
+      this.isRadioThrottleMode = Boolean(gpState.isRadio);
+    } else {
+      this.gamepadConnected = false;
+      this.gamepadName = '';
+    }
+
     let throttleIn = this.throttle01;
     let yawIn = 0;
     let pitchIn = 0;
     let rollIn = 0;
 
-    if (gp && gp.active) {
-      throttleIn = gp.throttle;
-      yawIn = gp.yaw;
-      pitchIn = gp.pitch;
-      rollIn = gp.roll;
+    if (gpState && gpState.fpvActive) {
+      throttleIn = gpState.fpvThrottle;
+      yawIn = gpState.fpvYaw;
+      pitchIn = gpState.fpvPitch;
+      rollIn = gpState.fpvRoll;
     } else if (input.fpvTouchActive) {
       // Mobile Dual-Thumb Mode-2 FPV Sticks!
       throttleIn = input.fpvThrottle;

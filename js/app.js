@@ -9,11 +9,12 @@ import {
   DEMO_ORIGIN,
   PRESET_LOCATIONS,
   STORAGE_KEYS,
-} from './config.js?v=59';
-import { WorldManager } from './world.js?v=66';
+} from './config.js?v=68';
+import { WorldManager } from './world.js?v=68';
 import { HumanAvatar } from './avatar.js?v=66';
 import { PlayerController } from './player.js?v=59';
-import { InputController } from './controls.js?v=67';
+import { InputController } from './controls.js?v=68';
+import { GamepadManager } from './gamepad.js?v=68';
 import { WeatherManager } from './weather.js?v=65';
 import { WaterManager } from './water.js?v=66';
 import { MultiplayerManager, PLAYER_COLORS } from './multiplayer.js?v=67';
@@ -21,12 +22,12 @@ import { CountryBordersManager } from './borders.js?v=59';
 import { VehicleManager } from './vehicles.js?v=65';
 import { BoatManager } from './boats.js?v=59';
 import { CombatManager } from './combat.js?v=66';
-import { PlanetaryOverlaysManager } from './overlays.js?v=64';
+import { PlanetaryOverlaysManager } from './overlays.js?v=68';
 import { SoundEngine } from './audio.js?v=59';
 import { ARCameraManager } from './ar-camera.js?v=59';
 import { WorldScanManager, SUPABASE_SETUP_SQL } from './scans.js?v=59';
 import { GraffitiManager, GRAFFITI_COLORS } from './graffiti.js?v=59';
-import { FpvDroneManager } from './drone.js?v=65';
+import { FpvDroneManager } from './drone.js?v=68';
 import { KingOfTheHillManager } from './koth.js?v=65';
 
 const Cesium = window.Cesium;
@@ -34,6 +35,7 @@ const Cesium = window.Cesium;
 class WalkTheWorldApp {
   constructor() {
     this.audio = new SoundEngine();
+    this.gamepad = new GamepadManager();
     this.world = new WorldManager('cesiumContainer');
     this.avatar = new HumanAvatar(this.world.viewer);
     this.weather = new WeatherManager(this.world.viewer, this.world);
@@ -124,6 +126,7 @@ class WalkTheWorldApp {
       onResetDrone: () => this.drone.resetAtPilot(this.player),
       onDroneTiltStep: (delta) => this._syncDroneTiltLabel(this.drone.adjustCamTilt(delta)),
       onSelectWeapon: (slotIdx) => this.combat.selectWeapon(slotIdx),
+      onCycleWeapon: (delta) => this.combat.selectWeapon((this.combat.weaponIndex + delta + 5) % 5),
       onToggleView: () => this._handleToggleView(),
       onToggleFly: () => this._handleToggleFly(),
       onSnapGround: () => this._handleSnapGround(),
@@ -326,6 +329,25 @@ class WalkTheWorldApp {
     this.checkGrayZones = document.getElementById('checkGrayZones');
     this.checkHeadBob = document.getElementById('checkHeadBob');
     this.checkForceTouch = document.getElementById('checkForceTouch');
+
+    // Controller & Stick Calibration Settings UI
+    this.elGpStatusBadge = document.getElementById('gpStatusBadge');
+    this.elGpDzRingL = document.getElementById('gpDzRingL');
+    this.elGpDzRingR = document.getElementById('gpDzRingR');
+    this.elGpDotL = document.getElementById('gpDotL');
+    this.elGpDotR = document.getElementById('gpDotR');
+    this.elGpReadoutL = document.getElementById('gpReadoutL');
+    this.elGpReadoutR = document.getElementById('gpReadoutR');
+    this.btnGpRecenter = document.getElementById('btnGpRecenter');
+    this.btnGpCalRange = document.getElementById('btnGpCalRange');
+    this.btnGpReset = document.getElementById('btnGpReset');
+    this.elGpCalHint = document.getElementById('gpCalHint');
+    this.sliderGpDeadzone = document.getElementById('sliderGpDeadzone');
+    this.elGpDeadzoneVal = document.getElementById('gpDeadzoneVal');
+    this.sliderGpSens = document.getElementById('sliderGpSens');
+    this.elGpSensVal = document.getElementById('gpSensVal');
+    this.checkGpInvertY = document.getElementById('checkGpInvertY');
+    this.selectGpThrottleMode = document.getElementById('selectGpThrottleMode');
 
     // Teleport modal
     this.elTeleportModal = document.getElementById('teleportModal');
@@ -639,6 +661,62 @@ class WalkTheWorldApp {
       this.input.setForceTouch(this.checkForceTouch.checked);
     });
 
+    // Events: Controller & Stick Calibration
+    this.btnGpRecenter?.addEventListener('click', () => {
+      const ok = this.gamepad.recenterNeutral();
+      this.audio.playToggle(ok);
+      this._showGpCalHint(
+        ok
+          ? '🎯 Neutral stick center saved! Drift eliminated.'
+          : 'Connect a controller and press any button first, then click Recenter.'
+      );
+    });
+    this.btnGpCalRange?.addEventListener('click', () => {
+      if (!this.gamepad.calibratingRange) {
+        if (!this.gamepad.connected) {
+          this._showGpCalHint('Connect a controller and press any button first to calibrate stick range.');
+          return;
+        }
+        this.gamepad.startRangeCalibration();
+        this.btnGpCalRange.textContent = '💾 Save Range';
+        this.btnGpCalRange.classList.add('recording');
+        this._showGpCalHint('Rotate BOTH sticks all the way around in full circles, then click "Save Range"!');
+      } else {
+        this.gamepad.finishRangeCalibration();
+        this.btnGpCalRange.textContent = '🔄 Calibrate Range';
+        this.btnGpCalRange.classList.remove('recording');
+        this.audio.playToggle(true);
+        this._showGpCalHint('✅ Stick full-circle range calibration saved!');
+      }
+    });
+    this.btnGpReset?.addEventListener('click', () => {
+      this.gamepad.resetCalibration();
+      if (this.btnGpCalRange) {
+        this.btnGpCalRange.textContent = '🔄 Calibrate Range';
+        this.btnGpCalRange.classList.remove('recording');
+      }
+      this._syncGamepadCalUI();
+      this.audio.playToggle(false);
+      this._showGpCalHint('↺ Controller calibration reset to factory defaults.');
+    });
+    this.sliderGpDeadzone?.addEventListener('input', () => {
+      const pct = Math.max(0, Math.min(30, parseInt(this.sliderGpDeadzone.value, 10) || 0));
+      this.gamepad.setDeadzone(pct / 100);
+      this._syncGamepadCalUI();
+    });
+    this.sliderGpSens?.addEventListener('input', () => {
+      const sens = Math.max(0.4, Math.min(2.5, parseFloat(this.sliderGpSens.value) || 1.0));
+      this.gamepad.setLookSensitivity(sens);
+      this._syncGamepadCalUI();
+    });
+    this.checkGpInvertY?.addEventListener('change', () => {
+      this.gamepad.setInvertY(this.checkGpInvertY.checked);
+    });
+    this.selectGpThrottleMode?.addEventListener('change', () => {
+      this.gamepad.setRadioThrottleMode(this.selectGpThrottleMode.value);
+    });
+    this._syncGamepadCalUI();
+
     // Hydrate saved FOV, Cloud Transparency & Country Borders preferences
     try {
       const savedFov = parseInt(localStorage.getItem(STORAGE_KEYS.FOV), 10);
@@ -739,6 +817,67 @@ class WalkTheWorldApp {
         }
       }
     });
+  }
+
+  _syncGamepadCalUI() {
+    const cal = this.gamepad?.cal;
+    if (!cal) return;
+    const dzPct = Math.round(cal.deadzone * 100);
+    if (this.sliderGpDeadzone) this.sliderGpDeadzone.value = String(dzPct);
+    if (this.elGpDeadzoneVal) this.elGpDeadzoneVal.textContent = `${dzPct}%`;
+    if (this.sliderGpSens) this.sliderGpSens.value = cal.lookSensitivity.toFixed(1);
+    if (this.elGpSensVal) this.elGpSensVal.textContent = `${cal.lookSensitivity.toFixed(1)}×`;
+    if (this.checkGpInvertY) this.checkGpInvertY.checked = Boolean(cal.invertY);
+    if (this.selectGpThrottleMode) this.selectGpThrottleMode.value = cal.radioThrottleMode || 'auto';
+
+    // Update live inner deadzone circles inside the 92px circular pads
+    const ringPx = Math.max(4, Math.round(cal.deadzone * 92));
+    if (this.elGpDzRingL) {
+      this.elGpDzRingL.style.width = `${ringPx}px`;
+      this.elGpDzRingL.style.height = `${ringPx}px`;
+    }
+    if (this.elGpDzRingR) {
+      this.elGpDzRingR.style.width = `${ringPx}px`;
+      this.elGpDzRingR.style.height = `${ringPx}px`;
+    }
+  }
+
+  _showGpCalHint(msg) {
+    if (!this.elGpCalHint) return;
+    if (!msg) {
+      this.elGpCalHint.classList.add('hidden');
+      this.elGpCalHint.textContent = '';
+      return;
+    }
+    this.elGpCalHint.textContent = msg;
+    this.elGpCalHint.classList.remove('hidden');
+  }
+
+  _updateGamepadMonitorUI(gpState) {
+    if (this.elGpStatusBadge) {
+      if (gpState && gpState.connected) {
+        const shortName = (gpState.name || 'Controller').replace(/\s*\(.*?\)\s*/g, ' ').trim().slice(0, 26);
+        this.elGpStatusBadge.textContent = `🟢 ${shortName || 'Connected'}${gpState.isRadio ? ' (FPV)' : ''}`;
+        this.elGpStatusBadge.classList.add('connected');
+      } else {
+        this.elGpStatusBadge.textContent = '⚪ Press any controller button...';
+        this.elGpStatusBadge.classList.remove('connected');
+      }
+    }
+    const cal = this.gamepad.calAxes;
+    const maxPx = 38;
+    if (this.elGpDotL) {
+      this.elGpDotL.style.transform = `translate3d(${(cal.lx * maxPx).toFixed(1)}px, ${(-cal.ly * maxPx).toFixed(1)}px, 0)`;
+    }
+    if (this.elGpDotR) {
+      this.elGpDotR.style.transform = `translate3d(${(cal.rx * maxPx).toFixed(1)}px, ${(-cal.ry * maxPx).toFixed(1)}px, 0)`;
+    }
+    if (this.elGpReadoutL) {
+      this.elGpReadoutL.textContent = `X ${cal.lx.toFixed(2)} · Y ${cal.ly.toFixed(2)}`;
+    }
+    if (this.elGpReadoutR) {
+      this.elGpReadoutR.textContent = `X ${cal.rx.toFixed(2)} · Y ${cal.ry.toFixed(2)}`;
+    }
   }
 
   _hydrateSavedCredentials() {
@@ -1656,7 +1795,12 @@ class WalkTheWorldApp {
 
       if (!this.hasStarted) return;
 
-      const inputState = this.input.pollFrameInput();
+      const gpState = this.gamepad.poll(dt, this.input.paused);
+      if (!this.elSetupModal.classList.contains('hidden')) {
+        this._updateGamepadMonitorUI(gpState);
+      }
+
+      const inputState = this.input.pollFrameInput(gpState);
       const inVehicleOrBoat = this.vehicles.isControllingPlayer() || this.boats.isControllingPlayer();
       const inDrone = this.drone.isActive();
       this.arCamera.update(dt);
