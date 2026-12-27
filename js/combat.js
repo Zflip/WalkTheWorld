@@ -182,6 +182,10 @@ export class CombatManager {
     this.muzzleFlashTimer = 0;
     this._fireCooldown = 0;
 
+    // Gun holster size-change cooldown (cannot change size while gun is out, or for 10 s after holstering!)
+    this.sizeLockUntilMs = 0;
+    this.humanScaleMax = 1.25;
+
     // Melee state
     this._comboIdx = 0;
     this._action = null;
@@ -211,10 +215,41 @@ export class CombatManager {
     return WEAPON_DEFS[this.weaponIndex] || WEAPON_DEFS[0];
   }
 
+  /**
+   * Fighting (both fists AND guns) is strictly allowed ONLY at human scale (~180 cm)!
+   */
+  isHumanScale() {
+    return (this.player?.scale || 1) <= this.humanScaleMax;
+  }
+
+  /**
+   * Once you pull out ANY gun, you cannot change your size until you holster it
+   * back to Fists AND wait 10 full seconds!
+   */
+  getSizeChangeLockStatus() {
+    if (this.weaponIndex > 0) {
+      return { locked: true, reason: 'gun_out', remainingSec: 10 };
+    }
+    const remMs = this.sizeLockUntilMs - performance.now();
+    if (remMs > 0) {
+      return { locked: true, reason: 'cooldown', remainingSec: Math.ceil(remMs / 1000) };
+    }
+    return { locked: false, reason: null, remainingSec: 0 };
+  }
+
   selectWeapon(slotIndex) {
     const idx = Math.max(0, Math.min(WEAPON_DEFS.length - 1, slotIndex));
+    if (idx > 0 && !this.isHumanScale()) {
+      this.callbacks.onCombatFeedback?.('📏 Shrink to 180 cm (human scale) to equip weapons');
+      return;
+    }
     if (idx === this.weaponIndex) return;
+    const prevIdx = this.weaponIndex;
     this.weaponIndex = idx;
+    // Holstering a gun (switching back to Fists) starts a strict 10-second size-change lock!
+    if (prevIdx > 0 && idx === 0) {
+      this.sizeLockUntilMs = performance.now() + 10000;
+    }
     this.reloadTimer = 0;
     this._fireCooldown = 0.16;
     this.recoilVisual = 0;
@@ -679,6 +714,20 @@ export class CombatManager {
       return;
     }
 
+    // Fighting (fists AND guns) is strictly disabled when scaled above human scale!
+    if (!this.isHumanScale()) {
+      if (this.weaponIndex > 0) {
+        this.weaponIndex = 0;
+        this.sizeLockUntilMs = performance.now() + 10000;
+        this.callbacks.onWeaponChange?.(this.getActiveWeapon(), this.getAmmoText());
+      }
+      this.isBlocking = false;
+      this._action = null;
+      this.reloadTimer = 0;
+      this.player.combatPose = { weaponId: 'fists', aimPitch: 0, recoil: 0, muzzleFlash: false };
+      return;
+    }
+
     // Handle active KO collapse -> automatic random 3D-scanned waterfront respawn!
     if (this.isDead) {
       this._koElapsed += safeDt;
@@ -800,7 +849,9 @@ export class CombatManager {
 
   getHudState() {
     const wep = this.getActiveWeapon();
-    const nearPlayer = this.isNearAnotherPlayer(120);
+    const humanScale = this.isHumanScale();
+    const nearPlayer = humanScale && this.isNearAnotherPlayer(120);
+    const lock = this.getSizeChangeLockStatus();
     return {
       hp: Math.round(this.hp),
       maxHp: this.maxHp,
@@ -810,6 +861,8 @@ export class CombatManager {
       weapon: wep,
       ammoText: this.getAmmoText(),
       nearPlayer,
+      humanScale,
+      sizeLock: lock,
       showWeapons: nearPlayer,
       showBar: nearPlayer || this.hp < this.maxHp || this.isDead,
     };

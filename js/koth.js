@@ -22,12 +22,46 @@ const Cesium = window.Cesium;
 const SLOT_DURATION_MS = 10 * 60 * 1000; // 10 minutes per event
 const CAPTURE_RADIUS_M = 10.0;           // 10 m capture zone radius
 const PEAK_SEARCH_RADIUS_M = 500.0;      // Find highest point within 500 m
-const HOUSE_SEARCH_RADIUS_M = 220.0;     // Search for nearby house roofs around the peak
+const STRUCTURE_SEARCH_RADIUS_M = 280.0; // Search for large buildings, structures & houses near peak
+const HUMAN_SCALE_MAX = 1.25;            // KOTH capture requires human scale (~180 cm)!
 
 const OVERPASS_MIRRORS = [
   'https://overpass-api.de/api/interpreter',
   'https://overpass.kumi.systems/api/interpreter',
 ];
+
+const LARGE_STRUCTURE_TYPES = new Set([
+  'stadium',
+  'tower',
+  'cathedral',
+  'church',
+  'castle',
+  'palace',
+  'museum',
+  'civic',
+  'public',
+  'government',
+  'university',
+  'hospital',
+  'hotel',
+  'commercial',
+  'office',
+  'retail',
+  'supermarket',
+  'apartments',
+  'industrial',
+  'warehouse',
+  'train_station',
+  'transportation',
+  'grandstand',
+  'monument',
+  'fort',
+  'citadel',
+  'observatory',
+  'lighthouse',
+  'water_tower',
+  'bridge',
+]);
 
 const HOUSE_PRIORITY_TYPES = new Set([
   'house',
@@ -40,6 +74,20 @@ const HOUSE_PRIORITY_TYPES = new Set([
   'cabin',
   'residential',
   'farm',
+]);
+
+const IGNORED_SMALL_BUILDINGS = new Set([
+  'garage',
+  'garages',
+  'shed',
+  'hut',
+  'kiosk',
+  'roof',
+  'carport',
+  'toilets',
+  'greenhouse',
+  'boathouse',
+  'allotment_house',
 ]);
 
 // Diverse global pool of verified 3D-scanned (non-grayzone!) hilly & scenic regions
@@ -127,16 +175,14 @@ export class KingOfTheHillManager {
     this._lastBroadcastMs = 0;
     this._settleTimer = 0;
     this._localInside = false;
+    this._localInZoneTooBig = false;
 
-    // 3D Visuals: Global-Scale Towering Sky Beacon + Grounded 10 m Platform Skirt + Capture Zone + Labels
+    // 3D Visuals: Global-Scale Towering Sky Beacon + Clean Ground-Hugging 10 m Zone Ring (no walls/platform!)
     this.beaconLines = this.viewer.scene.primitives.add(new Cesium.PolylineCollection());
     this.beaconBeamCore = null;
     this.beaconBeamGlow = null;
     this.zoneRingLine = null;
-    this.zoneGroundRing = null;
-    this.zoneCylinder = null;
-    this.zoneSkirt = null;
-    this.zoneDeck = null;
+    this.zoneInnerRing = null;
     this.labelCollection = this.viewer.scene.primitives.add(
       new Cesium.LabelCollection({ scene: this.viewer.scene })
     );
@@ -167,20 +213,23 @@ export class KingOfTheHillManager {
   }
 
   /**
-   * Deterministically queries OpenStreetMap (Overpass) for nearby houses around the hilltop peak.
-   * Prioritizes actual houses (house/detached/villa/residential/etc.) closest to the peak so every
-   * online player gets the EXACT same house roof!
+   * Deterministically queries OpenStreetMap (Overpass) for LARGE buildings, prominent structures
+   * (stadiums, towers, castles, commercial/apartment roofs, monuments) OR houses near the peak!
+   * Every online player sorts deterministically to land on the exact same rooftop/structure.
    */
-  async _findNearbyHouse(peakLat, peakLon) {
+  async _findNearbyBuildingOrStructure(peakLat, peakLon) {
     const query =
-      `[out:json][timeout:6];(` +
-      `way["building"~"^(house|detached|residential|semidetached_house|terrace|villa|bungalow|cabin|chalet|farm|apartments|yes)$"]` +
-      `(around:${HOUSE_SEARCH_RADIUS_M},${peakLat.toFixed(5)},${peakLon.toFixed(5)});` +
-      `);out center tags 50;`;
+      `[out:json][timeout:7];(` +
+      `way["building"](around:${STRUCTURE_SEARCH_RADIUS_M},${peakLat.toFixed(5)},${peakLon.toFixed(5)});` +
+      `relation["building"](around:${STRUCTURE_SEARCH_RADIUS_M},${peakLat.toFixed(5)},${peakLon.toFixed(5)});` +
+      `way["man_made"~"^(tower|lighthouse|observatory|water_tower|monument|bridge|pier|silo|works)$"](around:${STRUCTURE_SEARCH_RADIUS_M},${peakLat.toFixed(5)},${peakLon.toFixed(5)});` +
+      `way["leisure"="stadium"](around:${STRUCTURE_SEARCH_RADIUS_M},${peakLat.toFixed(5)},${peakLon.toFixed(5)});` +
+      `way["historic"~"^(castle|monument|fort|citadel)$"](around:${STRUCTURE_SEARCH_RADIUS_M},${peakLat.toFixed(5)},${peakLon.toFixed(5)});` +
+      `);out center bb tags 70;`;
 
     for (const endpoint of OVERPASS_MIRRORS) {
       const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 5500);
+      const timer = setTimeout(() => ctrl.abort(), 6000);
       try {
         const res = await fetch(endpoint, {
           method: 'POST',
@@ -197,24 +246,76 @@ export class KingOfTheHillManager {
           const cLat = Number(el?.center?.lat);
           const cLon = Number(el?.center?.lon);
           if (!Number.isFinite(cLat) || !Number.isFinite(cLon)) continue;
-          const bType = String(el?.tags?.building || 'yes').toLowerCase();
-          if (bType === 'garage' || bType === 'garages' || bType === 'shed' || bType === 'hut' || bType === 'kiosk') {
-            continue;
+
+          const tags = el.tags || {};
+          const bType = String(tags.building || '').toLowerCase();
+          const mmType = String(tags.man_made || '').toLowerCase();
+          const histType = String(tags.historic || '').toLowerCase();
+          const isStadium = String(tags.leisure || '').toLowerCase() === 'stadium';
+
+          if (bType && IGNORED_SMALL_BUILDINGS.has(bType)) continue;
+
+          // Estimate footprint area in m² from bounding box
+          let areaM2 = 120;
+          if (el.bounds) {
+            const cosL = Math.max(0.2, Math.cos((cLat * Math.PI) / 180));
+            const hM = Math.abs(el.bounds.maxlat - el.bounds.minlat) * 111320;
+            const wM = Math.abs(el.bounds.maxlon - el.bounds.minlon) * 111320 * cosL;
+            areaM2 = Math.max(10, hM * wM * 0.72);
           }
+          if (areaM2 < 45 && !mmType && !histType && !isStadium) continue;
+
+          const levels = parseInt(tags['building:levels'], 10) || 0;
+          const heightM = parseFloat(tags.height) || 0;
+          const isLargeStruct =
+            isStadium ||
+            Boolean(mmType) ||
+            Boolean(histType) ||
+            LARGE_STRUCTURE_TYPES.has(bType) ||
+            areaM2 >= 420 ||
+            levels >= 4 ||
+            heightM >= 14;
           const isHouse = HOUSE_PRIORITY_TYPES.has(bType);
+
+          // Tier 0 = Large buildings / landmarks / major structures, Tier 1 = Houses, Tier 2 = Other buildings
+          const tier = isLargeStruct ? 0 : isHouse ? 1 : 2;
           const dist = this._distMeters(peakLat, peakLon, cLat, cLon);
+
+          // Human-friendly rooftop label
+          let label = isHouse ? 'House Roof' : 'Building Roof';
+          if (tags.name && String(tags.name).trim().length <= 26) {
+            label = String(tags.name).trim();
+          } else if (isStadium) {
+            label = 'Stadium';
+          } else if (mmType) {
+            label = mmType.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+          } else if (histType) {
+            label = histType.replace(/\b\w/g, (c) => c.toUpperCase());
+          } else if (isLargeStruct) {
+            label = 'Large Building Roof';
+          }
+
+          // Prioritize prominence (larger footprint + closer to peak) within each tier
+          const prominenceScore = dist - Math.min(180, Math.sqrt(areaM2) * 3.2) - levels * 12;
+
           candidates.push({
             id: Number(el.id) || 0,
             lat: cLat,
             lon: cLon,
-            bType,
-            tier: isHouse ? 0 : 1,
+            label,
+            isLargeStruct,
+            tier,
+            prominenceScore,
             dist,
           });
         }
         if (candidates.length > 0) {
-          // Deterministic sort: real houses first, then closest to the hilltop peak, then OSM ID
-          candidates.sort((a, b) => (a.tier - b.tier) || (a.dist - b.dist) || (a.id - b.id));
+          candidates.sort(
+            (a, b) =>
+              (a.tier - b.tier) ||
+              (a.prominenceScore - b.prominenceScore) ||
+              (a.id - b.id)
+          );
           return candidates[0];
         }
         return null;
@@ -307,27 +408,29 @@ export class KingOfTheHillManager {
     // Abort if slot rolled over while fetching
     if (this.slotId !== slotId) return;
 
-    // Check if there are any houses near the hilltop peak — if so, place KOTH right on a house roof!
-    let onHouseRoof = false;
-    const nearbyHouse = await this._findNearbyHouse(bestLat, bestLon);
+    // Check for large buildings, structures, or houses near the hilltop peak!
+    let onStructure = false;
+    let structureLabel = '';
+    const nearbyStruct = await this._findNearbyBuildingOrStructure(bestLat, bestLon);
     if (this.slotId !== slotId) return;
-    if (nearbyHouse) {
-      bestLat = nearbyHouse.lat;
-      bestLon = nearbyHouse.lon;
-      onHouseRoof = true;
+    if (nearbyStruct) {
+      bestLat = nearbyStruct.lat;
+      bestLon = nearbyStruct.lon;
+      onStructure = true;
+      structureLabel = nearbyStruct.label || 'Building Roof';
     }
 
     this.hill = {
-      name: onHouseRoof ? `${seed.name} (House Roof)` : seed.name,
+      name: onStructure ? `${seed.name} (${structureLabel})` : seed.name,
       baseName: seed.name,
       lat: bestLat,
       lon: bestLon,
-      height: bestElev + (onHouseRoof ? 8.0 : 1.0),
-      skirtBottomHeight: bestElev - 24.0,
+      height: bestElev + (onStructure ? (nearbyStruct?.isLargeStruct ? 16.0 : 8.0) : 1.0),
       perimeterHeights: null,
       baseLat,
       baseLon,
-      onHouseRoof,
+      onHouseRoof: onStructure,
+      structureLabel,
       settleBand: 0, // 0=unsettled, 1=<2500m, 2=<600m, 3=<180m, 4=<60m
       settled3D: false,
       settledNear3D: false,
@@ -336,9 +439,9 @@ export class KingOfTheHillManager {
     this._buildVisuals();
     this.audio?.playTeleport();
     this.callbacks.onEventAnnounce?.(
-      onHouseRoof
-        ? `👑 King of the Hill LIVE on a house roof in ${seed.name}! Hold the 10 m roof zone to win 1 🪙 Sheckle!`
-        : `👑 King of the Hill LIVE at ${seed.name}! Hold the 10 m peak to win 1 🪙 Sheckle!`
+      onStructure
+        ? `👑 King of the Hill LIVE at ${structureLabel} in ${seed.name}! Hold the 10 m zone at 180 cm to win 1 🪙 Sheckle!`
+        : `👑 King of the Hill LIVE at ${seed.name}! Hold the 10 m zone at 180 cm to win 1 🪙 Sheckle!`
     );
   }
 
@@ -347,19 +450,7 @@ export class KingOfTheHillManager {
     this.beaconBeamCore = null;
     this.beaconBeamGlow = null;
     this.zoneRingLine = null;
-    this.zoneGroundRing = null;
-    if (this.zoneCylinder && !this.zoneCylinder.isDestroyed()) {
-      this.viewer.scene.primitives.remove(this.zoneCylinder);
-    }
-    this.zoneCylinder = null;
-    if (this.zoneSkirt && !this.zoneSkirt.isDestroyed()) {
-      this.viewer.scene.primitives.remove(this.zoneSkirt);
-    }
-    this.zoneSkirt = null;
-    if (this.zoneDeck && !this.zoneDeck.isDestroyed()) {
-      this.viewer.scene.primitives.remove(this.zoneDeck);
-    }
-    this.zoneDeck = null;
+    this.zoneInnerRing = null;
     if (this.beaconLabel) {
       this.labelCollection.remove(this.beaconLabel);
       this.beaconLabel = null;
@@ -371,61 +462,10 @@ export class KingOfTheHillManager {
     this._lastRingColorKey = '';
   }
 
-  /**
-   * Builds a solid grounded circular platform skirt extending from `hill.height` straight DOWNWARDS
-   * all the way into the terrain/house below so edges NEVER float in mid-air on steep hills or roofs!
-   */
-  _createGroundedSkirtPrimitive(lat, lon, topH, bottomH, beamCol) {
-    const skirtHeight = Math.max(8.0, Math.min(52.0, topH - bottomH));
-    const midH = topH - skirtHeight * 0.5;
-    const skirtMatrix = Cesium.Transforms.eastNorthUpToFixedFrame(
-      Cesium.Cartesian3.fromDegrees(lon, lat, midH)
-    );
-
-    // Solid dark architectural pedestal wall tinted slightly with team/capture status color
-    const wallCol = Cesium.Color.lerp(
-      Cesium.Color.fromCssColorString('#141b29'),
-      beamCol,
-      0.24,
-      new Cesium.Color()
-    ).withAlpha(0.92);
-
-    return this.viewer.scene.primitives.add(
-      new Cesium.Primitive({
-        geometryInstances: new Cesium.GeometryInstance({
-          geometry: new Cesium.CylinderGeometry({
-            length: skirtHeight,
-            topRadius: CAPTURE_RADIUS_M,
-            bottomRadius: CAPTURE_RADIUS_M + 0.55, // Subtle sturdy outward batter down into the ground
-            slices: 40,
-            vertexFormat: Cesium.PerInstanceColorAppearance.VERTEX_FORMAT,
-          }),
-          attributes: {
-            color: Cesium.ColorGeometryInstanceAttribute.fromColor(wallCol),
-          },
-        }),
-        appearance: new Cesium.PerInstanceColorAppearance({
-          translucent: true,
-          closed: false,
-          renderState: {
-            depthTest: { enabled: true },
-            depthMask: true,
-          },
-        }),
-        modelMatrix: skirtMatrix,
-        allowPicking: false,
-        asynchronous: false,
-      })
-    );
-  }
-
   _buildVisuals(colorCss = '#facc15') {
     if (!this.hill) return;
     this._clearVisuals();
     const { lat, lon, height } = this.hill;
-    const skirtBottom = Number.isFinite(this.hill.skirtBottomHeight)
-      ? Math.min(height - 10.0, this.hill.skirtBottomHeight)
-      : height - 26.0;
 
     // 1. Global-Scale Towering Sky Beacon (rises 850 km straight up so you see it from SPACE!)
     const basePos = Cesium.Cartesian3.fromDegrees(lon, lat, Math.max(-50, height));
@@ -449,10 +489,10 @@ export class KingOfTheHillManager {
       }),
     });
 
-    // 2. Crisp 10 m Radius Top Capture Ring + Vertical Support Ribs extending straight down into the ground
+    // 2. Clean Ground-Hugging 10 m Radius Capture Zone Ring ONLY (NO walls, NO platform!)
     const ringPts = [];
-    const groundRingPts = [];
-    const segs = 40;
+    const innerPts = [];
+    const segs = 48;
     const cosLat = Math.max(0.2, Math.cos((lat * Math.PI) / 180));
     const pHeights = this.hill.perimeterHeights;
 
@@ -460,84 +500,40 @@ export class KingOfTheHillManager {
       const a = (i / segs) * Math.PI * 2;
       const rLat = lat + (Math.cos(a) * CAPTURE_RADIUS_M) / 111320;
       const rLon = lon + (Math.sin(a) * CAPTURE_RADIUS_M) / (111320 * cosLat);
-      const topPt = Cesium.Cartesian3.fromDegrees(rLon, rLat, height + 0.14);
-      ringPts.push(topPt);
-
-      const gH = Array.isArray(pHeights) && pHeights.length === segs
+      // Hug the exact real 3D ground/rooftop contour around the 10 m perimeter!
+      const hEdge = Array.isArray(pHeights) && pHeights.length === segs
         ? pHeights[i % segs]
-        : skirtBottom;
-      groundRingPts.push(Cesium.Cartesian3.fromDegrees(rLon, rLat, Math.min(height - 0.05, gH + 0.22)));
+        : height;
+      ringPts.push(Cesium.Cartesian3.fromDegrees(rLon, rLat, hEdge + 0.18));
 
-      // Add 8 glowing vertical edge ribs extending downward from the platform rim straight into the ground
-      if (i < segs && i % 5 === 0) {
-        const botPt = Cesium.Cartesian3.fromDegrees(rLon, rLat, Math.min(height - 2.0, gH - 2.5));
-        this.beaconLines.add({
-          positions: [topPt, botPt],
-          width: 3,
-          material: Cesium.Material.fromType('Color', {
-            color: beamCol.withAlpha(0.72),
-          }),
-        });
-      }
+      const iLat = lat + (Math.cos(a) * (CAPTURE_RADIUS_M * 0.94)) / 111320;
+      const iLon = lon + (Math.sin(a) * (CAPTURE_RADIUS_M * 0.94)) / (111320 * cosLat);
+      innerPts.push(Cesium.Cartesian3.fromDegrees(iLon, iLat, hEdge + 0.14));
     }
 
     this.zoneRingLine = this.beaconLines.add({
       positions: ringPts,
-      width: 6,
+      width: 7,
       material: Cesium.Material.fromType('PolylineGlow', {
         glowPower: 0.35,
         color: beamCol.withAlpha(0.96),
       }),
     });
 
-    if (Array.isArray(pHeights) && pHeights.length === segs) {
-      this.zoneGroundRing = this.beaconLines.add({
-        positions: groundRingPts,
-        width: 3,
-        material: Cesium.Material.fromType('Color', {
-          color: beamCol.withAlpha(0.55),
-        }),
-      });
-    }
+    this.zoneInnerRing = this.beaconLines.add({
+      positions: innerPts,
+      width: 2.5,
+      material: Cesium.Material.fromType('Color', {
+        color: Cesium.Color.WHITE.withAlpha(0.65),
+      }),
+    });
 
-    // 3a. Solid Downward-Extended Platform Skirt (extends outer edges all the way down into the ground/house!)
-    // Horizontal top plane removed so players stand directly on the real roof/terrain inside the ring!
-    this.zoneSkirt = this._createGroundedSkirtPrimitive(lat, lon, height, skirtBottom, beamCol);
-
-    // 3b. Translucent Upper Capture Energy Wall (4.5 m tall above the roof/hilltop)
-    const cylMatrix = Cesium.Transforms.eastNorthUpToFixedFrame(
-      Cesium.Cartesian3.fromDegrees(lon, lat, height + 2.25)
-    );
-    this.zoneCylinder = this.viewer.scene.primitives.add(
-      new Cesium.Primitive({
-        geometryInstances: new Cesium.GeometryInstance({
-          geometry: new Cesium.CylinderGeometry({
-            length: 4.5,
-            topRadius: CAPTURE_RADIUS_M,
-            bottomRadius: CAPTURE_RADIUS_M,
-            slices: 40,
-            vertexFormat: Cesium.PerInstanceColorAppearance.VERTEX_FORMAT,
-          }),
-          attributes: {
-            color: Cesium.ColorGeometryInstanceAttribute.fromColor(beamCol.withAlpha(0.16)),
-          },
-        }),
-        appearance: new Cesium.PerInstanceColorAppearance({
-          translucent: true,
-          closed: false,
-        }),
-        modelMatrix: cylMatrix,
-        allowPicking: false,
-        asynchronous: false,
-      })
-    );
-
-    // 4. Local Street-Level + Global-Scale Crown Beacon Labels
+    // 3. Local Street-Level + Global-Scale Crown Beacon Labels
     const labelTitle = this.hill.onHouseRoof
-      ? `👑 KOTH ROOFTOP · ${this.hill.baseName}`
+      ? `👑 KOTH · ${this.hill.structureLabel || 'ROOFTOP'}`
       : `👑 KING OF THE HILL · ${this.hill.name}`;
     this.beaconLabel = this.labelCollection.add({
-      position: Cesium.Cartesian3.fromDegrees(lon, lat, height + 12),
+      position: Cesium.Cartesian3.fromDegrees(lon, lat, height + 10),
       text: labelTitle,
       font: '700 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
       fillColor: Cesium.Color.fromCssColorString('#fef08a'),
@@ -671,20 +667,18 @@ export class KingOfTheHillManager {
       ? Math.max(...validCenter)
       : validCenter[0];
 
-    // Sample 20 perimeter points around the 10 m edge to measure the exact drop to the ground!
-    let minPerimH = newTopH;
-    const segs = 40;
-    const rawPerim = new Array(20);
+    // Sample 24 perimeter points around the 10 m zone ring so the glowing zone hugs the exact roof/terrain!
+    const segs = 48;
+    const rawPerim = new Array(24);
     let anyPerim = false;
-    for (let i = 0; i < 20; i++) {
-      const a = (i / 20) * Math.PI * 2;
+    for (let i = 0; i < 24; i++) {
+      const a = (i / 24) * Math.PI * 2;
       const rLat = lat + (Math.cos(a) * CAPTURE_RADIUS_M) / 111320;
       const rLon = lon + (Math.sin(a) * CAPTURE_RADIUS_M) / (111320 * cosLat);
       const h = sampleAt(rLat, rLon);
       if (Number.isFinite(h)) {
         rawPerim[i] = h;
         anyPerim = true;
-        if (h < minPerimH) minPerimH = h;
       } else {
         rawPerim[i] = null;
       }
@@ -693,22 +687,19 @@ export class KingOfTheHillManager {
     let perimeterHeights = this.hill.perimeterHeights;
     if (anyPerim) {
       perimeterHeights = new Array(segs);
-      for (let i = 0; i < 20; i++) {
-        const h0 = Number.isFinite(rawPerim[i]) ? rawPerim[i] : minPerimH;
-        const h1 = Number.isFinite(rawPerim[(i + 1) % 20]) ? rawPerim[(i + 1) % 20] : h0;
+      for (let i = 0; i < 24; i++) {
+        const h0 = Number.isFinite(rawPerim[i]) ? rawPerim[i] : newTopH;
+        const h1 = Number.isFinite(rawPerim[(i + 1) % 24]) ? rawPerim[(i + 1) % 24] : h0;
         perimeterHeights[i * 2] = h0;
         perimeterHeights[i * 2 + 1] = 0.5 * (h0 + h1);
       }
     }
 
-    const newBottomH = Math.min(newTopH - 10.0, minPerimH - 4.5);
     const heightChanged = Math.abs(newTopH - this.hill.height) > 0.35;
-    const bottomChanged = Math.abs(newBottomH - (this.hill.skirtBottomHeight ?? newTopH - 24)) > 0.8;
     const bandImproved = targetBand > this.hill.settleBand;
 
-    if (bandImproved || heightChanged || bottomChanged) {
+    if (bandImproved || heightChanged || (anyPerim && !this.hill.perimeterHeights)) {
       this.hill.height = newTopH;
-      this.hill.skirtBottomHeight = newBottomH;
       this.hill.perimeterHeights = perimeterHeights;
       this.hill.settleBand = Math.max(this.hill.settleBand, targetBand);
       this.hill.settled3D = true;
@@ -775,19 +766,20 @@ export class KingOfTheHillManager {
       }
     }
 
-    // 2. Check which players are currently inside the 10 m capture zone!
+    // 2. Check which players are currently inside the 10 m capture zone (STRICTLY HUMAN SCALE ONLY!)
     const inZone = [];
-    const vertMin = this.hill.settledNear3D ? -3.5 : -14.0;
+    const vertMin = this.hill.settledNear3D ? -4.0 : -14.0;
     const vertMax = this.hill.settledNear3D ? 8.0 : 14.0;
     const localDz = player.feetHeight - this.hill.height;
-    const localEligible =
+    const localInHorizVert =
       !combatDead &&
       !inDrone &&
       !player.flyMode &&
-      player.scale <= 2.5 &&
       distToHill <= CAPTURE_RADIUS_M &&
       localDz >= vertMin &&
       localDz <= vertMax;
+    const localEligible = localInHorizVert && player.scale <= HUMAN_SCALE_MAX;
+    this._localInZoneTooBig = localInHorizVert && player.scale > HUMAN_SCALE_MAX;
 
     if (localEligible) {
       inZone.push({
@@ -800,7 +792,7 @@ export class KingOfTheHillManager {
 
     if (this.multiplayer?.remotes) {
       for (const r of this.multiplayer.remotes.values()) {
-        if (r.hp <= 0 || r.scale > 2.5) continue;
+        if (r.hp <= 0 || r.scale > HUMAN_SCALE_MAX) continue;
         const rLat = Cesium.Math.toDegrees(r.latRad);
         const rLon = Cesium.Math.toDegrees(r.lonRad);
         const rDist = this._distMeters(rLat, rLon, this.hill.lat, this.hill.lon);
@@ -930,6 +922,7 @@ export class KingOfTheHillManager {
       leader,
       isContested: this.isContested,
       localInside: this._localInside,
+      localInZoneTooBig: this._localInZoneTooBig,
       holderName: this.currentHolderName,
       winner: this.winner,
       sheckles: this.sheckles,

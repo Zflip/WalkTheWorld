@@ -15,20 +15,21 @@ import { HumanAvatar } from './avatar.js?v=66';
 import { PlayerController } from './player.js?v=59';
 import { InputController } from './controls.js?v=68';
 import { GamepadManager } from './gamepad.js?v=68';
-import { WeatherManager } from './weather.js?v=65';
+import { WeatherManager } from './weather.js?v=69';
 import { WaterManager } from './water.js?v=66';
-import { MultiplayerManager, PLAYER_COLORS } from './multiplayer.js?v=67';
+import { MultiplayerManager, PLAYER_COLORS } from './multiplayer.js?v=69';
+import { ProximityVoiceManager } from './voice.js?v=69';
 import { CountryBordersManager } from './borders.js?v=59';
 import { VehicleManager } from './vehicles.js?v=65';
 import { BoatManager } from './boats.js?v=59';
-import { CombatManager } from './combat.js?v=66';
+import { CombatManager } from './combat.js?v=69';
 import { PlanetaryOverlaysManager } from './overlays.js?v=68';
 import { SoundEngine } from './audio.js?v=59';
 import { ARCameraManager } from './ar-camera.js?v=59';
 import { WorldScanManager, SUPABASE_SETUP_SQL } from './scans.js?v=59';
 import { GraffitiManager, GRAFFITI_COLORS } from './graffiti.js?v=59';
 import { FpvDroneManager } from './drone.js?v=68';
-import { KingOfTheHillManager } from './koth.js?v=65';
+import { KingOfTheHillManager } from './koth.js?v=69';
 
 const Cesium = window.Cesium;
 
@@ -76,6 +77,14 @@ class WalkTheWorldApp {
       onPeerGraffiti: (stroke) => this.graffiti?.mountExternalStroke(stroke),
       onKothUpdate: (data) => this.koth?.receiveNetworkUpdate(data),
       onChatMessage: (msg) => this._appendChatMessage(msg, false),
+      onVoiceSignal: (data) => this.voice?.receiveSignal(data),
+    });
+    this.voice = new ProximityVoiceManager(this.world.viewer, this.multiplayer, {
+      onStateChange: () => this._syncVoiceUI(),
+      onError: (msg) => {
+        this._setStatusToast(msg, false);
+        setTimeout(() => { if (!this.player.landingState) this._setStatusToast(null); }, 3800);
+      },
     });
     this.koth = new KingOfTheHillManager(
       this.world.viewer,
@@ -132,6 +141,21 @@ class WalkTheWorldApp {
       onSnapGround: () => this._handleSnapGround(),
       onOpenTeleport: () => this.openTeleportModal(),
       onScaleStep: (factor) => {
+        // Block size changes while holding any gun OR during the 10-second holster cooldown!
+        const lock = this.combat.getSizeChangeLockStatus();
+        if (lock.locked) {
+          const msg =
+            lock.reason === 'gun_out'
+              ? '🔒 Holster your weapon (press 1) & wait 10s to change size'
+              : `⏳ Size locked for ${lock.remainingSec}s after holstering weapon`;
+          this._showCombatFeedback(msg);
+          this._setStatusToast(msg, false);
+          clearTimeout(this._sizeLockToastTimer);
+          this._sizeLockToastTimer = setTimeout(() => {
+            if (!this.player.landingState) this._setStatusToast(null);
+          }, 1600);
+          return;
+        }
         this.player.scaleBy(factor);
         this.audio.playScaleShift(factor > 1);
       },
@@ -174,10 +198,14 @@ class WalkTheWorldApp {
     this.elModeBadge = document.getElementById('hudModeBadge');
     this.elHeadingDir = document.getElementById('hudHeadingDir');
     this.elHeadingDeg = document.getElementById('hudHeadingDeg');
+    this.elPlayerHeight = document.getElementById('hudPlayerHeight');
     this.elSpeed = document.getElementById('hudSpeed');
     this.elSteps = document.getElementById('hudSteps');
     this.elElevation = document.getElementById('hudElevation');
     this.elWeather = document.getElementById('hudWeather');
+    this.btnVoiceChat = document.getElementById('btnVoiceChat');
+    this.elVoiceChatIcon = document.getElementById('voiceChatIcon');
+    this.elVoiceStatusChip = document.getElementById('voiceStatusChip');
     this.elViewModeLabel = document.getElementById('viewModeLabel');
     this.elFlyModeLabel = document.getElementById('flyModeLabel');
 
@@ -458,6 +486,12 @@ class WalkTheWorldApp {
       this.graffiti.setActive(false);
     });
     this.btnScanModal?.addEventListener('click', () => this.openScanModal());
+    this.btnVoiceChat?.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const on = await this.voice.toggle();
+      this.audio.playToggle(on);
+      this._syncVoiceUI();
+    });
     this.btnChat?.addEventListener('click', (e) => {
       e.stopPropagation();
       if (this.chatOpen) this.closeChat();
@@ -613,6 +647,9 @@ class WalkTheWorldApp {
     this.btnCloseMp.addEventListener('click', () => this.closeModals());
     this.inputPlayerName.addEventListener('change', () => {
       this.multiplayer.setProfile(this.inputPlayerName.value, this.multiplayer.playerColor);
+      if (!this.multiplayer.hasCustomName) {
+        this.multiplayer.setSpawnCityName(this.currentPlaceName);
+      }
     });
     this.btnCopyInvite.addEventListener('click', () => {
       this._copyMpInvite('World link copied! Share it with friends to play together.');
@@ -1013,6 +1050,17 @@ class WalkTheWorldApp {
         addr.county;
       const secondary = addr.city && primary !== addr.city ? addr.city : addr.country;
       const label = [primary, secondary].filter(Boolean).join(', ');
+      const cityForName =
+        addr.city ||
+        addr.town ||
+        addr.village ||
+        addr.municipality ||
+        addr.suburb ||
+        addr.county ||
+        primary;
+      if (cityForName) {
+        this.multiplayer.setSpawnCityName(cityForName);
+      }
       if (label && this.currentPlaceName === 'My Location') {
         this.currentPlaceName = label;
         this.elPlaceName.textContent = label;
@@ -1074,6 +1122,8 @@ class WalkTheWorldApp {
     this.currentPlaceName = loc.name;
     this.elPlaceName.textContent = loc.name;
     this.elModeBadge.textContent = badgeText;
+    // If player has not entered a custom name, automatically name them after the city they spawned in!
+    this.multiplayer.setSpawnCityName(loc.name);
 
     this.elTopHud.classList.remove('hidden');
     this.elHudSubbar.classList.remove('hidden');
@@ -1431,7 +1481,8 @@ class WalkTheWorldApp {
   }
 
   _initMultiplayerUI() {
-    this.inputPlayerName.value = this.multiplayer.playerName;
+    this.inputPlayerName.value = this.multiplayer.hasCustomName ? this.multiplayer.playerName : '';
+    this.inputPlayerName.placeholder = `Default: ${this.multiplayer.playerName} (spawn city)`;
 
     this.elMpSwatches.innerHTML = '';
     for (const c of PLAYER_COLORS) {
@@ -1442,11 +1493,43 @@ class WalkTheWorldApp {
       btn.title = c.name;
       btn.dataset.color = c.hex;
       btn.addEventListener('click', () => {
-        this.multiplayer.setProfile(this.inputPlayerName.value, c.hex);
+        const typedName = this.multiplayer.hasCustomName ? this.inputPlayerName.value : '';
+        this.multiplayer.setProfile(typedName, c.hex);
       });
       this.elMpSwatches.appendChild(btn);
     }
     this._syncMultiplayerUI();
+  }
+
+  _syncVoiceUI() {
+    if (!this.voice) return;
+    const vs = this.voice.getHudState();
+    if (this.btnVoiceChat) {
+      this.btnVoiceChat.classList.toggle('voice-live', vs.enabled);
+      this.btnVoiceChat.classList.toggle('voice-speaking', vs.localSpeaking);
+      this.btnVoiceChat.title = vs.enabled
+        ? 'Proximity Voice Chat ON (Click to Mute)'
+        : 'Enable Proximity Voice Chat (Mic)';
+    }
+    if (this.elVoiceChatIcon) {
+      this.elVoiceChatIcon.textContent = vs.connecting ? '⏳' : vs.enabled ? '🎙️' : '🎙️';
+    }
+    if (this.elVoiceStatusChip) {
+      const showChip = vs.enabled || vs.speakingPeers.length > 0;
+      this.elVoiceStatusChip.classList.toggle('hidden', !showChip);
+      if (showChip) {
+        const talking = vs.speakingPeers.length > 0;
+        this.elVoiceStatusChip.classList.toggle('speaking', talking || vs.localSpeaking);
+        if (talking) {
+          this.elVoiceStatusChip.textContent = `🔊 ${vs.speakingPeers.slice(0, 2).join(', ')}`;
+        } else if (vs.localSpeaking) {
+          this.elVoiceStatusChip.textContent = '🎙️ Talking...';
+        } else {
+          this.elVoiceStatusChip.textContent =
+            vs.connectedCount > 0 ? `🎙️ Voice (${vs.connectedCount} near)` : '🎙️ Voice Live';
+        }
+      }
+    }
   }
 
   _showMpFeedback(msg) {
@@ -1477,6 +1560,11 @@ class WalkTheWorldApp {
     this.btnMultiplayer.classList.toggle('active', count > 1);
 
     if (this.elMpModal.classList.contains('hidden')) return;
+
+    if (this.inputPlayerName && document.activeElement !== this.inputPlayerName) {
+      this.inputPlayerName.value = this.multiplayer.hasCustomName ? this.multiplayer.playerName : '';
+      this.inputPlayerName.placeholder = `Default: ${this.multiplayer.playerName} (spawn city)`;
+    }
 
     if (isConnected) {
       this.elMpStatusBadge.textContent = `🟢 PUBLIC WORLD • ${count} ONLINE`;
@@ -1520,7 +1608,7 @@ class WalkTheWorldApp {
           <div class="mp-player-info">
             <span class="mp-dot" style="background:${p.color};color:${p.color}"></span>
             <div class="mp-player-meta">
-              <strong>${this._escapeHtml(p.name)}</strong>
+              <strong>${p.speaking ? '🔊 ' : p.voiceEnabled ? '🎙️ ' : ''}${this._escapeHtml(p.name)}</strong>
               <small>${p.distText} away · ${p.sizeText}</small>
             </div>
           </div>
@@ -1830,7 +1918,8 @@ class WalkTheWorldApp {
       );
       this.overlays.update(this.player);
       this.borders.update();
-      this.multiplayer.update(dt, this.player, this.combat.getNetworkState());
+      this.voice.update(dt, this.player);
+      this.multiplayer.update(dt, this.player, this.combat.getNetworkState(), this.voice.getVoiceNetworkState());
       this.koth.update(dt, this.player, this.combat.isDead, inDrone);
 
       // Continuous realistic engine / outboard / drift / water-wake audio synthesis
@@ -1851,10 +1940,10 @@ class WalkTheWorldApp {
         this.elCombatHitFlash.style.opacity = cHud.hitFlash > 0.01 ? String(cHud.hitFlash.toFixed(2)) : '0';
       }
       if (this.elWeaponBar) {
-        this.elWeaponBar.classList.toggle('hidden', !cHud.showWeapons || combatUiBlocked || this.player.scale > 4.0);
+        this.elWeaponBar.classList.toggle('hidden', !cHud.showWeapons || combatUiBlocked);
       }
       if (this.input?.elMobileCombatRow) {
-        this.input.elMobileCombatRow.classList.toggle('hidden', !cHud.showWeapons || combatUiBlocked || this.player.scale > 4.0);
+        this.input.elMobileCombatRow.classList.toggle('hidden', !cHud.showWeapons || combatUiBlocked);
       }
       if (this.elCombatHud) {
         this.elCombatHud.classList.toggle('hidden', !cHud.showBar || combatUiBlocked);
@@ -1918,7 +2007,9 @@ class WalkTheWorldApp {
         const t = this.player.getTelemetry();
         this.elHeadingDir.textContent = t.headingDir;
         this.elHeadingDeg.textContent = `${t.headingDeg}°`;
+        this._syncVoiceUI();
         if (this.infoExpanded) {
+          if (this.elPlayerHeight) this.elPlayerHeight.textContent = t.heightText;
           this.elSpeed.textContent = t.speedText;
           this.elSteps.textContent = t.steps.toLocaleString();
           this.elElevation.textContent = `${t.elevationM.toLocaleString()} m`;
@@ -1969,12 +2060,14 @@ class WalkTheWorldApp {
               this.elKothTitle.textContent = `${ks.hill.name} (${ks.distText})`;
               const leaderTxt = ks.leader
                 ? `Leader: ${ks.leader.name} (${fmtSec(ks.leader.holdSec)})`
-                : 'Unclaimed — reach the 10 m zone to capture!';
-              this.elKothMeta.textContent = ks.isContested
-                ? `Zone contested! · ${leaderTxt}`
-                : ks.holderName
-                  ? `Held by ${ks.holderName} · ${leaderTxt}`
-                  : leaderTxt;
+                : 'Unclaimed — stand inside the 10 m zone at 180 cm to capture!';
+              this.elKothMeta.textContent = ks.localInZoneTooBig
+                ? `Shrink to 180 cm (human scale) to capture! · ${leaderTxt}`
+                : ks.isContested
+                  ? `Zone contested! · ${leaderTxt}`
+                  : ks.holderName
+                    ? `Held by ${ks.holderName} · ${leaderTxt}`
+                    : leaderTxt;
             } else if (ks.status === 'ended') {
               this.elKothHud.classList.add('koth-ended');
               this.elKothBadge.textContent = ks.winner?.reason === 'CLINCH' ? '🏆 CLINCHED!' : '🏆 KOTH OVER';

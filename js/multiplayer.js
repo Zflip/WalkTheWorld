@@ -24,6 +24,7 @@ const MQTT_BROKERS = [
 
 const TOPIC_PREFIX = 'walktheworld/v1/r';
 const STORAGE_NAME = 'wtw_mp_name';
+const STORAGE_NAME_CUSTOM = 'wtw_mp_name_custom';
 const STORAGE_COLOR = 'wtw_mp_color';
 
 export const PLAYER_COLORS = [
@@ -271,6 +272,7 @@ export class MultiplayerManager {
     this.isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || window.innerWidth <= 768;
 
     this.playerId = this._generateId(8);
+    this.hasCustomName = this._loadHasCustomName();
     this.playerName = this._loadSavedName();
     this.playerColor = this._loadSavedColor();
     // Single shared global Public World (private rooms disabled)
@@ -319,13 +321,46 @@ export class MultiplayerManager {
     return s;
   }
 
+  _loadHasCustomName() {
+    try {
+      return localStorage.getItem(STORAGE_NAME_CUSTOM) === '1' &&
+        Boolean((localStorage.getItem(STORAGE_NAME) || '').trim());
+    } catch {
+      return false;
+    }
+  }
+
   _loadSavedName() {
     try {
-      const saved = (localStorage.getItem(STORAGE_NAME) || '').trim();
-      if (saved) return saved.slice(0, 20);
+      if (localStorage.getItem(STORAGE_NAME_CUSTOM) === '1') {
+        const saved = (localStorage.getItem(STORAGE_NAME) || '').trim();
+        if (saved) return saved.slice(0, 20);
+      }
     } catch {}
     const num = Math.floor(100 + Math.random() * 900);
     return `Explorer ${num}`;
+  }
+
+  /**
+   * If the player hasn't manually entered a custom name, automatically name them
+   * after the city they spawned in (e.g. "Paris", "Riga", "New York")!
+   */
+  setSpawnCityName(rawCityLabel) {
+    if (this.hasCustomName) return;
+    const raw = String(rawCityLabel || '').trim();
+    if (!raw || raw.toLowerCase() === 'my location' || raw.toLowerCase() === 'demo plaza') return;
+    // Extract clean city part if formatted like "Neighborhood, City" or "City, Country"
+    const parts = raw.split(',').map((s) => s.trim()).filter(Boolean);
+    let city = parts[0] || raw;
+    // If preset is "Times Square, NYC" or "Eiffel Tower, Paris", the 2nd part is the city!
+    if (parts.length >= 2 && /square|tower|park|bridge|plaza|hill|harbor|harbour|quay|beach|colosseum|shibuya/i.test(parts[0])) {
+      city = parts[1];
+    }
+    city = city.slice(0, 20).trim();
+    if (!city || city === this.playerName) return;
+    this.playerName = city;
+    this._lastSentSig = '';
+    this._notifyChange();
   }
 
   _loadSavedColor() {
@@ -344,15 +379,25 @@ export class MultiplayerManager {
   }
 
   setProfile(name, colorHex) {
-    const cleanName = (name || '').trim().slice(0, 20) || this.playerName;
-    this.playerName = cleanName;
+    const trimmed = (name || '').trim().slice(0, 20);
+    if (trimmed) {
+      this.playerName = trimmed;
+      this.hasCustomName = true;
+      try {
+        localStorage.setItem(STORAGE_NAME, this.playerName);
+        localStorage.setItem(STORAGE_NAME_CUSTOM, '1');
+      } catch {}
+    } else {
+      this.hasCustomName = false;
+      try {
+        localStorage.removeItem(STORAGE_NAME);
+        localStorage.removeItem(STORAGE_NAME_CUSTOM);
+      } catch {}
+    }
     if (colorHex && /^#[0-9a-f]{6}$/i.test(colorHex)) {
       this.playerColor = colorHex;
+      try { localStorage.setItem(STORAGE_COLOR, this.playerColor); } catch {}
     }
-    try {
-      localStorage.setItem(STORAGE_NAME, this.playerName);
-      localStorage.setItem(STORAGE_COLOR, this.playerColor);
-    } catch {}
     this._lastSentSig = '';
     this._notifyChange();
   }
@@ -449,6 +494,20 @@ export class MultiplayerManager {
   }
 
   /**
+   * Send a peer-targeted WebRTC proximity voice chat signal (offer, answer, ICE, bye).
+   */
+  sendVoiceSignal(targetId, payload) {
+    if (!this.client.connected || !targetId || !payload) return;
+    const topic = `${TOPIC_PREFIX}/${this.roomCode}/rtc`;
+    this.client.publish(topic, JSON.stringify({
+      t: 'rtc',
+      from: this.playerId,
+      to: targetId,
+      ...payload,
+    }));
+  }
+
+  /**
    * Broadcast a global multiplayer chat message to all online players in the world!
    */
   sendChatMessage(text) {
@@ -512,6 +571,14 @@ export class MultiplayerManager {
       return;
     }
 
+    // Handle peer-targeted WebRTC proximity voice signaling
+    if (data.t === 'rtc') {
+      if (data.to === this.playerId && data.from !== this.playerId) {
+        this.callbacks.onVoiceSignal?.(data);
+      }
+      return;
+    }
+
     // Handle live global multiplayer chat messages
     if (data.t === 'chat') {
       if (data.from !== this.playerId && typeof data.text === 'string' && data.text.trim()) {
@@ -552,6 +619,8 @@ export class MultiplayerManager {
     const weaponId = typeof data.w === 'string' ? data.w : 'fists';
     const muzzleFlash = Boolean(data.mf);
     const swimBlend = Number.isFinite(data.sw) ? Math.max(0, Math.min(1, data.sw)) : 0;
+    const voiceEnabled = Boolean(data.vc);
+    const speaking = Boolean(data.sp);
     const name = typeof data.n === 'string' && data.n.trim() ? data.n.trim().slice(0, 20) : 'Explorer';
     const color = typeof data.c === 'string' && /^#[0-9a-f]{6}$/i.test(data.c) ? data.c : '#2563eb';
 
@@ -604,6 +673,8 @@ export class MultiplayerManager {
         weaponId,
         muzzleFlash,
         swimBlend,
+        voiceEnabled,
+        speaking,
         swimPhase: 0,
         walkPhase: 0,
         // Latest network target state
@@ -660,6 +731,8 @@ export class MultiplayerManager {
       remote.weaponId = weaponId;
       remote.muzzleFlash = muzzleFlash;
       remote.tSwimBlend = swimBlend;
+      remote.voiceEnabled = voiceEnabled;
+      remote.speaking = speaking;
 
       if (metaChanged) this._notifyChange();
     }
@@ -692,10 +765,10 @@ export class MultiplayerManager {
    *  - Smoothly interpolates & animates all remote 3D avatars + nametags
    *  - Cleans up timed-out peers
    */
-  update(dt, player, combatState = null) {
+  update(dt, player, combatState = null, voiceState = null) {
     const safeDt = Math.min(dt, 0.05);
 
-    // 1. Broadcast local player state (including live combat pose, HP & swimming state!)
+    // 1. Broadcast local player state (including live combat pose, HP, swimming & voice status!)
     if (this.client.connected && player) {
       this._sendTimer += safeDt;
       const latDeg = Cesium.Math.toDegrees(player.latRad);
@@ -708,7 +781,9 @@ export class MultiplayerManager {
       const w = combatState?.weaponId || 'fists';
       const mf = combatState?.muzzleFlash ? 1 : 0;
       const sw = Number((player.swimBlend || 0).toFixed(2));
-      const sig = `${latDeg.toFixed(6)},${lonDeg.toFixed(6)},${Math.round(player.feetHeight * 10)},${fwd.x.toFixed(2)},${fwd.y.toFixed(2)},${player.scale.toFixed(2)},${player.crouchAmount.toFixed(2)},${hp},${ca},${w},${mf},${sw}`;
+      const vc = voiceState?.voiceEnabled ? 1 : 0;
+      const sp = voiceState?.speaking ? 1 : 0;
+      const sig = `${latDeg.toFixed(6)},${lonDeg.toFixed(6)},${Math.round(player.feetHeight * 10)},${fwd.x.toFixed(2)},${fwd.y.toFixed(2)},${player.scale.toFixed(2)},${player.crouchAmount.toFixed(2)},${hp},${ca},${w},${mf},${sw},${vc},${sp}`;
       const moved = sig !== this._lastSentSig;
       const interval = (ca || mf) ? 0.08 : moved ? 0.125 : 1.0;
 
@@ -735,6 +810,8 @@ export class MultiplayerManager {
           w,
           mf,
           sw,
+          vc,
+          sp,
         });
         this.client.publish(topic, msg);
       }
@@ -852,8 +929,9 @@ export class MultiplayerManager {
         this._scratchLabelPos.z += this._scratchUp.z * headOffset;
         remote.label.position = this._scratchLabelPos;
 
+        const voiceTag = remote.speaking ? '🔊 ' : '';
         const hpTag = remote.hp <= 0 ? ' · 💀 KO' : remote.hp < 100 ? ` · ❤️ ${Math.round(remote.hp)}` : '';
-        const labelText = (distM >= 50 ? `${remote.name} · ${this._formatDistance(distM)}` : remote.name) + hpTag;
+        const labelText = voiceTag + (distM >= 50 ? `${remote.name} · ${this._formatDistance(distM)}` : remote.name) + hpTag;
         if (remote.label.text !== labelText) {
           remote.label.text = labelText;
         }
@@ -902,6 +980,8 @@ export class MultiplayerManager {
         feetHeight: r.feetHeight,
         scale: r.scale,
         sizeText: formatLength(1.8 * r.scale),
+        voiceEnabled: Boolean(r.voiceEnabled),
+        speaking: Boolean(r.speaking),
         distM,
         distText: this._formatDistance(distM),
       });

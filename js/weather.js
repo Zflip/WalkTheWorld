@@ -416,6 +416,22 @@ export class WeatherManager {
     this.cloudMaxOpacity = 0.40;
     // User-configurable rain/snow coloring (false = default normal white clouds, true = white/blue/pink)
     this.showPrecipColors = false;
+
+    // ── Local 3D Rain & Snow Precipitation Particle Engine ──
+    this._localWeatherPixels = null;
+    this._localWeatherSize = 0;
+    this._rainLines = null;
+    this._rainParticles = [];
+    this._snowPoints = null;
+    this._snowParticles = [];
+    this._precipEnu = new Cesium.Matrix4();
+    this._precipEast = new Cesium.Cartesian3();
+    this._precipNorth = new Cesium.Cartesian3();
+    this._precipUp = new Cesium.Cartesian3();
+    this._precipA = new Cesium.Cartesian3();
+    this._precipB = new Cesium.Cartesian3();
+    this._precipDebugOverride = null; // null | { rain, snow }
+    this.activePrecip = { rain: 0, snow: 0 };
   }
 
   getSummary() {
@@ -1069,6 +1085,12 @@ export class WeatherManager {
       if (this.globalPrimitive) {
         list.push(this.globalPrimitive);
       }
+      if (this._rainLines) {
+        list.push(this._rainLines);
+      }
+      if (this._snowPoints) {
+        list.push(this._snowPoints);
+      }
       this.world.setWeatherExclusions(list);
     }
   }
@@ -1163,6 +1185,10 @@ export class WeatherManager {
     this._blurRgbaBuffer(cpx, size, size, 1, false, 2);
     mainCtx.putImageData(mainImg, 0, 0);
     cirrusCtx.putImageData(cirrusImg, 0, 0);
+
+    // Cache CPU pixel copy so 3D rain & snow particles respond to exact local radar cells!
+    this._localWeatherPixels = new Uint8ClampedArray(px);
+    this._localWeatherSize = size;
 
     return { canvas: mainCanvas, cirrusCanvas, maxAnyCloud, maxHighCloud };
   }
@@ -2181,12 +2207,232 @@ export class WeatherManager {
       inCloud = Math.min(enter, exit) * coverScale * elevRamp * 0.22 * this.cloudMaxOpacity;
     }
 
+    // Update 3D falling rain streaks & drifting snowflakes wherever it is actually raining or snowing!
+    this._updatePrecipitationParticles(dt, camAltM, playerScale, camU, camV, sunElev);
+
     this._applyCloudImmersionVisual(inCloud, sunElev);
 
     if (this.world && typeof this.world.setWeatherAtmosphere === 'function') {
       const overcastStrength = Cesium.Math.clamp((this.centerTotalCover - 0.62) / 0.35, 0, 1);
       const belowFactor = 1.0 - Cesium.Math.clamp((camAltM - (this.topAltM - 140)) / 360, 0, 1);
       this.world.setWeatherAtmosphere(overcastStrength * belowFactor);
+    }
+  }
+
+  /**
+   * Sample live local precipitation { rain: 0..1, snow: 0..1 } directly at the player's current position.
+   */
+  getLocalPrecipitation(camU = 0.5, camV = 0.5) {
+    if (this._precipDebugOverride) {
+      return this._precipDebugOverride;
+    }
+    let rain = 0;
+    let snow = 0;
+    if (this._localWeatherPixels && this._localWeatherSize > 0) {
+      const sz = this._localWeatherSize;
+      const x = Math.max(0, Math.min(sz - 1, Math.round(camU * (sz - 1))));
+      const y = Math.max(0, Math.min(sz - 1, Math.round((1 - camV) * (sz - 1))));
+      const idx = (y * sz + x) * 4;
+      rain = this._localWeatherPixels[idx + 1] / 255;
+      snow = this._localWeatherPixels[idx + 2] / 255;
+    }
+    const c = this._lastMeteo?.center;
+    if (c) {
+      rain = Math.max(rain, c.rain || 0);
+      snow = Math.max(snow, c.snow || 0);
+    }
+    return { rain, snow };
+  }
+
+  _ensureRainPool() {
+    if (this._rainLines) return;
+    const count = this.isMobile ? 110 : 220;
+    this._rainLines = this.viewer.scene.primitives.add(new Cesium.PolylineCollection());
+    this._rainLines.show = false;
+    this._rainParticles = [];
+
+    const rainMat = Cesium.Material.fromType('Color', {
+      color: new Cesium.Color(0.76, 0.88, 1.0, 0.44),
+    });
+    const zero = Cesium.Cartesian3.fromDegrees(0, 0, 0);
+    for (let i = 0; i < count; i++) {
+      const pA = Cesium.Cartesian3.clone(zero);
+      const pB = Cesium.Cartesian3.clone(zero);
+      const line = this._rainLines.add({
+        positions: [pA, pB],
+        width: 1.35 + (i % 3) * 0.35,
+        material: rainMat,
+        show: false,
+      });
+      this._rainParticles.push({
+        line,
+        pA,
+        pB,
+        x: (Math.random() - 0.5) * 32,
+        y: (Math.random() - 0.5) * 32,
+        z: (Math.random() - 0.25) * 20,
+        speed: 14.5 + Math.random() * 8.0,
+        len: 0.65 + Math.random() * 0.65,
+      });
+    }
+    this._syncWorldExclusions();
+  }
+
+  _ensureSnowPool() {
+    if (this._snowPoints) return;
+    const count = this.isMobile ? 130 : 260;
+    this._snowPoints = this.viewer.scene.primitives.add(new Cesium.PointPrimitiveCollection());
+    this._snowPoints.show = false;
+    this._snowParticles = [];
+
+    const scaleDist = new Cesium.NearFarScalar(2.0, 1.55, 26.0, 0.32);
+    const zero = Cesium.Cartesian3.fromDegrees(0, 0, 0);
+    for (let i = 0; i < count; i++) {
+      const pos = Cesium.Cartesian3.clone(zero);
+      const pt = this._snowPoints.add({
+        position: pos,
+        pixelSize: 2.8 + Math.random() * 3.6,
+        color: new Cesium.Color(0.96, 0.98, 1.0, 0.72 + Math.random() * 0.24),
+        scaleByDistance: scaleDist,
+        show: false,
+      });
+      this._snowParticles.push({
+        pt,
+        pos,
+        x: (Math.random() - 0.5) * 30,
+        y: (Math.random() - 0.5) * 30,
+        z: (Math.random() - 0.25) * 18,
+        fallSpeed: 1.15 + Math.random() * 1.25,
+        phase: Math.random() * Math.PI * 2,
+        freq: 1.2 + Math.random() * 1.4,
+        amp: 0.55 + Math.random() * 0.85,
+      });
+    }
+    this._syncWorldExclusions();
+  }
+
+  /**
+   * Animate crisp 3D falling rain streaks and softly drifting wind-blown snowflakes
+   * inside a local 32 m volume around the camera whenever the player is under active rain or snow.
+   */
+  _updatePrecipitationParticles(dt, camAltM, playerScale, camU, camV, sunElev) {
+    const safeDt = Math.min(dt, 0.05);
+    const { rain: rawRain, snow: rawSnow } = this.getLocalPrecipitation(camU, camV);
+
+    // Only precipitate below the cloud top and near human/local scale (never in outer space!)
+    const belowClouds = camAltM <= this.topAltM + 120;
+    const nearGroundScale = (playerScale || 1) <= 14;
+    const rainAmt = belowClouds && nearGroundScale && rawRain >= 0.05 ? Math.min(1, rawRain) : 0;
+    const snowAmt = belowClouds && nearGroundScale && rawSnow >= 0.05 ? Math.min(1, rawSnow) : 0;
+    this.activePrecip.rain = rainAmt;
+    this.activePrecip.snow = snowAmt;
+
+    if (rainAmt <= 0 && snowAmt <= 0) {
+      if (this._rainLines) this._rainLines.show = false;
+      if (this._snowPoints) this._snowPoints.show = false;
+      return;
+    }
+
+    const camPos = this.viewer.camera.positionWC;
+    if (!camPos || !Number.isFinite(camPos.x)) return;
+
+    Cesium.Transforms.eastNorthUpToFixedFrame(camPos, Cesium.Ellipsoid.WGS84, this._precipEnu);
+    const ex = this._precipEnu[0], ey = this._precipEnu[1], ez = this._precipEnu[2];
+    const nx = this._precipEnu[4], ny = this._precipEnu[5], nz = this._precipEnu[6];
+    const ux = this._precipEnu[8], uy = this._precipEnu[9], uz = this._precipEnu[10];
+
+    const wind = this.getWindState();
+    const windDriftE = wind.downwindEast * Math.min(8.5, wind.speedMs * 0.45);
+    const windDriftN = wind.downwindNorth * Math.min(8.5, wind.speedMs * 0.45);
+
+    const dayLight = Cesium.Math.clamp((sunElev + 0.12) / 0.36, 0.32, 1.0);
+    const boxHalf = 16.0;
+    const boxTop = 14.0;
+    const boxBot = -6.0;
+    const boxH = boxTop - boxBot;
+
+    // ── 1. 3D Falling Rain Streaks ──
+    if (rainAmt > 0) {
+      this._ensureRainPool();
+      this._rainLines.show = true;
+      const activeCount = Math.max(24, Math.round(this._rainParticles.length * Math.pow(rainAmt, 0.65)));
+      const slantE = windDriftE * 0.045;
+      const slantN = windDriftN * 0.045;
+
+      for (let i = 0; i < this._rainParticles.length; i++) {
+        const p = this._rainParticles[i];
+        if (i >= activeCount) {
+          p.line.show = false;
+          continue;
+        }
+        p.line.show = true;
+        p.x += windDriftE * 0.35 * safeDt;
+        p.y += windDriftN * 0.35 * safeDt;
+        p.z -= p.speed * safeDt;
+
+        if (p.z < boxBot) p.z += boxH;
+        if (p.x > boxHalf) p.x -= boxHalf * 2;
+        else if (p.x < -boxHalf) p.x += boxHalf * 2;
+        if (p.y > boxHalf) p.y -= boxHalf * 2;
+        else if (p.y < -boxHalf) p.y += boxHalf * 2;
+
+        const px = camPos.x + ex * p.x + nx * p.y + ux * p.z;
+        const py = camPos.y + ey * p.x + ny * p.y + uy * p.z;
+        const pz = camPos.z + ez * p.x + nz * p.y + uz * p.z;
+        p.pA.x = px;
+        p.pA.y = py;
+        p.pA.z = pz;
+
+        const tx = p.x - slantE * p.len;
+        const ty = p.y - slantN * p.len;
+        const tz = p.z + p.len;
+        p.pB.x = camPos.x + ex * tx + nx * ty + ux * tz;
+        p.pB.y = camPos.y + ey * tx + ny * ty + uy * tz;
+        p.pB.z = camPos.z + ez * tx + nz * ty + uz * tz;
+        p.line.positions = [p.pA, p.pB];
+      }
+    } else if (this._rainLines) {
+      this._rainLines.show = false;
+    }
+
+    // ── 2. 3D Drifting Snowflakes ──
+    if (snowAmt > 0) {
+      this._ensureSnowPool();
+      this._snowPoints.show = true;
+      const activeCount = Math.max(28, Math.round(this._snowParticles.length * Math.pow(snowAmt, 0.6)));
+      const t = this._timeSec;
+      const sShade = 0.72 + 0.28 * dayLight;
+
+      for (let i = 0; i < this._snowParticles.length; i++) {
+        const p = this._snowParticles[i];
+        if (i >= activeCount) {
+          p.pt.show = false;
+          continue;
+        }
+        p.pt.show = true;
+        const swayE = Math.sin(t * p.freq + p.phase) * p.amp;
+        const swayN = Math.cos(t * p.freq * 0.85 + p.phase) * p.amp;
+
+        p.x += (windDriftE * 0.30 + swayE * 0.45) * safeDt;
+        p.y += (windDriftN * 0.30 + swayN * 0.45) * safeDt;
+        p.z -= p.fallSpeed * safeDt;
+
+        if (p.z < boxBot) p.z += boxH;
+        if (p.x > boxHalf) p.x -= boxHalf * 2;
+        else if (p.x < -boxHalf) p.x += boxHalf * 2;
+        if (p.y > boxHalf) p.y -= boxHalf * 2;
+        else if (p.y < -boxHalf) p.y += boxHalf * 2;
+
+        p.pos.x = camPos.x + ex * p.x + nx * p.y + ux * p.z;
+        p.pos.y = camPos.y + ey * p.x + ny * p.y + uy * p.z;
+        p.pos.z = camPos.z + ez * p.x + nz * p.y + uz * p.z;
+        p.pt.position = p.pos;
+        p.pt.color.red = sShade * 0.96;
+        p.pt.color.green = sShade * 0.98;
+        p.pt.color.blue = sShade;
+      }
+    } else if (this._snowPoints) {
+      this._snowPoints.show = false;
     }
   }
 
