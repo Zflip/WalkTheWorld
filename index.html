@@ -56,14 +56,9 @@
     </div>
   </div>
 
-  <!-- Weapon Loadout Selector Bar (Fists, Pistol, SMG, Semi Rifle, Shotgun + Ammo/Reload) -->
-  <div id="weaponBar" class="weapon-bar hidden" aria-label="Weapon loadout">
-    <button class="wep-slot active" data-slot="0" type="button" title="Fists (1)"><span>👊</span><small>1</small></button>
-    <button class="wep-slot" data-slot="1" type="button" title="9mm Pistol (2)"><span>🔫</span><small>2</small></button>
-    <button class="wep-slot" data-slot="2" type="button" title="Full-Auto SMG (3)"><span>💨</span><small>3</small></button>
-    <button class="wep-slot" data-slot="3" type="button" title="Semi-Auto Rifle (4)"><span>🎯</span><small>4</small></button>
-    <button class="wep-slot" data-slot="4" type="button" title="Pump Shotgun (5)"><span>💥</span><small>5</small></button>
-    <button id="btnWeaponAmmo" class="wep-ammo-pill" type="button" title="Reload Weapon (X)">Fists</button>
+  <!-- Weapon Ammo & Reload Pill (weapons are equipped directly from the 3D Backpack!) -->
+  <div id="weaponBar" class="weapon-bar hidden" aria-label="Equipped weapon ammo">
+    <button id="btnWeaponAmmo" class="wep-ammo-pill" type="button" title="Reload Weapon (R)">Fists</button>
   </div>
 
   <!-- Subtle Crosshair (1st Person Desktop Pointer Lock) -->
@@ -98,17 +93,8 @@
     </div>
 
     <div class="hud-group hud-right">
-      <button id="btnBackpack" class="hud-icon-btn" type="button" title="Open Backpack (I)">
+      <button id="btnBackpack" class="hud-icon-btn" type="button" title="Open 3D Backpack — Drone, Jetpack, Spray Can, Door &amp; Weapons (I)">
         <span>🎒</span>
-      </button>
-      <button id="btnFpvDrone" class="hud-icon-btn" type="button" title="Launch Realistic FPV Drone (U)">
-        <span>🛸</span>
-      </button>
-      <button id="btnHouseBuilder" class="hud-icon-btn" type="button" title="Place Openable Door, House Interior & See-Through Windows (H)">
-        <span>🚪</span>
-      </button>
-      <button id="btnGraffitiMode" class="hud-icon-btn" type="button" title="Freehand Spray Graffiti Anywhere (Y)">
-        <span>🎨</span>
       </button>
       <button id="btnArMode" class="hud-icon-btn" type="button" title="Phone Camera AR Mode (50% Transparent Aligned 3D World)">
         <span>📷</span>
@@ -129,9 +115,6 @@
       </button>
       <button id="btnViewMode" class="hud-icon-btn active" type="button" title="Toggle 1st / 3rd Person (V)">
         <span id="viewModeLabel">3P</span>
-      </button>
-      <button id="btnFlyMode" class="hud-icon-btn" type="button" title="Toggle Walk / Fly Mode (F)">
-        <span id="flyModeLabel">🚶</span>
       </button>
       <button id="btnAudioMute" class="hud-icon-btn" type="button" title="Toggle Sound Effects">
         <span id="audioMuteLabel">🔊</span>
@@ -216,20 +199,14 @@
     <span><kbd>Space</kbd> Jump</span>
     <span><kbd>C</kbd> Crouch</span>
     <span><kbd>Scroll</kbd> / <kbd>[ ]</kbd> Size</span>
-    <span><kbd>R</kbd> 180 cm</span>
-    <span><kbd>E</kbd> Car/Boat</span>
-    <span><kbd>I</kbd> Backpack</span>
-    <span><kbd>U</kbd> FPV Drone</span>
-    <span><kbd>H</kbd> House Door</span>
-    <span><kbd>Y</kbd> Graffiti</span>
-    <span><kbd>1-5</kbd> Weapons</span>
+    <span><kbd>E</kbd> Car/Boat/Door</span>
+    <span><kbd>I</kbd> Backpack (Tools &amp; Guns)</span>
     <span><kbd>Q</kbd>/<kbd>LMB</kbd> Fire/Punch</span>
-    <span><kbd>X</kbd> Reload</span>
+    <span><kbd>R</kbd> Reload</span>
     <span><kbd>T</kbd> Chat</span>
     <span><kbd>K</kbd>/<kbd>RMB</kbd> Kick</span>
     <span><kbd>B</kbd> Block</span>
     <span><kbd>V</kbd> 1P/3P</span>
-    <span><kbd>F</kbd> Fly</span>
     <span><kbd>G</kbd> Ground</span>
     <span><kbd>M</kbd> Map</span>
   </div>
@@ -874,13 +851,13 @@
 
   <!-- Real 3D Open Backpack Minimal Floating Hint Bar (NO 2D inventory UI!) -->
   <div id="backpack3dBar" class="bp3d-bar hidden" role="status" aria-live="polite">
-    <span id="backpack3dHintText" class="bp3d-hint-text">🎒 Click the 3D FPV Drone inside your backpack to take it out · Drag to tilt &amp; shake</span>
+    <span id="backpack3dHintText" class="bp3d-hint-text">🎒 Click any 3D item: Drone · Jetpack · Spray Can · Door · Pistol · SMG · Rifle · Shotgun · Drag to shake</span>
     <button id="btnBackpackClose" class="bp3d-close-btn" type="button">✕ Zip &amp; Close (I)</button>
   </div>
 
   <!-- CesiumJS Global Script -->
   <script src="https://cdn.jsdelivr.net/npm/cesium@1.128.0/Build/Cesium/Cesium.js"></script>
   <!-- App Entry Module -->
-  <script type="module" src="./js/app.js?v=85"></script>
+  <script type="module" src="./js/app.js?v=86"></script>
 </body>
 </html>
