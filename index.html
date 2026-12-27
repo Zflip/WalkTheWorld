@@ -12,7 +12,7 @@
 
   <!-- CesiumJS 1.128.0 CDN (Official Google Photorealistic 3D Tiles support) -->
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/cesium@1.128.0/Build/Cesium/Widgets/widgets.css" />
-  <link rel="stylesheet" href="./styles.css?v=71" />
+  <link rel="stylesheet" href="./styles.css?v=72" />
 </head>
 <body>
   <!-- Live Phone Rear Camera Feed (shown behind 50% transparent 3D world in AR Mode) -->
@@ -89,6 +89,9 @@
     </div>
 
     <div class="hud-group hud-right">
+      <button id="btnBackpack" class="hud-icon-btn" type="button" title="Open Backpack (I)">
+        <span>🎒</span>
+      </button>
       <button id="btnFpvDrone" class="hud-icon-btn" type="button" title="Launch Realistic FPV Drone (U)">
         <span>🛸</span>
       </button>
@@ -196,6 +199,7 @@
     <span><kbd>Scroll</kbd> / <kbd>[ ]</kbd> Size</span>
     <span><kbd>R</kbd> 180 cm</span>
     <span><kbd>E</kbd> Car/Boat</span>
+    <span><kbd>I</kbd> Backpack</span>
     <span><kbd>U</kbd> FPV Drone</span>
     <span><kbd>H</kbd> House Door</span>
     <span><kbd>Y</kbd> Graffiti</span>
@@ -854,9 +858,78 @@
     </div>
   </div>
 
+  <!-- Full-Screen Open Backpack View (occupies entire screen at end of takeoff & unzip animation!) -->
+  <div id="backpackOverlay" class="backpack-overlay hidden" role="dialog" aria-modal="true" aria-label="Open backpack contents">
+    <div class="bp-shell">
+      <!-- Folded-back open top lid flap with inner mesh pocket -->
+      <div class="bp-lid">
+        <div class="bp-lid-strap"></div>
+        <div class="bp-lid-mesh">
+          <span class="bp-lid-title">🎒 EXPLORER PACK</span>
+          <button id="btnBackpackClose" class="bp-close-btn" type="button">✕ Zip &amp; Put Back On</button>
+        </div>
+      </div>
+
+      <!-- Metallic curved zipper rim + padded main interior compartment -->
+      <div class="bp-zipper-rim">
+        <div class="bp-interior">
+          <div class="bp-section-label">MAIN COMPARTMENT — TAP AN ITEM TO TAKE IT OUT</div>
+
+          <div class="bp-items-grid">
+            <!-- Default Always-Equipped Item: 5" Carbon-Fiber FPV Drone -->
+            <button id="btnBpItemDrone" class="bp-item-card bp-item-featured" type="button">
+              <div class="bp-item-badge">ALWAYS EQUIPPED · 6S ACRO</div>
+              <div class="bp-item-art" aria-hidden="true">
+                <svg viewBox="0 0 180 120" width="160" height="106">
+                  <!-- Carbon X-Arms -->
+                  <line x1="34" y1="24" x2="146" y2="96" stroke="#1e293b" stroke-width="11" stroke-linecap="round"/>
+                  <line x1="146" y1="24" x2="34" y2="96" stroke="#1e293b" stroke-width="11" stroke-linecap="round"/>
+                  <line x1="34" y1="24" x2="146" y2="96" stroke="#475569" stroke-width="3" stroke-linecap="round" stroke-dasharray="5 5"/>
+                  <line x1="146" y1="24" x2="34" y2="96" stroke="#475569" stroke-width="3" stroke-linecap="round" stroke-dasharray="5 5"/>
+                  <!-- 4 Translucent 5" Prop Discs -->
+                  <circle cx="34" cy="24" r="22" fill="rgba(56,189,248,0.16)" stroke="#38bdf8" stroke-width="1.8" stroke-dasharray="6 4"/>
+                  <circle cx="146" cy="24" r="22" fill="rgba(56,189,248,0.16)" stroke="#38bdf8" stroke-width="1.8" stroke-dasharray="6 4"/>
+                  <circle cx="34" cy="96" r="22" fill="rgba(56,189,248,0.16)" stroke="#38bdf8" stroke-width="1.8" stroke-dasharray="6 4"/>
+                  <circle cx="146" cy="96" r="22" fill="rgba(56,189,248,0.16)" stroke="#38bdf8" stroke-width="1.8" stroke-dasharray="6 4"/>
+                  <!-- 4 Red 2207 Brushless Motors -->
+                  <circle cx="34" cy="24" r="7.5" fill="#dc2626" stroke="#fca5a5" stroke-width="1.5"/>
+                  <circle cx="146" cy="24" r="7.5" fill="#dc2626" stroke="#fca5a5" stroke-width="1.5"/>
+                  <circle cx="34" cy="96" r="7.5" fill="#dc2626" stroke="#fca5a5" stroke-width="1.5"/>
+                  <circle cx="146" cy="96" r="7.5" fill="#dc2626" stroke="#fca5a5" stroke-width="1.5"/>
+                  <!-- Central Carbon Body + Yellow 6S LiPo + Cyan Action-Cam Lens -->
+                  <rect x="66" y="34" width="48" height="54" rx="10" fill="#0f172a" stroke="#64748b" stroke-width="2"/>
+                  <rect x="74" y="47" width="32" height="34" rx="5" fill="#eab308" stroke="#fef08a" stroke-width="1.5"/>
+                  <rect x="72" y="59" width="36" height="8" rx="2" fill="#111827"/>
+                  <rect x="78" y="28" width="24" height="16" rx="4" fill="#1e293b" stroke="#94a3b8" stroke-width="1.5"/>
+                  <circle cx="90" cy="36" r="5" fill="#0ea5e9" stroke="#bae6fd" stroke-width="1.5"/>
+                </svg>
+              </div>
+              <strong class="bp-item-name">5&quot; Freestyle FPV Drone</strong>
+              <span class="bp-item-desc">Includes FPV Goggles &amp; Radio Controller · Tap to take out &amp; set down</span>
+            </button>
+
+            <!-- Spare Padded Mesh Pockets for Future Gear -->
+            <div class="bp-slot-empty" aria-hidden="true">
+              <span>Mesh Pocket</span>
+              <small>Empty</small>
+            </div>
+            <div class="bp-slot-empty" aria-hidden="true">
+              <span>Side Pouch</span>
+              <small>Empty</small>
+            </div>
+          </div>
+
+          <div class="bp-footer-bar">
+            <span>🎒 Press <kbd>I</kbd> or <kbd>Esc</kbd> anytime to zip &amp; sling backpack back on</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- CesiumJS Global Script -->
   <script src="https://cdn.jsdelivr.net/npm/cesium@1.128.0/Build/Cesium/Cesium.js"></script>
   <!-- App Entry Module -->
-  <script type="module" src="./js/app.js?v=71"></script>
+  <script type="module" src="./js/app.js?v=72"></script>
 </body>
 </html>
