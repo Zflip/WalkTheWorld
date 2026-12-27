@@ -1545,6 +1545,14 @@ html, body {
     font-size: 13px;
   }
 
+  /* Move Car/Boat/Door interact prompt cleanly to top-center on mobile so it NEVER overlaps the walking joystick! */
+  .vehicle-prompt {
+    top: calc(106px + var(--safe-top));
+    bottom: auto;
+    padding: 8px 15px;
+    font-size: 12.5px;
+  }
+
   .compass-bar {
     display: none;
   }
@@ -3428,6 +3436,34 @@ html, body {
   color: #f8fafc;
   text-transform: uppercase;
   text-shadow: 0 0 36px rgba(239, 68, 68, 0.55), 0 4px 18px rgba(0, 0, 0, 0.85);
+}
+
+.dox-gate-overlay.mode-prompt {
+  background: radial-gradient(circle at center, #0e1a2e 0%, #050811 75%);
+}
+
+.dox-gate-overlay.mode-prompt .dox-gate-text {
+  font-size: clamp(22px, 4.2vw, 44px);
+  text-transform: none;
+  text-shadow: 0 0 28px rgba(56, 189, 248, 0.45), 0 4px 16px rgba(0, 0, 0, 0.85);
+}
+
+.dox-gate-sub {
+  margin: -10px 0 0;
+  max-width: 560px;
+  font-size: 14.5px;
+  line-height: 1.5;
+  color: #cbd5e1;
+}
+
+.dox-gate-overlay.mode-prompt .dox-retry-btn {
+  border-color: rgba(56, 189, 248, 0.8);
+  background: rgba(14, 165, 233, 0.34);
+  color: #e0f2fe;
+}
+
+.dox-gate-overlay.mode-prompt .dox-retry-btn:hover {
+  background: rgba(14, 165, 233, 0.56);
 }
 
 .dox-retry-btn {
