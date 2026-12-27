@@ -1339,6 +1339,16 @@ export class PlayerController {
       const footStep = this._stepGeodesic(fOff, rOff, 0);
       const nextLon = footStep.carto.longitude;
       const nextLat = footStep.carto.latitude;
+
+      // Enforce solid collision on generated house walls & closed doors (walkthrough when open!)
+      if (
+        this.world.interiors &&
+        s <= 2.2 &&
+        this.world.interiors.isMoveBlocked(this.latRad, this.lonRad, nextLat, nextLon, this.feetHeight)
+      ) {
+        return { ok: false };
+      }
+
       const footH = this.world.sampleGroundHeight(footStep.carto, exclude, this.feetHeight);
       if (Number.isFinite(footH) && (footH - this.feetHeight) > effectiveMaxStep) {
         if (!shoreForgive || footH > waterTargetH + 1.35 * s) {

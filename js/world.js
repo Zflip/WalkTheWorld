@@ -40,6 +40,7 @@ export class WorldManager {
     this.customFovDeg = null;
     this.weatherHeightExclusions = [];
     this.extraHeightExclusions = [];
+    this.interiors = null;
     this._excludedScratch = [];
     this._lastAdaptiveSSE = -1;
     this._sunInertialScratch = new Cesium.Cartesian3();
@@ -1179,6 +1180,12 @@ export class WorldManager {
    * In Demo mode: uses exact analytical heights for our 1:1 metric plaza & stairs.
    */
   sampleGroundHeight(cartographic, excludeObjects = [], currentFeetHeight = 0) {
+    // Check generated walkable house interior floors first (seamless across clipped 3D doorways!)
+    if (this.interiors) {
+      const floorH = this.interiors.sampleFloorHeight(cartographic, currentFeetHeight);
+      if (Number.isFinite(floorH)) return floorH;
+    }
+
     if (this.mode === 'demo' && this.demoInverseEnu) {
       return this._sampleDemoGroundHeight(cartographic, currentFeetHeight);
     }

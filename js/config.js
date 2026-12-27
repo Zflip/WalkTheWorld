@@ -68,6 +68,9 @@ export const DEFAULT_CESIUM_ION_TOKEN =
 export const DEFAULT_SUPABASE_URL = '';
 export const DEFAULT_SUPABASE_ANON_KEY = '';
 
+// Optional Google OAuth 2.0 Web Client ID for 1-click "Sign in with Google"
+export const DEFAULT_GOOGLE_CLIENT_ID = '';
+
 export const STORAGE_KEYS = {
   GOOGLE_API_KEY: 'walktheworld_google_api_key',
   CESIUM_ION_TOKEN: 'walktheworld_cesium_ion_token',
@@ -83,6 +86,9 @@ export const STORAGE_KEYS = {
   SUPABASE_ANON_KEY: 'walktheworld_supabase_anon_key',
   SHECKLES: 'walktheworld_sheckles',
   GAMEPAD_CAL: 'walktheworld_gamepad_cal',
+  GOOGLE_CLIENT_ID: 'walktheworld_google_client_id',
+  GOOGLE_USER: 'walktheworld_google_user',
+  HOUSES: 'walktheworld_houses',
 };
 
 export const DEMO_ORIGIN = {

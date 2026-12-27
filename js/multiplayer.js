@@ -494,6 +494,15 @@ export class MultiplayerManager {
   }
 
   /**
+   * Broadcast placed house doors, interiors, door open/close toggles & windows live to peers.
+   */
+  broadcastHouseUpdate(payload) {
+    if (!this.client.connected || !payload) return;
+    const topic = `${TOPIC_PREFIX}/${this.roomCode}/house`;
+    this.client.publish(topic, JSON.stringify({ t: 'house', from: this.playerId, ...payload }));
+  }
+
+  /**
    * Send a peer-targeted WebRTC proximity voice chat signal (offer, answer, ICE, bye).
    */
   sendVoiceSignal(targetId, payload) {
@@ -567,6 +576,14 @@ export class MultiplayerManager {
     if (data.t === 'koth') {
       if (data.from !== this.playerId) {
         this.callbacks.onKothUpdate?.(data);
+      }
+      return;
+    }
+
+    // Handle live placed house doors, interiors, door toggles & windows from other players
+    if (data.t === 'house') {
+      if (data.from !== this.playerId) {
+        this.callbacks.onPeerHouse?.(data);
       }
       return;
     }

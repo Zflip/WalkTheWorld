@@ -9,15 +9,17 @@ import {
   DEMO_ORIGIN,
   PRESET_LOCATIONS,
   STORAGE_KEYS,
-} from './config.js?v=68';
-import { WorldManager } from './world.js?v=68';
+} from './config.js?v=70';
+import { WorldManager } from './world.js?v=70';
 import { HumanAvatar } from './avatar.js?v=66';
-import { PlayerController } from './player.js?v=59';
-import { InputController } from './controls.js?v=68';
-import { GamepadManager } from './gamepad.js?v=68';
+import { PlayerController } from './player.js?v=70';
+import { InputController } from './controls.js?v=70';
+import { GamepadManager } from './gamepad.js?v=70';
+import { GoogleAuthManager } from './auth.js?v=70';
+import { HouseInteriorManager } from './interiors.js?v=70';
 import { WeatherManager } from './weather.js?v=69';
 import { WaterManager } from './water.js?v=66';
-import { MultiplayerManager, PLAYER_COLORS } from './multiplayer.js?v=69';
+import { MultiplayerManager, PLAYER_COLORS } from './multiplayer.js?v=70';
 import { ProximityVoiceManager } from './voice.js?v=69';
 import { CountryBordersManager } from './borders.js?v=59';
 import { VehicleManager } from './vehicles.js?v=65';
@@ -60,6 +62,22 @@ class WalkTheWorldApp {
       getExcludedObjects: () => this.player.avatar.getExcludedObjects(),
       onStrokeCreated: (stroke) => this.multiplayer?.broadcastGraffitiStroke(stroke),
     });
+    this.interiors = new HouseInteriorManager(this.world.viewer, this.world, this.audio, {
+      onStateChange: (active) => this._handleHouseBuilderStateChange(active),
+      onFeedback: (msg) => {
+        this._setStatusToast(msg, false);
+        clearTimeout(this._houseToastTimer);
+        this._houseToastTimer = setTimeout(() => {
+          if (!this.player.landingState) this._setStatusToast(null);
+        }, 3200);
+      },
+      onBroadcastHouse: (payload) => this.multiplayer?.broadcastHouseUpdate(payload),
+    });
+    this.world.interiors = this.interiors;
+    this.auth = new GoogleAuthManager({
+      onAuthChange: (user) => this._syncAuthUI(user),
+      onError: (msg) => this._showAuthFeedback(msg),
+    });
     this.drone = new FpvDroneManager(this.world.viewer, this.world, this.audio, {
       onStateChange: (active) => this._handleDroneStateChange(active),
     });
@@ -78,6 +96,7 @@ class WalkTheWorldApp {
       onKothUpdate: (data) => this.koth?.receiveNetworkUpdate(data),
       onChatMessage: (msg) => this._appendChatMessage(msg, false),
       onVoiceSignal: (data) => this.voice?.receiveSignal(data),
+      onPeerHouse: (data) => this.interiors?.receiveNetworkUpdate(data),
     });
     this.voice = new ProximityVoiceManager(this.world.viewer, this.multiplayer, {
       onStateChange: () => this._syncVoiceUI(),
@@ -129,6 +148,7 @@ class WalkTheWorldApp {
       },
       onInteractVehicle: () => this._handleInteractVehicle(),
       onOpenChat: () => this.openChat(),
+      onToggleHouseBuilder: () => this._handleToggleHouseBuilder(),
       onToggleGraffiti: () => this._handleToggleGraffiti(),
       onToggleFpvDrone: () => this._handleToggleFpvDrone(),
       onToggleDroneMode: () => this._syncDroneModeLabel(this.drone.toggleFlightMode()),
@@ -241,7 +261,42 @@ class WalkTheWorldApp {
     // Top HUD buttons
     this.btnLocation = document.getElementById('btnLocation');
     this.btnFpvDrone = document.getElementById('btnFpvDrone');
+    this.btnHouseBuilder = document.getElementById('btnHouseBuilder');
     this.btnGraffitiMode = document.getElementById('btnGraffitiMode');
+    this.btnGoogleAuth = document.getElementById('btnGoogleAuth');
+    this.elGoogleAuthBtnInner = document.getElementById('googleAuthBtnInner');
+
+    // House Interior Builder toolbar elements
+    this.elHouseBuilderBar = document.getElementById('houseBuilderBar');
+    this.btnHouseBuilderDone = document.getElementById('btnHouseBuilderDone');
+    this.btnPlaceDoor = document.getElementById('btnPlaceDoor');
+    this.btnAddWindow = document.getElementById('btnAddWindow');
+    this.btnHouseWMinus = document.getElementById('btnHouseWMinus');
+    this.btnHouseWPlus = document.getElementById('btnHouseWPlus');
+    this.btnHouseDMinus = document.getElementById('btnHouseDMinus');
+    this.btnHouseDPlus = document.getElementById('btnHouseDPlus');
+    this.btnDeleteHouse = document.getElementById('btnDeleteHouse');
+
+    // Google Sign-In modal & Settings quick card
+    this.elAuthModal = document.getElementById('authModal');
+    this.btnCloseAuth = document.getElementById('btnCloseAuth');
+    this.elAuthFeedback = document.getElementById('authFeedback');
+    this.elAuthSignedOutBox = document.getElementById('authSignedOutBox');
+    this.elAuthSignedInBox = document.getElementById('authSignedInBox');
+    this.elGisBtnContainer = document.getElementById('gisBtnContainer');
+    this.btnGoogleSignInPrimary = document.getElementById('btnGoogleSignInPrimary');
+    this.elAuthClientSetup = document.getElementById('authClientSetup');
+    this.elAuthOriginCode = document.getElementById('authOriginCode');
+    this.inputGoogleClientId = document.getElementById('inputGoogleClientId');
+    this.btnSaveGoogleClientId = document.getElementById('btnSaveGoogleClientId');
+    this.elAuthUserAvatar = document.getElementById('authUserAvatar');
+    this.elAuthUserName = document.getElementById('authUserName');
+    this.elAuthUserEmail = document.getElementById('authUserEmail');
+    this.btnGoogleSignOut = document.getElementById('btnGoogleSignOut');
+    this.elSettingsGoogleAvatar = document.getElementById('settingsGoogleAvatar');
+    this.elSettingsGoogleName = document.getElementById('settingsGoogleName');
+    this.elSettingsGoogleSub = document.getElementById('settingsGoogleSub');
+    this.btnSettingsGoogleAction = document.getElementById('btnSettingsGoogleAction');
     this.btnArMode = document.getElementById('btnArMode');
 
     // FPV Drone Betaflight OSD HUD elements
@@ -367,9 +422,12 @@ class WalkTheWorldApp {
     this.elGpReadoutL = document.getElementById('gpReadoutL');
     this.elGpReadoutR = document.getElementById('gpReadoutR');
     this.btnGpRecenter = document.getElementById('btnGpRecenter');
+    this.btnGpDetectRStick = document.getElementById('btnGpDetectRStick');
     this.btnGpCalRange = document.getElementById('btnGpCalRange');
     this.btnGpReset = document.getElementById('btnGpReset');
+    this.elGpAllAxesStrip = document.getElementById('gpAllAxesStrip');
     this.elGpCalHint = document.getElementById('gpCalHint');
+    this.selectGpRStickAxes = document.getElementById('selectGpRStickAxes');
     this.sliderGpDeadzone = document.getElementById('sliderGpDeadzone');
     this.elGpDeadzoneVal = document.getElementById('gpDeadzoneVal');
     this.sliderGpSens = document.getElementById('sliderGpSens');
@@ -395,7 +453,80 @@ class WalkTheWorldApp {
     // Events: HUD buttons
     this.btnLocation.addEventListener('click', () => this.openTeleportModal());
     this.btnFpvDrone?.addEventListener('click', () => this._handleToggleFpvDrone());
+    this.btnHouseBuilder?.addEventListener('click', () => this._handleToggleHouseBuilder());
     this.btnGraffitiMode?.addEventListener('click', () => this._handleToggleGraffiti());
+    this.btnGoogleAuth?.addEventListener('click', () => this.openAuthModal());
+
+    // Events: House Interior Builder toolbar
+    this.btnHouseBuilderDone?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.interiors.setBuilderActive(false);
+    });
+    this.btnPlaceDoor?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.interiors.placeDoorInFrontOfPlayer(this.player);
+    });
+    this.btnAddWindow?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.interiors.addWindowAtPlayerAim(this.player);
+    });
+    this.btnHouseWMinus?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.interiors.adjustNearbyHouseSize(this.player, -1.2, 0);
+    });
+    this.btnHouseWPlus?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.interiors.adjustNearbyHouseSize(this.player, 1.2, 0);
+    });
+    this.btnHouseDMinus?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.interiors.adjustNearbyHouseSize(this.player, 0, -1.2);
+    });
+    this.btnHouseDPlus?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.interiors.adjustNearbyHouseSize(this.player, 0, 1.2);
+    });
+    this.btnDeleteHouse?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.interiors.deleteNearbyHouse(this.player);
+    });
+
+    // Events: Google Sign-In Modal & Settings quick button
+    this.btnCloseAuth?.addEventListener('click', () => this.closeModals());
+    this.btnSettingsGoogleAction?.addEventListener('click', () => {
+      if (this.auth.isSignedIn()) {
+        this.auth.signOut();
+      } else {
+        this.openAuthModal();
+      }
+    });
+    this.btnGoogleSignInPrimary?.addEventListener('click', async () => {
+      const res = await this.auth.triggerSignIn(this.scans?.supabaseUrl || '');
+      if (!res.started) {
+        if (this.elAuthClientSetup) this.elAuthClientSetup.open = true;
+        this._showAuthFeedback(
+          'Paste your free Google OAuth Web Client ID below (takes 30s in Google Cloud Console) or connect Supabase in 📦 Scans to enable 1-click Google Sign-In.'
+        );
+      }
+    });
+    this.btnSaveGoogleClientId?.addEventListener('click', async () => {
+      const id = (this.inputGoogleClientId?.value || '').trim();
+      this.auth.setClientId(id);
+      if (this.auth.hasClientId()) {
+        this._showAuthFeedback('✅ Google OAuth Client ID saved! Click "Continue with Google" above.');
+        await this.auth.renderGoogleButton(this.elGisBtnContainer);
+      } else {
+        this._showAuthFeedback('Enter a valid Client ID ending in .apps.googleusercontent.com');
+      }
+    });
+    this.btnGoogleSignOut?.addEventListener('click', () => {
+      this.auth.signOut();
+      this._showAuthFeedback('Signed out of Google account.');
+    });
+    if (this.elAuthOriginCode) {
+      this.elAuthOriginCode.textContent = window.location.origin;
+    }
+    this._syncAuthUI(this.auth.getUser());
     this.btnArMode?.addEventListener('click', () => this._handleToggleArMode());
 
     // Events: FPV Drone OSD Buttons
@@ -701,12 +832,41 @@ class WalkTheWorldApp {
     // Events: Controller & Stick Calibration
     this.btnGpRecenter?.addEventListener('click', () => {
       const ok = this.gamepad.recenterNeutral();
+      this._syncGamepadCalUI();
       this.audio.playToggle(ok);
       this._showGpCalHint(
         ok
-          ? '🎯 Neutral stick center saved! Drift eliminated.'
+          ? '🎯 Neutral stick center saved! Drift & offset eliminated.'
           : 'Connect a controller and press any button first, then click Recenter.'
       );
+    });
+    this.btnGpDetectRStick?.addEventListener('click', () => {
+      if (!this.gamepad.detectingRightStick) {
+        const ok = this.gamepad.startRightStickDetect();
+        if (!ok) {
+          this._showGpCalHint('Connect a controller and press any button first, then click Detect Right Stick.');
+          return;
+        }
+        this.btnGpDetectRStick.textContent = '💾 Save R-Stick';
+        this.btnGpDetectRStick.classList.add('recording');
+        this._showGpCalHint('Move ONLY your RIGHT stick in full circles (Up/Down/Left/Right), then click "Save R-Stick"!');
+      } else {
+        const res = this.gamepad.finishRightStickDetect();
+        this.btnGpDetectRStick.textContent = '🧭 Detect Right Stick';
+        this.btnGpDetectRStick.classList.remove('recording');
+        this._syncGamepadCalUI();
+        if (res) {
+          this.audio.playToggle(true);
+          this._showGpCalHint(`✅ Right Stick mapped to Axis ${res.rx} (X) & Axis ${res.ry} (Y) and centered!`);
+        } else {
+          this._showGpCalHint('Move the Right Stick all the way Up/Down & Left/Right before saving, or pick a preset below.');
+        }
+      }
+    });
+    this.selectGpRStickAxes?.addEventListener('change', () => {
+      this.gamepad.setRightStickPreset(this.selectGpRStickAxes.value);
+      this._syncGamepadCalUI();
+      this._showGpCalHint('Right Stick axis mapping updated — test on the Right Stick monitor above!');
     });
     this.btnGpCalRange?.addEventListener('click', () => {
       if (!this.gamepad.calibratingRange) {
@@ -731,6 +891,10 @@ class WalkTheWorldApp {
       if (this.btnGpCalRange) {
         this.btnGpCalRange.textContent = '🔄 Calibrate Range';
         this.btnGpCalRange.classList.remove('recording');
+      }
+      if (this.btnGpDetectRStick) {
+        this.btnGpDetectRStick.textContent = '🧭 Detect Right Stick';
+        this.btnGpDetectRStick.classList.remove('recording');
       }
       this._syncGamepadCalUI();
       this.audio.playToggle(false);
@@ -839,7 +1003,8 @@ class WalkTheWorldApp {
           !this.elTeleportModal.classList.contains('hidden') ||
           !this.elSetupModal.classList.contains('hidden') ||
           !this.elMpModal.classList.contains('hidden') ||
-          !this.elScanModal?.classList.contains('hidden')
+          !this.elScanModal?.classList.contains('hidden') ||
+          !this.elAuthModal?.classList.contains('hidden')
         ) {
           this.closeModals();
         }
@@ -866,6 +1031,7 @@ class WalkTheWorldApp {
     if (this.elGpSensVal) this.elGpSensVal.textContent = `${cal.lookSensitivity.toFixed(1)}×`;
     if (this.checkGpInvertY) this.checkGpInvertY.checked = Boolean(cal.invertY);
     if (this.selectGpThrottleMode) this.selectGpThrottleMode.value = cal.radioThrottleMode || 'auto';
+    if (this.selectGpRStickAxes) this.selectGpRStickAxes.value = cal.rStickPreset || 'auto';
 
     // Update live inner deadzone circles inside the 92px circular pads
     const ringPx = Math.max(4, Math.round(cal.deadzone * 92));
@@ -913,7 +1079,14 @@ class WalkTheWorldApp {
       this.elGpReadoutL.textContent = `X ${cal.lx.toFixed(2)} · Y ${cal.ly.toFixed(2)}`;
     }
     if (this.elGpReadoutR) {
-      this.elGpReadoutR.textContent = `X ${cal.rx.toFixed(2)} · Y ${cal.ry.toFixed(2)}`;
+      const am = gpState?.axisMap || this.gamepad.getActiveAxisMap();
+      this.elGpReadoutR.textContent = `X ${cal.rx.toFixed(2)} · Y ${cal.ry.toFixed(2)} (A${am.rx}/A${am.ry})`;
+    }
+    if (this.elGpAllAxesStrip) {
+      const raw = this.gamepad.allRawAxes || [];
+      this.elGpAllAxesStrip.textContent = raw.length > 0
+        ? 'Raw Axes: ' + raw.slice(0, 8).map((v, i) => `A${i}:${v >= 0 ? ' ' : ''}${v.toFixed(2)}`).join('  ')
+        : 'Raw Axes: press any controller button to inspect';
     }
   }
 
@@ -1219,6 +1392,7 @@ class WalkTheWorldApp {
     this.elTeleportModal.classList.add('hidden');
     this.elMpModal.classList.add('hidden');
     this.elScanModal?.classList.add('hidden');
+    this.elAuthModal?.classList.add('hidden');
     this.elSetupModal.classList.remove('hidden');
     this.input.setPaused(true);
   }
@@ -1229,6 +1403,7 @@ class WalkTheWorldApp {
     this.elSetupModal.classList.add('hidden');
     this.elMpModal.classList.add('hidden');
     this.elScanModal?.classList.add('hidden');
+    this.elAuthModal?.classList.add('hidden');
     this.elTeleportModal.classList.remove('hidden');
     this.elSearchFeedback.classList.add('hidden');
     this.input.setPaused(true);
@@ -1240,6 +1415,7 @@ class WalkTheWorldApp {
     this.elSetupModal.classList.add('hidden');
     this.elTeleportModal.classList.add('hidden');
     this.elScanModal?.classList.add('hidden');
+    this.elAuthModal?.classList.add('hidden');
     this.elMpModal.classList.remove('hidden');
     this.elMpFeedback.classList.add('hidden');
     this._syncMultiplayerUI();
@@ -1252,6 +1428,7 @@ class WalkTheWorldApp {
     this.elSetupModal.classList.add('hidden');
     this.elTeleportModal.classList.add('hidden');
     this.elMpModal.classList.add('hidden');
+    this.elAuthModal?.classList.add('hidden');
     this.elScanModal.classList.remove('hidden');
     this.elScanFeedback?.classList.add('hidden');
     if (this.inputSupabaseUrl) this.inputSupabaseUrl.value = this.scans.supabaseUrl || '';
@@ -1260,11 +1437,100 @@ class WalkTheWorldApp {
     this.input.setPaused(true);
   }
 
+  openAuthModal() {
+    if (!this.hasStarted || !this.elAuthModal) return;
+    this.closeChat();
+    this.elSetupModal.classList.add('hidden');
+    this.elTeleportModal.classList.add('hidden');
+    this.elMpModal.classList.add('hidden');
+    this.elScanModal?.classList.add('hidden');
+    this.elAuthModal.classList.remove('hidden');
+    this.elAuthFeedback?.classList.add('hidden');
+    if (this.inputGoogleClientId) this.inputGoogleClientId.value = this.auth.clientId || '';
+    this._syncAuthUI(this.auth.getUser());
+    if (!this.auth.isSignedIn() && this.auth.hasClientId()) {
+      this.auth.renderGoogleButton(this.elGisBtnContainer);
+    }
+    this.input.setPaused(true);
+  }
+
+  _showAuthFeedback(msg) {
+    if (!this.elAuthFeedback) return;
+    if (!msg) {
+      this.elAuthFeedback.classList.add('hidden');
+      this.elAuthFeedback.textContent = '';
+    } else {
+      this.elAuthFeedback.textContent = msg;
+      this.elAuthFeedback.classList.remove('hidden');
+    }
+  }
+
+  _syncAuthUI(user) {
+    const signedIn = Boolean(user);
+    if (this.elAuthSignedOutBox) this.elAuthSignedOutBox.classList.toggle('hidden', signedIn);
+    if (this.elAuthSignedInBox) this.elAuthSignedInBox.classList.toggle('hidden', !signedIn);
+
+    if (signedIn) {
+      if (this.elAuthUserName) this.elAuthUserName.textContent = user.name || 'Google Explorer';
+      if (this.elAuthUserEmail) this.elAuthUserEmail.textContent = user.email || '';
+      if (this.elAuthUserAvatar) {
+        this.elAuthUserAvatar.src = user.picture || '';
+        this.elAuthUserAvatar.classList.toggle('hidden', !user.picture);
+      }
+      if (this.btnGoogleAuth) {
+        this.btnGoogleAuth.title = `Signed in as ${user.name} (Google)`;
+        this.btnGoogleAuth.classList.add('active');
+        if (user.picture) {
+          this.btnGoogleAuth.innerHTML = `<img src="${this._escapeHtml(user.picture)}" alt="Google profile" />`;
+        } else {
+          this.btnGoogleAuth.innerHTML = `<span class="google-g-badge">${this._escapeHtml((user.name || 'G')[0].toUpperCase())}</span>`;
+        }
+      }
+      if (this.elSettingsGoogleName) this.elSettingsGoogleName.textContent = user.name || 'Google Explorer';
+      if (this.elSettingsGoogleSub) this.elSettingsGoogleSub.textContent = user.email || 'Signed in with Google';
+      if (this.elSettingsGoogleAvatar) {
+        this.elSettingsGoogleAvatar.src = user.picture || '';
+        this.elSettingsGoogleAvatar.classList.toggle('hidden', !user.picture);
+      }
+      if (this.btnSettingsGoogleAction) this.btnSettingsGoogleAction.textContent = 'Sign Out';
+
+      // Sync Google display name into Multiplayer if user hasn't manually typed a custom name
+      if (!this.multiplayer?.hasCustomName && user.givenName) {
+        this.multiplayer.playerName = user.givenName.slice(0, 20);
+        this.multiplayer._lastSentSig = '';
+        this._syncMultiplayerUI();
+      }
+    } else {
+      if (this.btnGoogleAuth) {
+        this.btnGoogleAuth.title = 'Sign in with Google';
+        this.btnGoogleAuth.classList.remove('active');
+        this.btnGoogleAuth.innerHTML = '<span id="googleAuthBtnInner" class="google-g-badge">G</span>';
+      }
+      if (this.elSettingsGoogleName) this.elSettingsGoogleName.textContent = 'Not signed in';
+      if (this.elSettingsGoogleSub) this.elSettingsGoogleSub.textContent = 'Sign in with Google to sync your explorer profile';
+      if (this.elSettingsGoogleAvatar) this.elSettingsGoogleAvatar.classList.add('hidden');
+      if (this.btnSettingsGoogleAction) this.btnSettingsGoogleAction.textContent = 'Sign in with Google';
+    }
+  }
+
+  _handleToggleHouseBuilder() {
+    if (!this.hasStarted) return;
+    if (this.vehicles.isControllingPlayer() || this.boats.isControllingPlayer()) return;
+    this.interiors.toggleBuilder();
+  }
+
+  _handleHouseBuilderStateChange(active) {
+    this.btnHouseBuilder?.classList.toggle('active', active);
+    this.elHouseBuilderBar?.classList.toggle('hidden', !active);
+    this.audio?.playToggle(active);
+  }
+
   closeModals() {
     this.elSetupModal.classList.add('hidden');
     this.elTeleportModal.classList.add('hidden');
     this.elMpModal.classList.add('hidden');
     this.elScanModal?.classList.add('hidden');
+    this.elAuthModal?.classList.add('hidden');
     if (this.hasStarted) {
       this.input.setPaused(false);
     }
@@ -1745,6 +2011,10 @@ class WalkTheWorldApp {
       this.vehicles.toggleEnterExit(this.player);
       return;
     }
+    if (this.interiors?.nearbyDoor) {
+      this.interiors.toggleNearbyDoor();
+      return;
+    }
     if (this.boats.nearbyBoat) {
       this.boats.toggleBoardExit(this.player);
       return;
@@ -1900,6 +2170,7 @@ class WalkTheWorldApp {
       }
       this.vehicles.update(dt, inputState, this.player);
       this.boats.update(dt, inputState, this.player);
+      this.interiors.update(dt, this.player);
       this.world.updateCelestial(this.player.scale);
       this.weather.update(
         dt,
@@ -2101,6 +2372,14 @@ class WalkTheWorldApp {
           this.elDriveGearBadge.textContent = driveTel.gear;
           this.elDriveRpmFill.style.width = `${Math.round(10 + driveTel.rpmFrac * 90)}%`;
           this.elDriveDriftBadge.classList.toggle('hidden', !driveTel.isDrifting);
+        } else if (this.interiors.nearbyDoor) {
+          const isTouch = this.input.shouldShowTouchUI();
+          const verb = this.interiors.nearbyDoor.house.isOpen ? 'Close' : 'Open';
+          if (this.elVehiclePromptIcon) this.elVehiclePromptIcon.textContent = '🚪';
+          this.elVehiclePromptText.textContent = isTouch
+            ? `Tap to ${verb} Door`
+            : `Press E to ${verb} Door`;
+          this.btnVehiclePrompt.classList.remove('hidden');
         } else if (this.boats.nearbyBoat) {
           const isTouch = this.input.shouldShowTouchUI();
           if (this.elVehiclePromptIcon) this.elVehiclePromptIcon.textContent = '🚤';
