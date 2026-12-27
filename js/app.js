@@ -13,10 +13,10 @@ import {
 import { WorldManager } from './world.js?v=66';
 import { HumanAvatar } from './avatar.js?v=66';
 import { PlayerController } from './player.js?v=59';
-import { InputController } from './controls.js?v=65';
+import { InputController } from './controls.js?v=67';
 import { WeatherManager } from './weather.js?v=65';
 import { WaterManager } from './water.js?v=66';
-import { MultiplayerManager, PLAYER_COLORS } from './multiplayer.js?v=66';
+import { MultiplayerManager, PLAYER_COLORS } from './multiplayer.js?v=67';
 import { CountryBordersManager } from './borders.js?v=59';
 import { VehicleManager } from './vehicles.js?v=65';
 import { BoatManager } from './boats.js?v=59';
@@ -73,6 +73,7 @@ class WalkTheWorldApp {
       onPeerScan: (meta) => this.scans?.receivePeerScan(meta),
       onPeerGraffiti: (stroke) => this.graffiti?.mountExternalStroke(stroke),
       onKothUpdate: (data) => this.koth?.receiveNetworkUpdate(data),
+      onChatMessage: (msg) => this._appendChatMessage(msg, false),
     });
     this.koth = new KingOfTheHillManager(
       this.world.viewer,
@@ -116,6 +117,7 @@ class WalkTheWorldApp {
         }
       },
       onInteractVehicle: () => this._handleInteractVehicle(),
+      onOpenChat: () => this.openChat(),
       onToggleGraffiti: () => this._handleToggleGraffiti(),
       onToggleFpvDrone: () => this._handleToggleFpvDrone(),
       onToggleDroneMode: () => this._syncDroneModeLabel(this.drone.toggleFlightMode()),
@@ -243,6 +245,16 @@ class WalkTheWorldApp {
     this.btnGrafClear = document.getElementById('btnGrafClear');
     this.elGrafNozzles = this.elGraffitiBar ? Array.from(this.elGraffitiBar.querySelectorAll('.graf-nozzle')) : [];
     this.btnScanModal = document.getElementById('btnScanModal');
+    this.btnChat = document.getElementById('btnChat');
+    this.elChatUnread = document.getElementById('hudChatUnread');
+    this.elChatContainer = document.getElementById('chatContainer');
+    this.elChatMessages = document.getElementById('chatMessages');
+    this.elChatForm = document.getElementById('chatForm');
+    this.elChatInput = document.getElementById('chatInput');
+    this.btnChatClose = document.getElementById('btnChatClose');
+    this.chatOpen = false;
+    this.chatHistory = [];
+    this._seenChatIds = new Set();
     this.btnMultiplayer = document.getElementById('btnMultiplayer');
     this.elOnlineCount = document.getElementById('hudOnlineCount');
     this.btnViewMode = document.getElementById('btnViewMode');
@@ -424,6 +436,33 @@ class WalkTheWorldApp {
       this.graffiti.setActive(false);
     });
     this.btnScanModal?.addEventListener('click', () => this.openScanModal());
+    this.btnChat?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (this.chatOpen) this.closeChat();
+      else this.openChat();
+    });
+    this.btnChatClose?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.closeChat();
+    });
+    this.elChatForm?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const text = (this.elChatInput?.value || '').trim();
+      if (text) {
+        const sent = this.multiplayer.sendChatMessage(text);
+        if (sent) this._appendChatMessage(sent, true);
+      }
+      if (this.elChatInput) this.elChatInput.value = '';
+      this.closeChat();
+    });
+    this.elChatInput?.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        this.closeChat();
+      }
+    });
     this.btnMultiplayer.addEventListener('click', () => this.openMultiplayerModal());
 
     // Events: AR Camera Alignment Bar
@@ -899,6 +938,7 @@ class WalkTheWorldApp {
 
     this.elTopHud.classList.remove('hidden');
     this.elHudSubbar.classList.remove('hidden');
+    this.elChatContainer?.classList.remove('hidden');
     this.elTelemetry.classList.toggle('hidden', !this.infoExpanded);
     this.btnCloseSetup.classList.remove('hidden');
     this.elInAppSettings.classList.remove('hidden');
@@ -910,7 +950,83 @@ class WalkTheWorldApp {
     this.vehicles.maybeSpawnNear(loc.lat, loc.lon, loc.approxHeight ?? 15, true);
   }
 
+  openChat() {
+    if (!this.hasStarted || this.chatOpen) return;
+    this.elSetupModal.classList.add('hidden');
+    this.elTeleportModal.classList.add('hidden');
+    this.elMpModal.classList.add('hidden');
+    this.elScanModal?.classList.add('hidden');
+
+    if (document.pointerLockElement) {
+      document.exitPointerLock?.();
+    }
+    this.chatOpen = true;
+    this.input.setPaused(true);
+    this.elChatContainer?.classList.remove('hidden');
+    this.elChatContainer?.classList.add('open');
+    this.elChatForm?.classList.remove('hidden');
+    this.btnChat?.classList.add('active');
+    this.elChatUnread?.classList.add('hidden');
+    if (this.elChatMessages) {
+      this.elChatMessages.scrollTop = this.elChatMessages.scrollHeight;
+    }
+    setTimeout(() => this.elChatInput?.focus(), 0);
+  }
+
+  closeChat() {
+    if (!this.chatOpen) return;
+    this.chatOpen = false;
+    this.elChatInput?.blur();
+    this.elChatContainer?.classList.remove('open');
+    this.elChatForm?.classList.add('hidden');
+    this.btnChat?.classList.remove('active');
+    this.input.setPaused(false);
+  }
+
+  _appendChatMessage(msg, isLocal = false) {
+    if (!msg || !msg.text || !this.elChatMessages) return;
+    if (msg.id) {
+      if (this._seenChatIds.has(msg.id)) return;
+      this._seenChatIds.add(msg.id);
+      if (this._seenChatIds.size > 120) {
+        const first = this._seenChatIds.values().next().value;
+        this._seenChatIds.delete(first);
+      }
+    }
+
+    const row = document.createElement('div');
+    row.className = 'chat-msg';
+    const nameEl = document.createElement('span');
+    nameEl.className = 'chat-msg-name';
+    nameEl.style.color = msg.color || '#60a5fa';
+    nameEl.textContent = `${msg.name || 'Explorer'}:`;
+    const bodyEl = document.createElement('span');
+    bodyEl.textContent = msg.text;
+    row.appendChild(nameEl);
+    row.appendChild(bodyEl);
+
+    this.elChatMessages.appendChild(row);
+    this.chatHistory.push(row);
+    while (this.chatHistory.length > 40) {
+      const old = this.chatHistory.shift();
+      old?.remove();
+    }
+    this.elChatMessages.scrollTop = this.elChatMessages.scrollHeight;
+
+    if (!isLocal) {
+      this.audio?.playToggle(true);
+      if (!this.chatOpen) {
+        this.elChatUnread?.classList.remove('hidden');
+      }
+    }
+
+    setTimeout(() => {
+      row.classList.add('faded');
+    }, 12000);
+  }
+
   openSetupModal() {
+    this.closeChat();
     this.elTeleportModal.classList.add('hidden');
     this.elMpModal.classList.add('hidden');
     this.elScanModal?.classList.add('hidden');
@@ -920,6 +1036,7 @@ class WalkTheWorldApp {
 
   openTeleportModal() {
     if (!this.hasStarted) return;
+    this.closeChat();
     this.elSetupModal.classList.add('hidden');
     this.elMpModal.classList.add('hidden');
     this.elScanModal?.classList.add('hidden');
@@ -930,6 +1047,7 @@ class WalkTheWorldApp {
 
   openMultiplayerModal() {
     if (!this.hasStarted) return;
+    this.closeChat();
     this.elSetupModal.classList.add('hidden');
     this.elTeleportModal.classList.add('hidden');
     this.elScanModal?.classList.add('hidden');
@@ -941,6 +1059,7 @@ class WalkTheWorldApp {
 
   openScanModal() {
     if (!this.hasStarted || !this.elScanModal) return;
+    this.closeChat();
     this.elSetupModal.classList.add('hidden');
     this.elTeleportModal.classList.add('hidden');
     this.elMpModal.classList.add('hidden');

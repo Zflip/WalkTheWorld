@@ -448,6 +448,28 @@ export class MultiplayerManager {
     this.client.publish(topic, JSON.stringify({ t: 'koth', from: this.playerId, ...payload }));
   }
 
+  /**
+   * Broadcast a global multiplayer chat message to all online players in the world!
+   */
+  sendChatMessage(text) {
+    const clean = String(text || '').trim().slice(0, 180);
+    if (!clean) return null;
+    const msg = {
+      t: 'chat',
+      id: `${this.playerId}_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+      from: this.playerId,
+      name: this.playerName,
+      color: this.playerColor,
+      text: clean,
+      ts: Date.now(),
+    };
+    if (this.client.connected) {
+      const topic = `${TOPIC_PREFIX}/${this.roomCode}/chat`;
+      this.client.publish(topic, JSON.stringify(msg));
+    }
+    return msg;
+  }
+
   _handleMessage(topic, rawPayload) {
     let data;
     try {
@@ -486,6 +508,21 @@ export class MultiplayerManager {
     if (data.t === 'koth') {
       if (data.from !== this.playerId) {
         this.callbacks.onKothUpdate?.(data);
+      }
+      return;
+    }
+
+    // Handle live global multiplayer chat messages
+    if (data.t === 'chat') {
+      if (data.from !== this.playerId && typeof data.text === 'string' && data.text.trim()) {
+        this.callbacks.onChatMessage?.({
+          id: data.id || `${data.from}_${Date.now()}`,
+          from: data.from,
+          name: String(data.name || 'Explorer').slice(0, 24),
+          color: typeof data.color === 'string' ? data.color : '#60a5fa',
+          text: String(data.text).trim().slice(0, 180),
+          ts: Number(data.ts) || Date.now(),
+        });
       }
       return;
     }

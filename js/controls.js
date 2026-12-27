@@ -253,6 +253,11 @@ export class InputController {
       }
 
       if (!this.keys.has(code)) {
+        if (code === 'KeyT') {
+          e.preventDefault();
+          this.callbacks.onOpenChat?.();
+          return;
+        }
         if (code === 'Space') this.jumpQueued = true;
         if (code === 'KeyU' && !this.inVehicle) this.callbacks.onToggleFpvDrone?.();
         if (this.fpvDroneMode) {
@@ -267,7 +272,7 @@ export class InputController {
         }
         if (code === 'KeyQ' && !this.inVehicle) this.punchQueued = true;
         if (code === 'KeyK' && !this.inVehicle) this.kickQueued = true;
-        if (code === 'KeyT' && !this.inVehicle) this.reloadQueued = true;
+        if (code === 'KeyX' && !this.inVehicle) this.reloadQueued = true;
         if (!this.inVehicle) {
           if (code === 'Digit1') this.callbacks.onSelectWeapon?.(0);
           else if (code === 'Digit2') this.callbacks.onSelectWeapon?.(1);
