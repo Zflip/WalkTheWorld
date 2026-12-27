@@ -743,8 +743,9 @@ export class Backpack3DManager {
     wf[8]  = up.x;      wf[9]  = up.y;      wf[10] = up.z;      wf[11] = 0;
     wf[12] = origin.x;  wf[13] = origin.y;  wf[14] = origin.z;  wf[15] = 1;
 
-    // Keep avatar cleanly holding the backpack open (hide avatar's smaller worn backpack while high-detail 3D interior pack is active!)
-    player.avatar.setFirstPersonMode(player.viewMode === '1p');
+    // Keep avatar body visible holding the pack, hiding ONLY the avatar's head/neck & worn backpack
+    // so the back of the head NEVER clips into the top of the open 3D backpack in 3P view!
+    player.avatar.setFirstPersonMode(true);
     player.avatar.setVisible(true);
     player.avatar.update(
       player.lonRad,
@@ -763,6 +764,9 @@ export class Backpack3DManager {
     );
     if (player.avatar.limbs.backpack) player.avatar.limbs.backpack.show = false;
     if (player.avatar.limbs.backpackLid) player.avatar.limbs.backpackLid.show = false;
+    // Hide forearms while zoomed straight into the open 3D cavity so sleeves never poke through the inner walls!
+    if (player.avatar.limbs.forearmL) player.avatar.limbs.forearmL.show = false;
+    if (player.avatar.limbs.forearmR) player.avatar.limbs.forearmR.show = false;
 
     // 2. Position the real hollow 3D backpack cleanly in front of the player & camera!
     // Base pitch tilts open mouth ~26° toward the viewer (+ interactive drag tilt)
@@ -775,7 +779,7 @@ export class Backpack3DManager {
     );
 
     const bpX = 0;
-    const bpY = 0.42 * s;
+    const bpY = 0.48 * s;
     const bpZ = 1.24 * s;
     const m = this._scratchLocal;
     m[0]  = packRot[0] * s; m[1]  = packRot[1] * s; m[2]  = packRot[2] * s; m[3]  = 0;
@@ -821,10 +825,10 @@ export class Backpack3DManager {
 
     // 5. Frame camera straight down into the real 3D hollow backpack so it fills ~72% of the screen cleanly!
     const cX = 0;
-    const cY = 0.14 * s;
+    const cY = 0.22 * s;
     const cZ = 1.62 * s;
     const tX = 0;
-    const tY = 0.43 * s;
+    const tY = 0.49 * s;
     const tZ = 1.22 * s;
 
     this._camPosScratch.x = origin.x + right.x * cX + forward.x * cY + up.x * cZ;
