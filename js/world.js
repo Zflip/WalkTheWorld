@@ -445,7 +445,9 @@ export class WorldManager {
                 (dy - u_roomMaskRect.y) / u_roomMaskRect.w
               );
               if (rUv.x > 0.0 && rUv.x < 1.0 && rUv.y > 0.0 && rUv.y < 1.0) {
-                if (texture(u_roomMaskTex, rUv).r > 0.42) {
+                vec2 rm = texture(u_roomMaskTex, rUv).rg;
+                float localCeilZ = rm.g > 0.01 ? (rm.g * 32.0) : u_roomCutZ.z;
+                if (rm.r > 0.42 && dz < localCeilZ) {
                   discard;
                 }
               }

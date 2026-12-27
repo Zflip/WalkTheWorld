@@ -24,8 +24,11 @@ const Cesium = window.Cesium;
 const DOOR_WIDTH = 1.04;
 const DOOR_HEIGHT = 2.14;
 const FRAME_DEPTH = 0.22;
-const INTERIOR_WALL_INSET_M = 0.36;
-const DEFAULT_CEILING_H = 2.68;
+const INTERIOR_WALL_INSET_M = 0.38;
+const DEFAULT_CEILING_H = 3.00;
+const MIN_CEILING_H = 2.40;
+const MAX_CEILING_H = 28.0;
+const ROOF_SAFETY_MARGIN_M = 0.46;
 
 // Ear-clipping triangulation for any simple CCW 2D polygon [{ x, y }] -> flat array of triangle indices
 function triangulateCCW2D(poly) {
@@ -331,6 +334,9 @@ export class HouseInteriorManager {
       headingRad: Number(h.headingRad.toFixed(4)),
       isOpen: Boolean(h.isOpen),
       ceilingH: Number((h.ceilingH || DEFAULT_CEILING_H).toFixed(2)),
+      maxCeilingH: Number((h.maxCeilingH || h.ceilingH || DEFAULT_CEILING_H).toFixed(2)),
+      perimCeilZs: Array.isArray(h.perimCeilZs) ? h.perimCeilZs.map((z) => Number(z.toFixed(2))) : null,
+      triCeilZs: Array.isArray(h.triCeilZs) ? h.triCeilZs.map((z) => Number(z.toFixed(2))) : null,
       floorSource: h.floorSource || '',
       floorAreaM2: Math.round(h.floorAreaM2 || 0),
       floorPolyLatLon: Array.isArray(h.floorPolyLatLon)
@@ -508,31 +514,32 @@ export class HouseInteriorManager {
       house.floorPolyLatLon = osmResult.polyLatLon;
       house.floorSource = 'OSM';
       this._computeHouseMatrices(house);
-      house.ceilingH = this._scanInteriorCeilingHeight(house, player);
+      // Scan the FULL 3D roof height across every perimeter edge & interior wing so ceiling sits as HIGH as possible without bursting through!
+      this._scanFullRoofHeightProfile(house, player);
       this._buildRoomMaskTexture(house);
       this._rebuildDoorPrimitives(house);
       this._rebuildFloorPrimitives(house);
       this._savePersistedHouses();
       this.callbacks.onBroadcastHouse?.({ op: 'upsert', house: this._serializeHouse(house) });
       this.callbacks.onFeedback?.(
-        `🪵 Door fitted & full-house open interior scanned (${Math.round(house.floorAreaM2)} m² · ${house.ceilingH.toFixed(1)} m ceiling)! Press E to open door.`
+        `🏠 Exact house shape fitted (${Math.round(house.floorAreaM2)} m² · ${house.ceilingH.toFixed(1)}–${(house.maxCeilingH || house.ceilingH).toFixed(1)} m roof-hugging ceiling)! Press E to open.`
       );
       return true;
     }
 
-    // Stage 2 Fallback: 24-ray 360° radial 3D Tiles roof scanner tracing the EXACT real house shape!
+    // Stage 2 Fallback: BFS 3D Roof Flood-Fill + Contour Tracer measuring the EXACT multi-sided house shape (L-shapes, wings, garages — NOT a square!)
     const scanned = this._scan3DTilesHouseFootprint(house, player);
     if (scanned && scanned.polyLatLon.length >= 3) {
       house.floorPolyLatLon = scanned.polyLatLon;
       house.floorSource = '3D Scan';
       this._computeHouseMatrices(house);
-      house.ceilingH = scanned.ceilingH || this._scanInteriorCeilingHeight(house, player);
+      this._scanFullRoofHeightProfile(house, player);
       this._buildRoomMaskTexture(house);
       this._rebuildFloorPrimitives(house);
       this._savePersistedHouses();
       this.callbacks.onBroadcastHouse?.({ op: 'upsert', house: this._serializeHouse(house) });
       this.callbacks.onFeedback?.(
-        `🪵 Door fitted & full-house open interior scanned (${Math.round(house.floorAreaM2)} m² · ${house.ceilingH.toFixed(1)} m ceiling)! Press E to open door.`
+        `🏠 Exact 3D house shape scanned (${Math.round(house.floorAreaM2)} m² · ${house.ceilingH.toFixed(1)}–${(house.maxCeilingH || house.ceilingH).toFixed(1)} m roof-hugging ceiling)! Press E to open.`
       );
       return true;
     }
@@ -668,124 +675,321 @@ export class HouseInteriorManager {
   }
 
   /**
-   * Sample the real Google 3D Tiles roof elevation across a dense 7×7 grid strictly inside
-   * the scanned house polygon so the interior ceiling sits snugly UNDERNEATH the real exterior
-   * roof (tall open-plan space matching the house, ZERO exterior bulging!).
+   * Sample the real Google 3D Tiles roof elevation at local (lx, ly) strictly bypassing our own interior meshes.
    */
-  _scanInteriorCeilingHeight(house, player) {
-    if (!house?.floorPolyInsetLocal || !house?.boundsLocal) return DEFAULT_CEILING_H;
-    const excl = [...(player ? player.avatar.getExcludedObjects() : []), ...this.getExcludedObjects()];
-    const b = house.boundsLocal;
-    const poly = house.floorPolyInsetLocal;
-    const spanX = Math.max(1.0, b.maxX - b.minX);
-    const spanY = Math.max(1.0, b.maxY - b.minY);
-
-    const roofDeltas = [];
+  _sampleRoofDeltaAt(house, lx, ly, excl) {
+    const pt = this._houseLocalToWorld(house, lx, ly, house.floorH);
+    const c = Cesium.Cartographic.fromCartesian(pt);
+    if (!c) return undefined;
     const prev = this.world.interiors;
     this.world.interiors = null;
-    try {
-      const gridN = 6;
-      for (let gy = 0; gy < gridN; gy++) {
-        const ly = b.minY + ((gy + 0.5) / gridN) * spanY;
-        for (let gx = 0; gx < gridN; gx++) {
-          const lx = b.minX + ((gx + 0.5) / gridN) * spanX;
-          if (!pointInPoly2D(lx, ly, poly)) continue;
-          const pt = this._houseLocalToWorld(house, lx, ly, house.floorH);
-          const c = Cesium.Cartographic.fromCartesian(pt);
-          if (!c) continue;
-          const h = this.world.sampleGroundHeight(c, excl, house.floorH + 14);
-          if (Number.isFinite(h)) {
-            const dh = h - house.floorH;
-            if (dh > 2.4 && dh < 18.0) roofDeltas.push(dh);
-          }
-        }
-      }
-    } finally {
-      this.world.interiors = prev;
-    }
-
-    if (roofDeltas.length < 3) return DEFAULT_CEILING_H;
-    roofDeltas.sort((a, b2) => a - b2);
-    // Use 20th-percentile interior roof height minus 35 cm clearance so roof slopes never poke through!
-    const lowRoof = roofDeltas[Math.floor(roofDeltas.length * 0.2)];
-    return clamp(lowRoof - 0.35, 2.48, 3.65);
+    const h = this.world.sampleGroundHeight(c, excl, house.floorH + 30);
+    this.world.interiors = prev;
+    if (!Number.isFinite(h)) return undefined;
+    const dh = h - house.floorH;
+    return dh > 2.0 && dh < 36.0 ? dh : undefined;
   }
 
   /**
-   * Fallback when OSM lacks a building footprint: cast 24 radial rays around 360° across the real
-   * Google 3D Tiles roof heights to trace the ACTUAL multi-sided shape of the house (NOT just a square box!).
+   * Scan the FULL 3D roof height profile of the real house across EVERY perimeter wall vertex
+   * AND every interior triangle centroid!
+   * Places the ceiling AS HIGH AS POSSIBLE underneath the real exterior roof (no artificial 3.65 m cap!)
+   * while guaranteeing a conservative safety clearance beneath eaves/slopes so it NEVER bursts through exterior geometry!
+   */
+  _scanFullRoofHeightProfile(house, player) {
+    const poly = house?.floorPolyInsetLocal || house?.floorPolyLocal;
+    if (!Array.isArray(poly) || poly.length < 3) {
+      house.ceilingH = DEFAULT_CEILING_H;
+      house.maxCeilingH = DEFAULT_CEILING_H;
+      house.perimCeilZs = null;
+      house.triCeilZs = null;
+      return;
+    }
+
+    const excl = [...(player ? player.avatar.getExcludedObjects() : []), ...this.getExcludedObjects()];
+    const n = poly.length;
+
+    // 1. Sample safe maximum roof height at EVERY perimeter wall vertex (taking minimum across
+    //    vertex + tiny outward & neighbor offsets so eaves/sloped roofs NEVER poke through!)
+    const rawPerim = new Array(n);
+    const validSamples = [];
+
+    for (let i = 0; i < n; i++) {
+      const prev = poly[(i - 1 + n) % n];
+      const curr = poly[i];
+      const next = poly[(i + 1) % n];
+
+      // Outward bisector probe (0.35 m toward exterior wall) checks eave drop-off safely
+      const e1x = curr.x - prev.x, e1y = curr.y - prev.y;
+      const e2x = next.x - curr.x, e2y = next.y - curr.y;
+      const l1 = Math.hypot(e1x, e1y) || 1;
+      const l2 = Math.hypot(e2x, e2y) || 1;
+      const outX = (e1y / l1 + e2y / l2) * 0.5;
+      const outY = (-e1x / l1 - e2x / l2) * 0.5;
+      const oLen = Math.hypot(outX, outY) || 1;
+      const ox = (outX / oLen) * 0.30;
+      const oy = (outY / oLen) * 0.30;
+
+      const probes = [
+        this._sampleRoofDeltaAt(house, curr.x, curr.y, excl),
+        this._sampleRoofDeltaAt(house, curr.x + ox, curr.y + oy, excl),
+        this._sampleRoofDeltaAt(house, curr.x - ox * 0.7, curr.y - oy * 0.7, excl),
+      ].filter((v) => Number.isFinite(v));
+
+      if (probes.length > 0) {
+        const safeZ = clamp(Math.min(...probes) - ROOF_SAFETY_MARGIN_M, MIN_CEILING_H, MAX_CEILING_H);
+        rawPerim[i] = safeZ;
+        validSamples.push(safeZ);
+      } else {
+        rawPerim[i] = null;
+      }
+    }
+
+    // Also sample a dense interior grid for fallback + true interior ceiling peak height!
+    const b = house.boundsLocal;
+    const gridSamples = [];
+    if (b) {
+      const spanX = Math.max(1.0, b.maxX - b.minX);
+      const spanY = Math.max(1.0, b.maxY - b.minY);
+      const gn = 7;
+      for (let gy = 0; gy < gn; gy++) {
+        const ly = b.minY + ((gy + 0.5) / gn) * spanY;
+        for (let gx = 0; gx < gn; gx++) {
+          const lx = b.minX + ((gx + 0.5) / gn) * spanX;
+          if (!pointInPoly2D(lx, ly, poly)) continue;
+          const dh = this._sampleRoofDeltaAt(house, lx, ly, excl);
+          if (Number.isFinite(dh)) {
+            const safeZ = clamp(dh - ROOF_SAFETY_MARGIN_M, MIN_CEILING_H, MAX_CEILING_H);
+            gridSamples.push({ x: lx, y: ly, z: safeZ });
+            validSamples.push(safeZ);
+          }
+        }
+      }
+    }
+
+    const fallbackZ = validSamples.length > 0
+      ? validSamples.slice().sort((a, b2) => a - b2)[Math.floor(validSamples.length * 0.25)]
+      : DEFAULT_CEILING_H;
+
+    // Fill any missing perimeter vertex smoothly from nearest valid neighbors
+    const perimCeilZs = rawPerim.map((v) => (Number.isFinite(v) ? v : fallbackZ));
+    // Gentle 1-pass neighbor smoothing (taking min with original so we NEVER raise a vertex above its real roof!)
+    const smoothPerim = perimCeilZs.slice();
+    for (let i = 0; i < n; i++) {
+      const avg = (perimCeilZs[(i - 1 + n) % n] + perimCeilZs[i] * 2 + perimCeilZs[(i + 1) % n]) * 0.25;
+      smoothPerim[i] = Math.min(perimCeilZs[i], avg + 0.25);
+    }
+
+    // 2. For every interior triangulation triangle (A, B, C), measure the real roof height at its centroid
+    //    AND midpoints so vaulted/pitched/multi-story roofs rise as high as possible without EVER bursting through!
+    const tris = triangulateCCW2D(poly);
+    const triCeilZs = [];
+    let maxCeil = Math.max(...smoothPerim);
+    let minCeil = Math.min(...smoothPerim);
+
+    for (let i = 0; i < tris.length; i += 3) {
+      const a = poly[tris[i]];
+      const bPt = poly[tris[i + 1]];
+      const c = poly[tris[i + 2]];
+      const mx = (a.x + bPt.x + c.x) / 3;
+      const my = (a.y + bPt.y + c.y) / 3;
+      const avgCornerZ = (smoothPerim[tris[i]] + smoothPerim[tris[i + 1]] + smoothPerim[tris[i + 2]]) / 3;
+
+      const cSamples = [
+        this._sampleRoofDeltaAt(house, mx, my, excl),
+        this._sampleRoofDeltaAt(house, (mx + a.x) * 0.5, (my + a.y) * 0.5, excl),
+        this._sampleRoofDeltaAt(house, (mx + bPt.x) * 0.5, (my + bPt.y) * 0.5, excl),
+        this._sampleRoofDeltaAt(house, (mx + c.x) * 0.5, (my + c.y) * 0.5, excl),
+      ].filter((v) => Number.isFinite(v));
+
+      let mZ = avgCornerZ;
+      if (cSamples.length > 0) {
+        // Use the centroid's own real roof height minus safety clearance (clamped so edge midpoints can't poke through!)
+        const centerSafe = clamp(cSamples[0] - ROOF_SAFETY_MARGIN_M, MIN_CEILING_H, MAX_CEILING_H);
+        const minMidSafe = clamp(Math.min(...cSamples) - ROOF_SAFETY_MARGIN_M + 0.35, MIN_CEILING_H, MAX_CEILING_H);
+        mZ = Math.min(centerSafe, minMidSafe);
+      }
+      triCeilZs.push(mZ);
+      if (mZ > maxCeil) maxCeil = mZ;
+      if (mZ < minCeil) minCeil = mZ;
+    }
+
+    house.perimCeilZs = smoothPerim;
+    house.triCeilZs = triCeilZs;
+    house.roofGridSamples = gridSamples;
+    house.ceilingH = clamp(minCeil, MIN_CEILING_H, MAX_CEILING_H);
+    house.maxCeilingH = clamp(maxCeil, house.ceilingH, MAX_CEILING_H);
+  }
+
+  /**
+   * Fallback when OSM lacks a building footprint:
+   * TRUE 2D BFS Roof Flood-Fill + Directed Contour Boundary Tracer on a 0.80 m grid!
+   * Traces the EXACT multi-sided shape of ANY house (L-shapes, T-shapes, U-shapes, attached garages,
+   * bay windows, irregular wings — NEVER just a square room!).
    */
   _scan3DTilesHouseFootprint(house, player) {
     const excl = [...(player ? player.avatar.getExcludedObjects() : []), ...this.getExcludedObjects()];
-    const sampleLocalH = (lx, ly) => {
-      const pt = this._houseLocalToWorld(house, lx, ly, house.floorH);
-      const c = Cesium.Cartographic.fromCartesian(pt);
-      if (!c) return undefined;
-      const prev = this.world.interiors;
-      this.world.interiors = null;
-      const h = this.world.sampleGroundHeight(c, excl, house.floorH + 14);
-      this.world.interiors = prev;
-      return h;
+    const cellM = 0.80;
+    const gxMin = -24, gxMax = 24; // 49 cols (~39 m wide)
+    const gyMin = 0, gyMax = 42;   // 43 rows (~34 m deep)
+    const cols = gxMax - gxMin + 1;
+    const rows = gyMax - gyMin + 1;
+
+    const toIdx = (gx, gy) => (gy - gyMin) * cols + (gx - gxMin);
+    const inBounds = (gx, gy) => gx >= gxMin && gx <= gxMax && gy >= gyMin && gy <= gyMax;
+    const cellToLocal = (gx, gy) => ({ x: gx * cellM, y: (gy + 0.5) * cellM });
+
+    const roofGrid = new Float32Array(cols * rows);
+    roofGrid.fill(-1);
+    const visited = new Uint8Array(cols * rows);
+    const inside = new Uint8Array(cols * rows);
+
+    const sampleCell = (gx, gy) => {
+      const idx = toIdx(gx, gy);
+      if (visited[idx]) return roofGrid[idx];
+      visited[idx] = 1;
+      const lp = cellToLocal(gx, gy);
+      const dh = this._sampleRoofDeltaAt(house, lp.x, lp.y, excl);
+      roofGrid[idx] = Number.isFinite(dh) ? dh : 0;
+      return roofGrid[idx];
     };
 
-    // Measure roof elevation right inside the door (y = 1.6..3.2 m)
-    const roofSamples = [
-      sampleLocalH(0, 1.6),
-      sampleLocalH(0, 2.8),
-      sampleLocalH(-1.1, 2.2),
-      sampleLocalH(1.1, 2.2),
-    ].filter((v) => Number.isFinite(v));
-    const roofH = roofSamples.length > 0 ? Math.max(...roofSamples) : house.floorH + 5.0;
-    const isHouseRoof = (h) => Number.isFinite(h) && h > house.floorH + 1.85 && h >= roofH - 4.0;
-
-    const marchRay = (ox, oy, dx, dy, stepM, maxSteps) => {
-      let lastDist = 0;
-      let missStreak = 0;
-      for (let i = 1; i <= maxSteps; i++) {
-        const d = i * stepM;
-        const h = sampleLocalH(ox + dx * d, oy + dy * d);
-        if (isHouseRoof(h)) {
-          lastDist = d;
-          missStreak = 0;
-        } else {
-          missStreak++;
-          if (missStreak >= 2) break;
-        }
+    // Find initial roof seed directly behind the placed door!
+    const seedCandidates = [
+      [0, 1], [0, 2], [0, 3], [-1, 2], [1, 2], [-1, 3], [1, 3],
+    ];
+    let seed = null;
+    for (const [sx, sy] of seedCandidates) {
+      const dh = sampleCell(sx, sy);
+      if (dh > 2.25) {
+        seed = [sx, sy, dh];
+        break;
       }
-      return lastDist;
-    };
-
-    // Find interior centroid anchor along forward & lateral axes first
-    const stepM = 0.60;
-    const fwdDist = clamp(marchRay(0, 0.35, 0, 1, stepM, 34) + 0.35, 4.2, 22.0);
-    const anchorY = clamp(fwdDist * 0.45, 1.8, 9.0);
-    const lInit = marchRay(0, anchorY, -1, 0, stepM, 24);
-    const rInit = marchRay(0, anchorY, 1, 0, stepM, 24);
-    const anchorX = clamp((rInit - lInit) * 0.35, -6.0, 6.0);
-
-    // Cast 24 radial rays around 360° from (anchorX, anchorY) to trace exact non-rectangular footprint!
-    const numRays = 24;
-    const radialPts = [];
-    let minX = Infinity, maxX = -Infinity, maxY = 0;
-    for (let i = 0; i < numRays; i++) {
-      const ang = (i / numRays) * Math.PI * 2;
-      const dx = Math.cos(ang);
-      const dy = Math.sin(ang);
-      const d = marchRay(anchorX, anchorY, dx, dy, stepM, 30);
-      const distUse = clamp(d > 0.6 ? d + 0.25 : 2.2, 1.4, 20.0);
-      let px = anchorX + dx * distUse;
-      let py = anchorY + dy * distUse;
-      // Keep the front door facade strictly behind the placed door plane (y >= 0.06)!
-      if (py < 0.06) py = 0.06;
-      radialPts.push({ x: px, y: py });
-      if (px < minX) minX = px;
-      if (px > maxX) maxX = px;
-      if (py > maxY) maxY = py;
     }
 
-    // Simplify micro-jitter so scanned walls form crisp clean architectural segments matching the real house!
-    const cleanLocal = simplifyClosedPoly2D(radialPts, 0.75, 0.32);
-    const finalLocal = cleanLocal.length >= 3 ? cleanLocal : radialPts;
+    // BFS 4-connected region growing across the real 3D house roof!
+    const queue = [];
+    let count = 0;
+    if (seed) {
+      const sIdx = toIdx(seed[0], seed[1]);
+      inside[sIdx] = 1;
+      queue.push(seed[0], seed[1], seed[2]);
+      count = 1;
+    }
+
+    const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+    let qHead = 0;
+    const MAX_CELLS = 680; // ~435 m² cap so rowhouses don't flood an entire city block
+
+    while (qHead < queue.length && count < MAX_CELLS) {
+      const cx = queue[qHead++];
+      const cy = queue[qHead++];
+      const ch = queue[qHead++];
+      for (let d = 0; d < 4; d++) {
+        const nx = cx + dirs[d][0];
+        const ny = cy + dirs[d][1];
+        if (!inBounds(nx, ny)) continue;
+        const nIdx = toIdx(nx, ny);
+        if (inside[nIdx]) continue;
+        const nh = sampleCell(nx, ny);
+        // Must be clearly elevated house roof (> 2.15 m above floor) AND smoothly connected (<= 3.6 m step)
+        if (nh > 2.15 && Math.abs(nh - ch) <= 3.6) {
+          inside[nIdx] = 1;
+          queue.push(nx, ny, nh);
+          count++;
+          if (count >= MAX_CELLS) break;
+        }
+      }
+    }
+
+    // Close tiny 1-cell interior holes (chimneys / skylight dips) for a clean single-room outline
+    for (let gy = gyMin + 1; gy < gyMax; gy++) {
+      for (let gx = gxMin + 1; gx < gxMax; gx++) {
+        const idx = toIdx(gx, gy);
+        if (inside[idx]) continue;
+        const nb =
+          inside[toIdx(gx - 1, gy)] +
+          inside[toIdx(gx + 1, gy)] +
+          inside[toIdx(gx, gy - 1)] +
+          inside[toIdx(gx, gy + 1)];
+        if (nb >= 3) inside[idx] = 1;
+      }
+    }
+
+    // Extract exact CCW outer boundary edges of all occupied grid cells!
+    // Grid corner coordinates are (gx - 0.5, gy) .. (gx + 0.5, gy + 1) in cell units
+    const nextMap = new Map(); // "u,v" -> [{ u, v }]
+    const addEdge = (u0, v0, u1, v1) => {
+      const k = `${u0},${v0}`;
+      let arr = nextMap.get(k);
+      if (!arr) { arr = []; nextMap.set(k, arr); }
+      arr.push({ u: u1, v: v1, used: false });
+    };
+
+    const isOcc = (gx, gy) => inBounds(gx, gy) && inside[toIdx(gx, gy)] === 1;
+    for (let gy = gyMin; gy <= gyMax; gy++) {
+      for (let gx = gxMin; gx <= gxMax; gx++) {
+        if (!isOcc(gx, gy)) continue;
+        // Bottom edge (y = gy): left->right if (gx, gy-1) empty
+        if (!isOcc(gx, gy - 1)) addEdge(gx, gy, gx + 1, gy);
+        // Right edge (x = gx+1): bottom->top if (gx+1, gy) empty
+        if (!isOcc(gx + 1, gy)) addEdge(gx + 1, gy, gx + 1, gy + 1);
+        // Top edge (y = gy+1): right->left if (gx, gy+1) empty
+        if (!isOcc(gx, gy + 1)) addEdge(gx + 1, gy + 1, gx, gy + 1);
+        // Left edge (x = gx): top->bottom if (gx-1, gy) empty
+        if (!isOcc(gx - 1, gy)) addEdge(gx, gy + 1, gx, gy);
+      }
+    }
+
+    // Trace all closed boundary loops & pick the largest-area CCW outer house contour!
+    let bestLoop = null;
+    let bestArea = 0;
+
+    for (const [startKey, edges] of nextMap.entries()) {
+      for (const e0 of edges) {
+        if (e0.used) continue;
+        e0.used = true;
+        const [su, sv] = startKey.split(',').map(Number);
+        const loop = [{ x: (su - 0.5) * cellM, y: sv * cellM }];
+        let cu = e0.u, cv = e0.v;
+        let guard = 2000;
+        while ((cu !== su || cv !== sv) && guard-- > 0) {
+          loop.push({ x: (cu - 0.5) * cellM, y: cv * cellM });
+          const nextList = nextMap.get(`${cu},${cv}`);
+          if (!nextList) break;
+          const nxt = nextList.find((ed) => !ed.used);
+          if (!nxt) break;
+          nxt.used = true;
+          cu = nxt.u;
+          cv = nxt.v;
+        }
+        if (loop.length >= 4) {
+          const area = signedArea2D(loop);
+          if (area > bestArea) {
+            bestArea = area;
+            bestLoop = loop;
+          }
+        }
+      }
+    }
+
+    if (!bestLoop || bestArea < 10) {
+      // Ultra-rare fallback if 3D tiles haven't streamed above the house yet
+      bestLoop = [
+        { x: -4.0, y: 0.08 },
+        { x:  4.0, y: 0.08 },
+        { x:  4.0, y: 8.0 },
+        { x: -4.0, y: 8.0 },
+      ];
+    }
+
+    // Simplify grid staircases into crisp architectural straight walls while preserving EVERY wing/L-corner!
+    const cleanLocal = simplifyClosedPoly2D(bestLoop, 0.70, 0.44);
+    const finalLocal = cleanLocal.length >= 3 ? cleanLocal : bestLoop;
+    // Clamp front-most vertices behind y = 0.06 so the floor starts right behind the placed door
+    for (const p of finalLocal) {
+      if (p.y < 0.06) p.y = 0.06;
+    }
 
     const polyLatLon = finalLocal.map((p) => {
       const w = this._houseLocalToWorld(house, p.x, p.y, house.floorH);
@@ -793,13 +997,7 @@ export class HouseInteriorManager {
       return [Cesium.Math.toDegrees(c.latitude), Cesium.Math.toDegrees(c.longitude)];
     });
 
-    const ceilingH = clamp(roofH - house.floorH - 0.45, 2.52, 3.65);
-    return {
-      polyLatLon,
-      widthM: Math.max(3.5, maxX - minX),
-      depthM: Math.max(4.0, maxY),
-      ceilingH,
-    };
+    return { polyLatLon };
   }
 
   async rebuildNearbyHouseFloor(player) {
@@ -940,6 +1138,63 @@ export class HouseInteriorManager {
    * inside ANY shape of house (L-shape, T-shape, bay windows, angled wings) without ever
    * clipping a single millimeter of the house's real exterior!
    */
+  /**
+   * Evaluate exact interpolated ceiling height at any local (lx, ly) inside the house polygon
+   * matching our vaulted/roof-hugging ceiling mesh (used for per-pixel shader mask & ceiling lights!).
+   */
+  _evalCeilingHeightAt(house, lx, ly) {
+    const poly = house?.floorPolyInsetLocal || house?.floorPolyLocal;
+    const baseH = clamp(house?.ceilingH || DEFAULT_CEILING_H, MIN_CEILING_H, MAX_CEILING_H);
+    if (!poly || poly.length < 3) return baseH;
+
+    const perimZs = Array.isArray(house.perimCeilZs) && house.perimCeilZs.length === poly.length
+      ? house.perimCeilZs
+      : null;
+    if (!perimZs) return baseH;
+
+    const tris = triangulateCCW2D(poly);
+    const triZs = Array.isArray(house.triCeilZs) ? house.triCeilZs : null;
+
+    const baryInTri = (px, py, ax, ay, bx, by, cx, cy) => {
+      const denom = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy);
+      if (Math.abs(denom) < 1e-8) return null;
+      const w0 = ((by - cy) * (px - cx) + (cx - bx) * (py - cy)) / denom;
+      const w1 = ((cy - ay) * (px - cx) + (ax - cx) * (py - cy)) / denom;
+      const w2 = 1 - w0 - w1;
+      if (w0 >= -0.02 && w1 >= -0.02 && w2 >= -0.02) return [w0, w1, w2];
+      return null;
+    };
+
+    for (let i = 0; i < tris.length; i += 3) {
+      const i0 = tris[i], i1 = tris[i + 1], i2 = tris[i + 2];
+      const a = poly[i0], b = poly[i1], c = poly[i2];
+      const zA = perimZs[i0], zB = perimZs[i1], zC = perimZs[i2];
+      const tIdx = i / 3;
+      const mx = (a.x + b.x + c.x) / 3;
+      const my = (a.y + b.y + c.y) / 3;
+      const zM = triZs && Number.isFinite(triZs[tIdx]) ? triZs[tIdx] : (zA + zB + zC) / 3;
+
+      const sub = [
+        [a.x, a.y, zA, b.x, b.y, zB, mx, my, zM],
+        [b.x, b.y, zB, c.x, c.y, zC, mx, my, zM],
+        [c.x, c.y, zC, a.x, a.y, zA, mx, my, zM],
+      ];
+      for (const s of sub) {
+        const w = baryInTri(lx, ly, s[0], s[1], s[3], s[4], s[6], s[7]);
+        if (w) {
+          return clamp(w[0] * s[2] + w[1] * s[5] + w[2] * s[8], MIN_CEILING_H, MAX_CEILING_H);
+        }
+      }
+    }
+    return baseH;
+  }
+
+  /**
+   * Rasterize the exact multi-sided real house interior polygon into a 64×64 RGBA TextureUniform:
+   *   R = strictly inside house polygon (255/0)
+   *   G = exact local roof-hugging ceiling height / 32.0 (so pitched/tall ceilings clear ALL interior
+   *       photogrammetry up to the exact roof height WITHOUT ever clipping the exterior roof!)
+   */
   _buildRoomMaskTexture(house) {
     const poly = house?.floorPolyMaskLocal || house?.floorPolyInsetLocal || house?.floorPolyLocal;
     const b = house?.boundsLocal;
@@ -961,10 +1216,16 @@ export class HouseInteriorManager {
       const rowOff = py * sz * 4;
       for (let px = 0; px < sz; px++) {
         const lx = minX + ((px + 0.5) / sz) * spanX;
-        const inside = pointInPoly2D(lx, ly, poly) ? 255 : 0;
+        const isIn = pointInPoly2D(lx, ly, poly);
         const idx = rowOff + px * 4;
-        rgba[idx] = inside;
-        rgba[idx + 1] = inside;
+        if (isIn) {
+          const localCeilZ = this._evalCeilingHeightAt(house, lx, ly);
+          rgba[idx] = 255;
+          rgba[idx + 1] = Math.max(8, Math.min(255, Math.round(((localCeilZ + 0.04) / 32.0) * 255)));
+        } else {
+          rgba[idx] = 0;
+          rgba[idx + 1] = 0;
+        }
         rgba[idx + 2] = 0;
         rgba[idx + 3] = 255;
       }
@@ -1020,7 +1281,10 @@ export class HouseInteriorManager {
     house.floorH = Number(raw.floorH) || 0;
     house.headingRad = Number(raw.headingRad) || 0;
     house.isOpen = Boolean(raw.isOpen);
-    house.ceilingH = Number.isFinite(raw.ceilingH) ? clamp(raw.ceilingH, 2.45, 3.65) : DEFAULT_CEILING_H;
+    house.ceilingH = Number.isFinite(raw.ceilingH) ? clamp(raw.ceilingH, MIN_CEILING_H, MAX_CEILING_H) : DEFAULT_CEILING_H;
+    house.maxCeilingH = Number.isFinite(raw.maxCeilingH) ? clamp(raw.maxCeilingH, house.ceilingH, MAX_CEILING_H) : house.ceilingH;
+    house.perimCeilZs = Array.isArray(raw.perimCeilZs) ? raw.perimCeilZs.map((z) => clamp(Number(z) || house.ceilingH, MIN_CEILING_H, MAX_CEILING_H)) : null;
+    house.triCeilZs = Array.isArray(raw.triCeilZs) ? raw.triCeilZs.map((z) => clamp(Number(z) || house.ceilingH, MIN_CEILING_H, MAX_CEILING_H)) : null;
     house.floorSource = raw.floorSource || '';
     house.floorPolyLatLon = Array.isArray(raw.floorPolyLatLon) ? raw.floorPolyLatLon : null;
 
@@ -1151,45 +1415,90 @@ export class HouseInteriorManager {
     const poly = house.floorPolyInsetLocal || house.floorPolyLocal;
     if (!Array.isArray(poly) || poly.length < 3) return;
 
-    const H = clamp(house.ceilingH || DEFAULT_CEILING_H, 2.45, 3.65);
+    const fallbackH = clamp(house.ceilingH || DEFAULT_CEILING_H, MIN_CEILING_H, MAX_CEILING_H);
+    const perimZs = Array.isArray(house.perimCeilZs) && house.perimCeilZs.length === poly.length
+      ? house.perimCeilZs
+      : poly.map(() => fallbackH);
     const floorTopZ = 0.04;
     const baseH = 0.16;
-    const crownBot = H - 0.10;
 
-    // 1. Walkable Oak Hardwood Floor (one-sided upward-facing surface strictly inside the house!)
+    // 1. Walkable Oak Hardwood Floor + Roof-Hugging Maximum-Height Ceiling (follows pitched, vaulted & tall roofs!)
     const tris = triangulateCCW2D(poly);
     if (tris.length < 3) return;
 
     const floorPos = [], floorNorm = [], floorInd = [];
-    const ceilPos = [], ceilNorm = [], ceilInd = [];
     for (let i = 0; i < poly.length; i++) {
       floorPos.push(poly[i].x, poly[i].y, floorTopZ);
       floorNorm.push(0, 0, 1);
-      ceilPos.push(poly[i].x, poly[i].y, H);
-      ceilNorm.push(0, 0, -1);
     }
     for (let i = 0; i < tris.length; i += 3) {
-      // Floor: CCW (+Z upward normal -> visible from inside looking down!)
       floorInd.push(tris[i], tris[i + 1], tris[i + 2]);
-      // Ceiling: Reversed CW (-Z downward normal -> visible from inside looking up, CULLED from outside!)
-      ceilInd.push(tris[i], tris[i + 2], tris[i + 1]);
     }
 
-    // Also add subtle interior wall buckets with slight natural shading variation per wall orientation
+    // Build vaulted / roof-conforming downward-facing ceiling mesh using real per-vertex & per-triangle roof heights!
+    const ceilPos = [], ceilNorm = [], ceilInd = [];
+    const ceilShadePos = [], ceilShadeNorm = [], ceilShadeInd = [];
+    const triZs = Array.isArray(house.triCeilZs) ? house.triCeilZs : null;
+
+    const pushDownTri = (p0, p1, p2) => {
+      // Winding p0 -> p2 -> p1 faces strictly DOWNWARD (-Z) so it is 100% invisible from outside!
+      const e1x = p2[0] - p0[0], e1y = p2[1] - p0[1], e1z = p2[2] - p0[2];
+      const e2x = p1[0] - p0[0], e2y = p1[1] - p0[1], e2z = p1[2] - p0[2];
+      let nx = e1y * e2z - e1z * e2y;
+      let ny = e1z * e2x - e1x * e2z;
+      let nz = e1x * e2y - e1y * e2x;
+      const nl = Math.hypot(nx, ny, nz) || 1;
+      nx /= nl; ny /= nl; nz /= nl;
+      // Subtle architectural shade contrast on pitched roof slopes
+      const useShade = (nx * 0.5 + ny * 0.5) < -0.10;
+      const posB = useShade ? ceilShadePos : ceilPos;
+      const normB = useShade ? ceilShadeNorm : ceilNorm;
+      const indB = useShade ? ceilShadeInd : ceilInd;
+      const base = posB.length / 3;
+      posB.push(p0[0], p0[1], p0[2], p2[0], p2[1], p2[2], p1[0], p1[1], p1[2]);
+      normB.push(nx, ny, nz, nx, ny, nz, nx, ny, nz);
+      indB.push(base, base + 1, base + 2);
+    };
+
+    for (let i = 0; i < tris.length; i += 3) {
+      const i0 = tris[i], i1 = tris[i + 1], i2 = tris[i + 2];
+      const a = poly[i0], bPt = poly[i1], c = poly[i2];
+      const zA = perimZs[i0], zB = perimZs[i1], zC = perimZs[i2];
+      const tIdx = i / 3;
+      const mx = (a.x + bPt.x + c.x) / 3;
+      const my = (a.y + bPt.y + c.y) / 3;
+      const zM = triZs && Number.isFinite(triZs[tIdx]) ? triZs[tIdx] : (zA + zB + zC) / 3;
+
+      const pA = [a.x, a.y, zA];
+      const pB = [bPt.x, bPt.y, zB];
+      const pC = [c.x, c.y, zC];
+      const pM = [mx, my, zM];
+
+      // Split triangle at interior roof centroid M -> 100% watertight along all walls & follows vaulted/pitched roofs!
+      pushDownTri(pA, pB, pM);
+      pushDownTri(pB, pC, pM);
+      pushDownTri(pC, pA, pM);
+    }
+
+    // Interior wall buckets with variable-height tops hugging the EXACT real exterior roofline!
     const wallLight = { pos: [], norm: [], ind: [] };
     const wallShade = { pos: [], norm: [], ind: [] };
     const baseboard = { pos: [], norm: [], ind: [] };
     const crown = { pos: [], norm: [], ind: [] };
 
-    const pushInwardQuad = (bucket, ax, ay, bx, by, z0, z1) => {
+    const pushInwardTrapezoid = (bucket, ax, ay, bx, by, z0A, z1A, z0B, z1B) => {
       const dx = bx - ax, dy = by - ay;
       const len = Math.hypot(dx, dy);
-      if (len < 0.02 || z1 <= z0 + 0.01) return;
-      // For CCW polygon edge A -> B, inward normal is (-dy, +dx) / len
+      if (len < 0.02 || (z1A <= z0A + 0.01 && z1B <= z0B + 0.01)) return;
       const nx = -dy / len;
       const ny = dx / len;
       const base = bucket.pos.length / 3;
-      bucket.pos.push(ax, ay, z0, ax, ay, z1, bx, by, z1, bx, by, z0);
+      bucket.pos.push(
+        ax, ay, z0A,
+        ax, ay, Math.max(z0A, z1A),
+        bx, by, Math.max(z0B, z1B),
+        bx, by, z0B
+      );
       bucket.norm.push(nx, ny, 0, nx, ny, 0, nx, ny, 0, nx, ny, 0);
       bucket.ind.push(base, base + 1, base + 2, base, base + 2, base + 3);
     };
@@ -1220,31 +1529,36 @@ export class HouseInteriorManager {
     let vestDepth = INTERIOR_WALL_INSET_M + 0.06;
 
     for (let i = 0; i < poly.length; i++) {
+      const iNext = (i + 1) % poly.length;
       const a = poly[i];
-      const b = poly[(i + 1) % poly.length];
+      const b = poly[iNext];
+      const zTopStart = perimZs[i];
+      const zTopEnd = perimZs[iNext];
       const ex = b.x - a.x, ey = b.y - a.y;
       const elen = Math.hypot(ex, ey);
       if (elen < 0.05) continue;
       const ux = ex / elen, uy = ey / elen;
-      // Subtle natural light/shadow contrast between perpendicular interior walls
       const nx = -uy, ny = ux;
       const wallBucket = (nx * 0.6 + ny * 0.8) >= 0 ? wallLight : wallShade;
 
-      const emitSpan = (u0, u1, z0, z1) => {
+      const topAtU = (u) => zTopStart + (zTopEnd - zTopStart) * clamp(u / elen, 0, 1);
+
+      const emitSpan = (u0, u1, zMin) => {
         if (u1 - u0 < 0.03) return;
         const p0x = a.x + ux * u0, p0y = a.y + uy * u0;
         const p1x = a.x + ux * u1, p1y = a.y + uy * u1;
-        if (z0 <= floorTopZ + 0.01) {
-          pushInwardQuad(baseboard, p0x, p0y, p1x, p1y, floorTopZ, Math.min(baseH, z1));
+        const t0 = topAtU(u0);
+        const t1 = topAtU(u1);
+        const cr0 = t0 - 0.11;
+        const cr1 = t1 - 0.11;
+
+        if (zMin <= floorTopZ + 0.01) {
+          pushInwardTrapezoid(baseboard, p0x, p0y, p1x, p1y, floorTopZ, Math.min(baseH, t0), floorTopZ, Math.min(baseH, t1));
         }
-        const midZ0 = Math.max(z0, baseH);
-        const midZ1 = Math.min(z1, crownBot);
-        if (midZ1 > midZ0 + 0.01) {
-          pushInwardQuad(wallBucket, p0x, p0y, p1x, p1y, midZ0, midZ1);
-        }
-        if (z1 >= crownBot + 0.01) {
-          pushInwardQuad(crown, p0x, p0y, p1x, p1y, Math.max(z0, crownBot), z1);
-        }
+        const m0Bot = Math.max(zMin, baseH);
+        const m1Bot = Math.max(zMin, baseH);
+        pushInwardTrapezoid(wallBucket, p0x, p0y, p1x, p1y, m0Bot, Math.max(m0Bot, cr0), m1Bot, Math.max(m1Bot, cr1));
+        pushInwardTrapezoid(crown, p0x, p0y, p1x, p1y, Math.max(zMin, cr0), t0, Math.max(zMin, cr1), t1);
       };
 
       // Slice a clean physical doorway opening out of the front interior wall!
@@ -1254,24 +1568,26 @@ export class HouseInteriorManager {
         const uD1 = clamp(uCenter + halfDW, uD0 + 0.2, elen - 0.04);
         vestDepth = clamp(doorEdgeProj.py + 0.06, 0.14, 1.35);
 
-        emitSpan(0, uD0, floorTopZ, H);
-        emitSpan(uD1, elen, floorTopZ, H);
-        // Transom drywall above the doorway (DOOR_HEIGHT .. H)
-        emitSpan(uD0, uD1, DOOR_HEIGHT, H);
+        emitSpan(0, uD0, floorTopZ);
+        emitSpan(uD1, elen, floorTopZ);
+        // Tall transom drywall above the doorway rising all the way up to the real roofline!
+        emitSpan(uD0, uD1, DOOR_HEIGHT);
       } else {
-        emitSpan(0, elen, floorTopZ, H);
+        emitSpan(0, elen, floorTopZ);
       }
     }
 
-    // Distribute warm recessed ceiling light panels evenly across the ENTIRE open-plan house shape!
+    // Distribute warm recessed ceiling light panels evenly across the ENTIRE open-plan house shape
+    // sitting cleanly flush underneath the actual vaulted/tall ceiling height at each spot!
     const lightPos = [], lightNorm = [], lightInd = [];
     const pushCeilingLight = (lx, ly, hw = 0.55, hd = 0.42) => {
+      const zL = this._evalCeilingHeightAt(house, lx, ly) - 0.04;
       const base = lightPos.length / 3;
       lightPos.push(
-        lx - hw, ly - hd, H - 0.015,
-        lx + hw, ly - hd, H - 0.015,
-        lx + hw, ly + hd, H - 0.015,
-        lx - hw, ly + hd, H - 0.015
+        lx - hw, ly - hd, zL,
+        lx + hw, ly - hd, zL,
+        lx + hw, ly + hd, zL,
+        lx - hw, ly + hd, zL
       );
       lightNorm.push(0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1);
       lightInd.push(base, base + 2, base + 1, base, base + 3, base + 2);
@@ -1306,12 +1622,13 @@ export class HouseInteriorManager {
 
     const instances = [
       makeOneSidedMeshInst(floorPos, floorNorm, floorInd, '#9c6d46'),      // Warm oak hardwood floor
-      makeOneSidedMeshInst(ceilPos, ceilNorm, ceilInd, '#f3f4f6'),         // Clean matte white ceiling
-      makeOneSidedMeshInst(lightPos, lightNorm, lightInd, '#fef9c3'),      // Warm recessed ceiling light
+      makeOneSidedMeshInst(ceilPos, ceilNorm, ceilInd, '#f3f4f6'),         // Bright matte white ceiling
+      makeOneSidedMeshInst(ceilShadePos, ceilShadeNorm, ceilShadeInd, '#e6e8ec'), // Subtle sloped-roof vault shading
+      makeOneSidedMeshInst(lightPos, lightNorm, lightInd, '#fef9c3'),      // Warm recessed ceiling lights
       makeOneSidedMeshInst(wallLight.pos, wallLight.norm, wallLight.ind, '#efe9df'), // Sunlit warm cream drywall
       makeOneSidedMeshInst(wallShade.pos, wallShade.norm, wallShade.ind, '#e2dbd0'), // Shaded warm drywall
       makeOneSidedMeshInst(baseboard.pos, baseboard.norm, baseboard.ind, '#5b3e24'), // Dark walnut baseboards
-      makeOneSidedMeshInst(crown.pos, crown.norm, crown.ind, '#d6cfc4'),             // Ceiling crown molding
+      makeOneSidedMeshInst(crown.pos, crown.norm, crown.ind, '#d6cfc4'),             // Roof-hugging crown molding
     ].filter(Boolean);
 
     try {
@@ -1535,15 +1852,15 @@ export class HouseInteriorManager {
     shader.setUniform('u_doorCutUp', this._doorUpScratch);
 
     // Discard ANY stray Google 3D photogrammetry strictly inside the EXACT multi-sided house polygon
-    // below the ceiling whenever inside OR looking through an open door (zero outside geometry inside,
-    // zero damage to the house's real exterior!).
+    // strictly below the per-pixel vaulted/roof-hugging ceiling (G channel of u_roomMaskTex * 32 m!)
+    // whenever inside OR looking through an open door (zero outside geometry inside, zero exterior roof clipping!).
     const camLocal = this._worldToHouseLocal(bestH, camPos);
-    const ceilH = bestH.ceilingH || DEFAULT_CEILING_H;
+    const maxCeilH = bestH.maxCeilingH || bestH.ceilingH || DEFAULT_CEILING_H;
     const camInside = Boolean(
       bestH.floorPolyLocal &&
       pointInPoly2D(camLocal.x, camLocal.y, bestH.floorPolyLocal) &&
       camLocal.z > -0.25 &&
-      camLocal.z < ceilH + 0.25
+      camLocal.z < maxCeilH + 0.30
     );
     const lookingThroughOpenDoor = Boolean(bestH.doorAngle > 0.25 && bestDist < 11.0);
 
@@ -1559,7 +1876,7 @@ export class HouseInteriorManager {
       this._roomMaskRectScratch.w = r.spanY;
       this._roomCutZScratch.x = 1.0;
       this._roomCutZScratch.y = -0.18;
-      this._roomCutZScratch.z = ceilH + 0.04;
+      this._roomCutZScratch.z = maxCeilH + 0.12;
       shader.setUniform('u_roomMaskRect', this._roomMaskRectScratch);
     } else {
       this._roomCutZScratch.x = 0.0;
