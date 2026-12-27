@@ -12,7 +12,7 @@
 
   <!-- CesiumJS 1.128.0 CDN (Official Google Photorealistic 3D Tiles support) -->
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/cesium@1.128.0/Build/Cesium/Widgets/widgets.css" />
-  <link rel="stylesheet" href="./styles.css?v=70" />
+  <link rel="stylesheet" href="./styles.css?v=71" />
 </head>
 <body>
   <!-- Live Phone Rear Camera Feed (shown behind 50% transparent 3D world in AR Mode) -->
@@ -303,21 +303,21 @@
     </div>
   </div>
 
-  <!-- House Interior Builder Toolbar (Place Openable Door -> Auto Floor/Walls/Ceiling -> Add See-Through Windows) -->
-  <div id="houseBuilderBar" class="house-builder-bar hidden" aria-label="House door and interior builder">
+  <!-- House Door & Full-House Floor Builder Toolbar -->
+  <div id="houseBuilderBar" class="house-builder-bar hidden" aria-label="House door and floor builder">
     <div class="graf-row">
-      <span class="graf-badge">🏠 HOUSE BUILDER</span>
-      <span class="graf-hint">Aim at any house wall &amp; place an openable door, then add see-through windows!</span>
+      <span class="graf-badge">🚪 HOUSE DOOR &amp; FLOOR</span>
+      <span class="graf-hint">Aim directly at a house wall to place a flush door — floor auto-fits the whole house!</span>
       <button id="btnHouseBuilderDone" class="ar-mini-btn ar-exit-btn" type="button">✕ Done</button>
     </div>
     <div class="graf-row graf-tools-row">
-      <button id="btnPlaceDoor" class="ar-mini-btn house-primary-btn" type="button">🚪 Place Door &amp; Interior</button>
-      <button id="btnAddWindow" class="ar-mini-btn house-win-btn" type="button">🪟 Add See-Through Window</button>
-      <button id="btnHouseWMinus" class="ar-mini-btn" type="button" title="Narrower room">W-</button>
-      <button id="btnHouseWPlus" class="ar-mini-btn" type="button" title="Wider room">W+</button>
-      <button id="btnHouseDMinus" class="ar-mini-btn" type="button" title="Shorter depth">D-</button>
-      <button id="btnHouseDPlus" class="ar-mini-btn" type="button" title="Deeper room">D+</button>
-      <button id="btnDeleteHouse" class="ar-mini-btn" type="button" title="Remove nearby house interior">🗑️</button>
+      <button id="btnPlaceDoor" class="ar-mini-btn house-primary-btn" type="button">🚪 Place Door</button>
+      <button id="btnFitHouseFloor" class="ar-mini-btn house-win-btn" type="button" title="Re-measure real house & fit floor">🪵 Fit House Floor</button>
+      <button id="btnDoorRotL" class="ar-mini-btn" type="button" title="Rotate door -3°">↺ -3°</button>
+      <button id="btnDoorRotR" class="ar-mini-btn" type="button" title="Rotate door +3°">↻ +3°</button>
+      <button id="btnDoorDown" class="ar-mini-btn" type="button" title="Lower door & floor">▼</button>
+      <button id="btnDoorUp" class="ar-mini-btn" type="button" title="Raise door & floor">▲</button>
+      <button id="btnDeleteHouse" class="ar-mini-btn" type="button" title="Remove nearby door & floor">🗑️</button>
     </div>
   </div>
 
@@ -857,6 +857,6 @@
   <!-- CesiumJS Global Script -->
   <script src="https://cdn.jsdelivr.net/npm/cesium@1.128.0/Build/Cesium/Cesium.js"></script>
   <!-- App Entry Module -->
-  <script type="module" src="./js/app.js?v=70"></script>
+  <script type="module" src="./js/app.js?v=71"></script>
 </body>
 </html>
