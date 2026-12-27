@@ -927,15 +927,16 @@ export class KingOfTheHillManager {
     const sorted = this._getSortedScores();
     const leader = sorted[0] || null;
 
+    let distMeters = Infinity;
     let distText = '';
     if (this.hill && player) {
-      const d = this._distMeters(
+      distMeters = this._distMeters(
         Cesium.Math.toDegrees(player.latRad),
         Cesium.Math.toDegrees(player.lonRad),
         this.hill.lat,
         this.hill.lon
       );
-      distText = d < 1000 ? `${Math.round(d)} m` : `${(d / 1000).toFixed(1)} km`;
+      distText = distMeters < 1000 ? `${Math.round(distMeters)} m` : `${(distMeters / 1000).toFixed(1)} km`;
     }
 
     return {
@@ -943,6 +944,7 @@ export class KingOfTheHillManager {
       timeLeftText: `${mm}:${ss}`,
       onlineCount,
       hill: this.hill,
+      distMeters,
       distText,
       leader,
       isContested: this.isContested,

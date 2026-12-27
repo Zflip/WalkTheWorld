@@ -10,7 +10,7 @@ import {
   PRESET_LOCATIONS,
   STORAGE_KEYS,
 } from './config.js?v=59';
-import { WorldManager } from './world.js?v=62';
+import { WorldManager } from './world.js?v=64';
 import { HumanAvatar } from './avatar.js?v=59';
 import { PlayerController } from './player.js?v=59';
 import { InputController } from './controls.js?v=59';
@@ -21,13 +21,13 @@ import { CountryBordersManager } from './borders.js?v=59';
 import { VehicleManager } from './vehicles.js?v=59';
 import { BoatManager } from './boats.js?v=59';
 import { CombatManager } from './combat.js?v=59';
-import { PlanetaryOverlaysManager } from './overlays.js?v=62';
+import { PlanetaryOverlaysManager } from './overlays.js?v=64';
 import { SoundEngine } from './audio.js?v=59';
 import { ARCameraManager } from './ar-camera.js?v=59';
 import { WorldScanManager, SUPABASE_SETUP_SQL } from './scans.js?v=59';
 import { GraffitiManager, GRAFFITI_COLORS } from './graffiti.js?v=59';
 import { FpvDroneManager } from './drone.js?v=59';
-import { KingOfTheHillManager } from './koth.js?v=63';
+import { KingOfTheHillManager } from './koth.js?v=64';
 
 const Cesium = window.Cesium;
 
@@ -1658,12 +1658,25 @@ class WalkTheWorldApp {
         }
 
         // Update King of the Hill (KOTH) event banner & Sheckles counter
+        // Show KOTH HUD ONLY when 2+ players are online AND within 2 km of the active/ended event!
         if (this.elKothHud) {
-          const hideKoth = inDrone || this.arCamera.isActive() || this.graffiti.isActive() || this.world.mode === 'demo';
+          const ks = this.koth.getHudState(this.player);
+          if (this.elShecklesVal) this.elShecklesVal.textContent = String(ks.sheckles);
+
+          const hasActiveNearEvent =
+            ks.onlineCount >= 2 &&
+            (ks.status === 'active' || ks.status === 'ended') &&
+            ks.distMeters <= 2000;
+
+          const hideKoth =
+            inDrone ||
+            this.arCamera.isActive() ||
+            this.graffiti.isActive() ||
+            this.world.mode === 'demo' ||
+            !hasActiveNearEvent;
+
           this.elKothHud.classList.toggle('hidden', hideKoth);
           if (!hideKoth) {
-            const ks = this.koth.getHudState(this.player);
-            if (this.elShecklesVal) this.elShecklesVal.textContent = String(ks.sheckles);
             this.elKothTimer.textContent = ks.timeLeftText;
             this.elKothHud.classList.remove('koth-waiting', 'koth-holding', 'koth-contested', 'koth-enemy', 'koth-ended');
 
@@ -1672,18 +1685,7 @@ class WalkTheWorldApp {
               return `${Math.floor(tot / 60)}:${String(tot % 60).padStart(2, '0')}`;
             };
 
-            if (ks.status === 'waiting') {
-              this.elKothHud.classList.add('koth-waiting');
-              this.elKothBadge.textContent = '👑 KOTH';
-              this.elKothTitle.textContent = ks.onlineCount < 2
-                ? 'Need 2+ online to start'
-                : 'Starting event...';
-              this.elKothMeta.textContent = `Next 10-min slot in ${ks.timeLeftText} · Prize: 1 🪙 Sheckle`;
-            } else if (ks.status === 'loading') {
-              this.elKothBadge.textContent = '👑 KOTH';
-              this.elKothTitle.textContent = 'Scanning highest 500 m peak...';
-              this.elKothMeta.textContent = 'Selecting non-grayzone 3D hilltop';
-            } else if (ks.status === 'active' && ks.hill) {
+            if (ks.status === 'active' && ks.hill) {
               if (ks.isContested) {
                 this.elKothHud.classList.add('koth-contested');
                 this.elKothBadge.textContent = '⚔️ CONTESTED';
@@ -1699,7 +1701,7 @@ class WalkTheWorldApp {
               this.elKothTitle.textContent = `${ks.hill.name} (${ks.distText})`;
               const leaderTxt = ks.leader
                 ? `Leader: ${ks.leader.name} (${fmtSec(ks.leader.holdSec)})`
-                : 'Unclaimed — scale up to spot the gold sky beacon!';
+                : 'Unclaimed — reach the 10 m zone to capture!';
               this.elKothMeta.textContent = ks.isContested
                 ? `Zone contested! · ${leaderTxt}`
                 : ks.holderName

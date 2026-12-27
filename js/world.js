@@ -194,14 +194,18 @@ export class WorldManager {
    * using all 4,086 real Hipparcos naked-eye stars + Milky Way galactic plane.
    */
   _createTilesetLightingShader() {
-    // 2x2 dummy RGBA SDF textures (value 255 = Gray Zone placeholder until overlays.js uploads real SDFs)
-    const dummyPixels = new Uint8Array([
+    // 2x2 dummy RGBA textures until overlays.js uploads real SDFs & NASA Black Marble tiles
+    const dummyGzPixels = new Uint8Array([
       255, 255, 0, 255, 255, 255, 0, 255,
       255, 255, 0, 255, 255, 255, 0, 255,
     ]);
-    const makeDummyTex = () =>
+    const dummyNlPixels = new Uint8Array([
+      0, 0, 0, 255, 0, 0, 0, 255,
+      0, 0, 0, 255, 0, 0, 0, 255,
+    ]);
+    const makeTex = (pixels) =>
       new Cesium.TextureUniform({
-        typedArray: dummyPixels,
+        typedArray: pixels,
         width: 2,
         height: 2,
         pixelFormat: Cesium.PixelFormat.RGBA,
@@ -214,9 +218,8 @@ export class WorldManager {
     return new Cesium.CustomShader({
       // Google Photorealistic 3D Tiles use KHR_materials_unlit (no vertex normals),
       // so UNLIT preserves vivid full-color photogrammetry while our fragmentMain
-      // computes real directional sun shading via czm_sunDirectionEC + dFdx/dFdy,
-      // Cesium's ShadowMap casts dynamic sun shadows, and optional Ground-Draped
-      // Gray Zones shade directly onto the real 3D ground surface (0.000 m float!).
+      // computes real directional sun shading, ground-draped NASA Black Marble night
+      // city lights (0.000 m float!), and ground-draped Gray Zones with thin light-blue edges!
       lightingModel: Cesium.LightingModel.UNLIT,
       mode: Cesium.CustomShaderMode.MODIFY_MATERIAL,
       uniforms: {
@@ -228,17 +231,41 @@ export class WorldManager {
           type: Cesium.UniformType.VEC3,
           value: new Cesium.Cartesian3(0.38, 0.40, 0.46),
         },
+        // ── Ground-Draped NASA Black Marble Night City Illumination ──
+        u_sunFixedDir: {
+          type: Cesium.UniformType.VEC3,
+          value: new Cesium.Cartesian3(1.0, 0.0, 0.0),
+        },
+        // vec4(alpha, hasDetail, 0, 0)
+        u_nlParams: {
+          type: Cesium.UniformType.VEC4,
+          value: new Cesium.Cartesian4(0.0, 0.0, 0.0, 0.0),
+        },
+        // vec4(originX, originY, spanX, spanY) in WebMercator [0..1]
+        u_nlDetailRect: {
+          type: Cesium.UniformType.VEC4,
+          value: new Cesium.Cartesian4(0.0, 0.0, 1.0, 1.0),
+        },
+        u_nlGlobalTex: {
+          type: Cesium.UniformType.SAMPLER_2D,
+          value: makeTex(dummyNlPixels),
+        },
+        u_nlDetailTex: {
+          type: Cesium.UniformType.SAMPLER_2D,
+          value: makeTex(dummyNlPixels),
+        },
+        // ── Ground-Draped Gray Zones + Thin Light-Blue Border ──
         u_gzEnabled: {
           type: Cesium.UniformType.FLOAT,
           value: 0.0,
         },
         u_gzGlobalSdf: {
           type: Cesium.UniformType.SAMPLER_2D,
-          value: makeDummyTex(),
+          value: makeTex(dummyGzPixels),
         },
         u_gzLocalSdf: {
           type: Cesium.UniformType.SAMPLER_2D,
-          value: makeDummyTex(),
+          value: makeTex(dummyGzPixels),
         },
         u_gzHasLocal: {
           type: Cesium.UniformType.FLOAT,
@@ -249,10 +276,10 @@ export class WorldManager {
           type: Cesium.UniformType.VEC4,
           value: new Cesium.Cartesian4(-180.0, -90.0, 360.0, 180.0),
         },
-        // vec4(coarseRange, fineRange, useLocalTangent, 0)
+        // vec4(coarseRange, fineRange, useLocalTangent, fillAlpha)
         u_gzLocalParams: {
           type: Cesium.UniformType.VEC4,
-          value: new Cesium.Cartesian4(0.65, 0.065, 0.0, 0.0),
+          value: new Cesium.Cartesian4(0.65, 0.065, 0.0, 0.50),
         },
         // High-precision RTE camera anchor for silky-smooth sub-meter edges at human scale:
         // vec4(camLatDeg, camLonDeg, cosCamLat, 0)
@@ -298,76 +325,127 @@ export class WorldManager {
           vec3 lighting = u_ambientFloor + u_sunTint * (0.82 + 0.18 * softWrap);
           material.diffuse *= lighting;
 
-          // Ground-Draped Gray Zones (directly on Google 3D Tiles surface — ZERO float, ZERO sky artifacts!)
-          if (u_gzEnabled > 0.5) {
-            float latDeg;
-            float lonDeg;
+          bool needNight = (u_nlParams.x > 0.005);
+          bool needGray  = (u_gzEnabled > 0.5);
 
-            if (u_gzLocalParams.z > 0.5) {
-              // Sub-millimeter RTE precision at city / street / human scale (< 30 km)
-              vec3 deltaW = (czm_inverseView * vec4(posEC, 0.0)).xyz;
-              float dEast = dot(deltaW, u_gzCamEast);
-              float dNorth = dot(deltaW, u_gzCamNorth);
-              latDeg = clamp(u_gzCamOrigin.x + dNorth / 111320.0, -89.9, 89.9);
-              lonDeg = u_gzCamOrigin.y + dEast / (111320.0 * max(0.2, u_gzCamOrigin.z));
-              if (lonDeg > 180.0) lonDeg -= 360.0;
-              if (lonDeg < -180.0) lonDeg += 360.0;
-            } else {
-              // Exact global WGS84 geodetic coordinates at regional / continental / orbital scale
-              vec3 worldPos = (czm_inverseView * vec4(posEC, 1.0)).xyz;
-              vec3 pUnit = normalize(worldPos);
-              vec3 geodN = normalize(vec3(pUnit.x, pUnit.y, pUnit.z * 1.0067395));
-              latDeg = degrees(asin(clamp(geodN.z, -1.0, 1.0)));
-              lonDeg = degrees(atan(geodN.y, geodN.x));
-            }
+          if (needNight || needGray) {
+            vec3 worldPos = (czm_inverseView * vec4(posEC, 1.0)).xyz;
+            vec3 pUnit = normalize(worldPos);
+            vec3 geodN = normalize(vec3(pUnit.x, pUnit.y, pUnit.z * 1.0067395));
 
-            // Sample Global Dual-Range SDF (R = coarse +/-1.2 deg, G = fine +/-0.12 deg)
-            vec2 gUv = vec2(fract((lonDeg + 180.0) / 360.0), clamp((latDeg + 90.0) / 180.0, 0.001, 0.999));
-            vec2 gRG = texture(u_gzGlobalSdf, gUv).rg;
-            float gCoarse = (gRG.r - 0.5) * 2.4;
-            float gFine   = (gRG.g - 0.5) * 0.24;
-            float baseSdf = abs(gCoarse) < 0.095 ? gFine : gCoarse;
+            float latRad = asin(clamp(geodN.z, -1.0, 1.0));
+            float lonRad = atan(geodN.y, geodN.x);
 
-            // Upgrade seamlessly to Dynamic High-Res Local SDF (< 450 km altitude -> down to ~170 m/texel!)
-            if (u_gzHasLocal > 0.5 && u_gzLocalRect.z > 0.001 && u_gzLocalRect.w > 0.001) {
-              float dLon = fract((lonDeg - u_gzLocalRect.x) / 360.0) * 360.0;
-              float lu = dLon / u_gzLocalRect.z;
-              float lv = (latDeg - u_gzLocalRect.y) / u_gzLocalRect.w;
-              if (lu > 0.0 && lu < 1.0 && lv > 0.0 && lv < 1.0) {
-                vec2 lRG = texture(u_gzLocalSdf, vec2(lu, lv)).rg;
-                float lCoarse = (lRG.r - 0.5) * (u_gzLocalParams.x * 2.0);
-                float lFine   = (lRG.g - 0.5) * (u_gzLocalParams.y * 2.0);
-                float lSdf = abs(lCoarse) < (u_gzLocalParams.y * 0.82) ? lFine : lCoarse;
-                float edge = min(min(lu, 1.0 - lu), min(lv, 1.0 - lv));
-                float w = smoothstep(0.0, 0.05, edge);
-                baseSdf = mix(baseSdf, lSdf, w);
+            // ── 1. Ground-Draped NASA Black Marble Night City Illumination (0.000 m float, zero streaks!) ──
+            if (needNight) {
+              float sunDot = dot(geodN, normalize(u_sunFixedDir));
+              float nightMask = smoothstep(0.05, -0.14, sunDot);
+              if (nightMask > 0.004) {
+                float mercX = clamp(fract(lonRad / 6.28318530718 + 0.5), 0.0005, 0.9995);
+                float sinLat = clamp(sin(latRad), -0.9958, 0.9958);
+                float mercY = clamp(0.5 - log((1.0 + sinLat) / (1.0 - sinLat)) / 12.56637061436, 0.0005, 0.9995);
+
+                // TextureUniform typedArray stores canvas row 0 (North, mercY=0) at uv.y=0 -> direct match!
+                vec3 nlTex = texture(u_nlGlobalTex, vec2(mercX, mercY)).rgb;
+
+                if (u_nlParams.y > 0.5 && u_nlDetailRect.z > 0.0005 && u_nlDetailRect.w > 0.0005) {
+                  float dx = fract(mercX - u_nlDetailRect.x);
+                  float dy = mercY - u_nlDetailRect.y;
+                  float du = dx / u_nlDetailRect.z;
+                  float dv = dy / u_nlDetailRect.w;
+                  if (du > 0.005 && du < 0.995 && dv > 0.005 && dv < 0.995) {
+                    float edge = min(min(du - 0.005, 0.995 - du), min(dv - 0.005, 0.995 - dv));
+                    float blend = smoothstep(0.0, 0.065, edge);
+                    vec3 detTex = texture(u_nlDetailTex, vec2(clamp(du, 0.002, 0.998), clamp(dv, 0.002, 0.998))).rgb;
+                    nlTex = mix(nlTex, detTex, blend);
+                  }
+                }
+
+                float warmth = nlTex.r - nlTex.b * 0.93;
+                float warmGate = clamp(smoothstep(0.005, 0.044, warmth) + smoothstep(0.46, 0.72, nlTex.r), 0.0, 1.0);
+                float rawLight = clamp((nlTex.r - 0.138) / 0.862, 0.0, 1.0);
+                float intensity = pow(rawLight * warmGate, 0.82);
+
+                if (intensity > 0.012) {
+                  vec3 deepAmber  = vec3(0.86, 0.40, 0.05);
+                  vec3 warmGold   = vec3(1.00, 0.67, 0.14);
+                  vec3 brightCore = vec3(1.00, 0.94, 0.72);
+                  vec3 nlCol = mix(deepAmber, warmGold, smoothstep(0.04, 0.36, intensity));
+                  nlCol = mix(nlCol, brightCore, smoothstep(0.44, 0.92, intensity));
+                  nlCol *= (1.05 + 0.65 * smoothstep(0.18, 0.90, intensity));
+
+                  float cityAlpha = (smoothstep(0.012, 0.24, intensity) * 0.94 + smoothstep(0.24, 0.85, intensity) * 0.06);
+                  float finalNl = clamp(cityAlpha * nightMask * u_nlParams.x, 0.0, 0.96);
+                  material.diffuse = mix(material.diffuse, clamp(nlCol, 0.0, 1.65), finalNl);
+                }
               }
             }
 
-            // Multi-octave deterministic photogrammetry boundary detail (suburban bays -> ~300 m crisp steps!)
-            float sdf = baseSdf;
-            if (abs(baseSdf) < 0.14) {
-              float cosLat = max(0.2, cos(radians(latDeg)));
-              vec2 np = vec2(lonDeg * cosLat, latDeg);
-              float n1 = (gzNoise(np * 7.0)   - 0.5) * 0.052;
-              float n2 = (gzNoise(np * 24.0)  - 0.5) * 0.020;
-              float n3 = (gzNoise(np * 90.0)  - 0.5) * 0.0064;
-              float n4 = (gzNoise(np * 360.0) - 0.5) * 0.0018;
-              sdf += (n1 + n2 + n3 + n4);
+            // ── 2. Ground-Draped Gray Zones (at human scale: gray fill fades out -> ONLY thin blue edge line!) ──
+            if (needGray) {
+              float latDeg;
+              float lonDeg;
+
+              if (u_gzLocalParams.z > 0.5) {
+                vec3 deltaW = (czm_inverseView * vec4(posEC, 0.0)).xyz;
+                float dEast = dot(deltaW, u_gzCamEast);
+                float dNorth = dot(deltaW, u_gzCamNorth);
+                latDeg = clamp(u_gzCamOrigin.x + dNorth / 111320.0, -89.9, 89.9);
+                lonDeg = u_gzCamOrigin.y + dEast / (111320.0 * max(0.2, u_gzCamOrigin.z));
+                if (lonDeg > 180.0) lonDeg -= 360.0;
+                if (lonDeg < -180.0) lonDeg += 360.0;
+              } else {
+                latDeg = degrees(latRad);
+                lonDeg = degrees(lonRad);
+              }
+
+              vec2 gUv = vec2(fract((lonDeg + 180.0) / 360.0), clamp((latDeg + 90.0) / 180.0, 0.001, 0.999));
+              vec2 gRG = texture(u_gzGlobalSdf, gUv).rg;
+              float gCoarse = (gRG.r - 0.5) * 2.4;
+              float gFine   = (gRG.g - 0.5) * 0.24;
+              float baseSdf = abs(gCoarse) < 0.095 ? gFine : gCoarse;
+
+              if (u_gzHasLocal > 0.5 && u_gzLocalRect.z > 0.001 && u_gzLocalRect.w > 0.001) {
+                float dLon = fract((lonDeg - u_gzLocalRect.x) / 360.0) * 360.0;
+                float lu = dLon / u_gzLocalRect.z;
+                float lv = (latDeg - u_gzLocalRect.y) / u_gzLocalRect.w;
+                if (lu > 0.0 && lu < 1.0 && lv > 0.0 && lv < 1.0) {
+                  vec2 lRG = texture(u_gzLocalSdf, vec2(lu, lv)).rg;
+                  float lCoarse = (lRG.r - 0.5) * (u_gzLocalParams.x * 2.0);
+                  float lFine   = (lRG.g - 0.5) * (u_gzLocalParams.y * 2.0);
+                  float lSdf = abs(lCoarse) < (u_gzLocalParams.y * 0.82) ? lFine : lCoarse;
+                  float edge = min(min(lu, 1.0 - lu), min(lv, 1.0 - lv));
+                  float w = smoothstep(0.0, 0.05, edge);
+                  baseSdf = mix(baseSdf, lSdf, w);
+                }
+              }
+
+              // Subtle realistic boundary detail without cutting wildly into real 3D suburbs
+              float sdf = baseSdf;
+              if (abs(baseSdf) < 0.08) {
+                float cosLat = max(0.2, cos(radians(latDeg)));
+                vec2 np = vec2(lonDeg * cosLat, latDeg);
+                float n1 = (gzNoise(np * 12.0)  - 0.5) * 0.014;
+                float n2 = (gzNoise(np * 48.0)  - 0.5) * 0.0052;
+                float n3 = (gzNoise(np * 180.0) - 0.5) * 0.0018;
+                sdf += (n1 + n2 + n3);
+              }
+
+              float fw = max(fwidth(sdf), 1e-6);
+              float pxDist = sdf / fw;
+
+              // u_gzLocalParams.w smoothly fades from 0.0 at human/small scale -> 0.50 at large/global scale!
+              float grayFill = smoothstep(-0.5, 0.5, pxDist) * u_gzLocalParams.w;
+              float thinBlueEdge = 1.0 - smoothstep(0.30, 1.15, abs(pxDist));
+
+              vec3 grayTint = vec3(0.45, 0.49, 0.55);
+              vec3 lightBlue = vec3(0.54, 0.88, 1.00);
+
+              if (grayFill > 0.002) {
+                material.diffuse = mix(material.diffuse, grayTint, grayFill);
+              }
+              material.diffuse = mix(material.diffuse, lightBlue, thinBlueEdge * 0.94);
             }
-
-            // Constant ~1.2 px very thin light-blue border line on the ground at ANY scale!
-            float fw = max(fwidth(sdf), 1e-6);
-            float pxDist = sdf / fw;
-
-            float grayFill = smoothstep(-0.5, 0.5, pxDist) * 0.50;
-            float thinBlueEdge = 1.0 - smoothstep(0.30, 1.15, abs(pxDist));
-
-            vec3 grayTint = vec3(0.45, 0.49, 0.55);
-            vec3 lightBlue = vec3(0.54, 0.88, 1.00);
-
-            material.diffuse = mix(material.diffuse, grayTint, grayFill);
-            material.diffuse = mix(material.diffuse, lightBlue, thinBlueEdge * 0.94);
           }
         }
       `,
