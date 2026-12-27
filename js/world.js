@@ -564,13 +564,12 @@ export class WorldManager {
               float countrySdf = (gRG.r - 0.5) * 4.0;
               float coreFallbackSdf = (gRG.g - 0.5) * 2.4;
 
-              // Combine verified 3D-country envelope with dilated 500 m NASA urban footprint + verified 3D corridors
-              // (so dark-at-night 3D suburbs, parks & alpine valleys aren't falsely marked as 2D!)
+              // Strict Intersection: ANY "3D zone" MUST be BOTH inside a verified Google 3D-scanned metro
+              // AND on genuine dense built-up urban/suburban territory (real 3D houses & trees, NEVER empty desert/fields!)
               float sdf = coreFallbackSdf;
               if (u_nlParams.z > 0.5) {
-                float urbanSdf = (0.016 - nlDensity) * 0.45;
-                float realUrban3D = max(countrySdf, urbanSdf);
-                sdf = min(realUrban3D, coreFallbackSdf);
+                float urbanSdf = (0.085 - nlDensity) * 0.55;
+                sdf = max(max(countrySdf, coreFallbackSdf), urbanSdf);
               }
 
               // Override seamlessly with LIVE Google 3D Tiles copyright & geometry-classified local SDF (< 22 km!)

@@ -177,12 +177,11 @@ export class KingOfTheHillManager {
     this._localInside = false;
     this._localInZoneTooBig = false;
 
-    // 3D Visuals: Global-Scale Towering Sky Beacon + Clean Ground-Hugging 10 m Zone Ring (no walls/platform!)
+    // 3D Visuals: Global-Scale Sky Beacon (ONLY visible far away in global scale!) + Ground-Clamped 10 m Zone Line on the Ground!
     this.beaconLines = this.viewer.scene.primitives.add(new Cesium.PolylineCollection());
     this.beaconBeamCore = null;
     this.beaconBeamGlow = null;
-    this.zoneRingLine = null;
-    this.zoneInnerRing = null;
+    this.zoneGroundRingPrim = null;
     this.labelCollection = this.viewer.scene.primitives.add(
       new Cesium.LabelCollection({ scene: this.viewer.scene })
     );
@@ -449,8 +448,10 @@ export class KingOfTheHillManager {
     try { this.beaconLines.removeAll(); } catch {}
     this.beaconBeamCore = null;
     this.beaconBeamGlow = null;
-    this.zoneRingLine = null;
-    this.zoneInnerRing = null;
+    if (this.zoneGroundRingPrim && !this.zoneGroundRingPrim.isDestroyed()) {
+      try { this.viewer.scene.primitives.remove(this.zoneGroundRingPrim); } catch {}
+    }
+    this.zoneGroundRingPrim = null;
     if (this.beaconLabel) {
       this.labelCollection.remove(this.beaconLabel);
       this.beaconLabel = null;
@@ -467,9 +468,9 @@ export class KingOfTheHillManager {
     this._clearVisuals();
     const { lat, lon, height } = this.hill;
 
-    // 1. Global-Scale Towering Sky Beacon (rises 850 km straight up so you see it from SPACE!)
-    const basePos = Cesium.Cartesian3.fromDegrees(lon, lat, Math.max(-50, height));
-    const midPos  = Cesium.Cartesian3.fromDegrees(lon, lat, height + 25000);
+    // 1. Global-Scale Towering Sky Beacon (starts high up & hidden when near the capturable zone so ZERO lines appear in the air locally!)
+    const basePos = Cesium.Cartesian3.fromDegrees(lon, lat, Math.max(0, height) + 1200);
+    const midPos  = Cesium.Cartesian3.fromDegrees(lon, lat, height + 30000);
     const topPos  = Cesium.Cartesian3.fromDegrees(lon, lat, height + 850000);
 
     const beamCol = Cesium.Color.fromCssColorString(colorCss);
@@ -480,6 +481,7 @@ export class KingOfTheHillManager {
         glowPower: 0.45,
         color: beamCol.withAlpha(0.88),
       }),
+      show: false,
     });
     this.beaconBeamCore = this.beaconLines.add({
       positions: [basePos, midPos, topPos],
@@ -487,46 +489,48 @@ export class KingOfTheHillManager {
       material: Cesium.Material.fromType('Color', {
         color: Cesium.Color.WHITE.withAlpha(0.95),
       }),
+      show: false,
     });
 
-    // 2. Clean Ground-Hugging 10 m Radius Capture Zone Ring ONLY (NO walls, NO platform!)
+    // 2. True Ground-Clamped 10 m Radius Capturable Zone Line directly ON the ground / rooftop (ZERO floating lines in the air!)
     const ringPts = [];
-    const innerPts = [];
-    const segs = 48;
+    const segs = 64;
     const cosLat = Math.max(0.2, Math.cos((lat * Math.PI) / 180));
-    const pHeights = this.hill.perimeterHeights;
-
-    for (let i = 0; i <= segs; i++) {
+    for (let i = 0; i < segs; i++) {
       const a = (i / segs) * Math.PI * 2;
       const rLat = lat + (Math.cos(a) * CAPTURE_RADIUS_M) / 111320;
       const rLon = lon + (Math.sin(a) * CAPTURE_RADIUS_M) / (111320 * cosLat);
-      // Hug the exact real 3D ground/rooftop contour around the 10 m perimeter!
-      const hEdge = Array.isArray(pHeights) && pHeights.length === segs
-        ? pHeights[i % segs]
-        : height;
-      ringPts.push(Cesium.Cartesian3.fromDegrees(rLon, rLat, hEdge + 0.18));
-
-      const iLat = lat + (Math.cos(a) * (CAPTURE_RADIUS_M * 0.94)) / 111320;
-      const iLon = lon + (Math.sin(a) * (CAPTURE_RADIUS_M * 0.94)) / (111320 * cosLat);
-      innerPts.push(Cesium.Cartesian3.fromDegrees(iLon, iLat, hEdge + 0.14));
+      ringPts.push(Cesium.Cartesian3.fromDegrees(rLon, rLat, height));
     }
 
-    this.zoneRingLine = this.beaconLines.add({
-      positions: ringPts,
-      width: 7,
-      material: Cesium.Material.fromType('PolylineGlow', {
-        glowPower: 0.35,
-        color: beamCol.withAlpha(0.96),
-      }),
-    });
-
-    this.zoneInnerRing = this.beaconLines.add({
-      positions: innerPts,
-      width: 2.5,
-      material: Cesium.Material.fromType('Color', {
-        color: Cesium.Color.WHITE.withAlpha(0.65),
-      }),
-    });
+    try {
+      this.zoneGroundRingPrim = this.viewer.scene.primitives.add(
+        new Cesium.GroundPolylinePrimitive({
+          geometryInstances: new Cesium.GeometryInstance({
+            geometry: new Cesium.GroundPolylineGeometry({
+              positions: ringPts,
+              width: 6.5,
+              loop: true,
+            }),
+            attributes: {
+              color: Cesium.ColorGeometryInstanceAttribute.fromColor(beamCol.withAlpha(0.96)),
+            },
+          }),
+          appearance: new Cesium.PolylineColorAppearance(),
+          classificationType: Cesium.ClassificationType.BOTH,
+          allowPicking: false,
+          asynchronous: false,
+        })
+      );
+    } catch {
+      // Fallback if GroundPolylinePrimitive is unsupported on a legacy GPU
+      const fallbackPts = [...ringPts, ringPts[0]];
+      this.beaconLines.add({
+        positions: fallbackPts,
+        width: 6,
+        material: Cesium.Material.fromType('Color', { color: beamCol.withAlpha(0.95) }),
+      });
+    }
 
     // 3. Local Street-Level + Global-Scale Crown Beacon Labels
     const labelTitle = this.hill.onHouseRoof
@@ -746,10 +750,15 @@ export class KingOfTheHillManager {
 
     if (this.status !== 'active' || !this.hill) return;
 
-    // 1. Progressively lock hilltop / house-roof height & downward perimeter skirt onto real Google 3D Tiles!
+    // 1. Progressively lock hilltop / house-roof height & toggle global-only sky beacon!
+    //    NO vertical sky lines ever appear near the capturable zone — only the ground-clamped ring on the ground!
     const pLat = Cesium.Math.toDegrees(player.latRad);
     const pLon = Cesium.Math.toDegrees(player.lonRad);
     const distToHill = this._distMeters(pLat, pLon, this.hill.lat, this.hill.lon);
+
+    const showGlobalSkyBeacon = player.scale >= 40 && distToHill > 2000;
+    if (this.beaconBeamGlow) this.beaconBeamGlow.show = showGlobalSkyBeacon;
+    if (this.beaconBeamCore) this.beaconBeamCore.show = showGlobalSkyBeacon;
 
     const targetBand =
       distToHill < 60 ? 4 :

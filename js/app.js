@@ -10,8 +10,8 @@ import {
   PRESET_LOCATIONS,
   STORAGE_KEYS,
 } from './config.js?v=70';
-import { WorldManager } from './world.js?v=76';
-import { HumanAvatar } from './avatar.js?v=79';
+import { WorldManager } from './world.js?v=81';
+import { HumanAvatar } from './avatar.js?v=81';
 import { PlayerController } from './player.js?v=79';
 import { Backpack3DManager } from './backpack3d.js?v=80';
 import { InputController } from './controls.js?v=76';
@@ -20,19 +20,19 @@ import { GoogleAuthManager } from './auth.js?v=76';
 import { HouseInteriorManager } from './interiors.js?v=76';
 import { WeatherManager } from './weather.js?v=69';
 import { WaterManager } from './water.js?v=66';
-import { MultiplayerManager, PLAYER_COLORS } from './multiplayer.js?v=79';
+import { MultiplayerManager, PLAYER_COLORS } from './multiplayer.js?v=81';
 import { ProximityVoiceManager } from './voice.js?v=69';
 import { CountryBordersManager } from './borders.js?v=59';
 import { VehicleManager } from './vehicles.js?v=65';
 import { BoatManager } from './boats.js?v=59';
 import { CombatManager } from './combat.js?v=69';
-import { PlanetaryOverlaysManager } from './overlays.js?v=79';
+import { PlanetaryOverlaysManager } from './overlays.js?v=81';
 import { SoundEngine } from './audio.js?v=73';
 import { ARCameraManager } from './ar-camera.js?v=59';
 import { WorldScanManager, SUPABASE_SETUP_SQL } from './scans.js?v=59';
 import { GraffitiManager, GRAFFITI_COLORS } from './graffiti.js?v=59';
-import { FpvDroneManager } from './drone.js?v=72';
-import { KingOfTheHillManager } from './koth.js?v=69';
+import { FpvDroneManager } from './drone.js?v=81';
+import { KingOfTheHillManager } from './koth.js?v=81';
 
 const Cesium = window.Cesium;
 
@@ -383,7 +383,10 @@ class WalkTheWorldApp {
     this.btnFlyMode = document.getElementById('btnFlyMode');
     this.btnAudioMute = document.getElementById('btnAudioMute');
     this.elAudioMuteLabel = document.getElementById('audioMuteLabel');
+    this.btnFullscreen = document.getElementById('btnFullscreen');
+    this.elFullscreenIcon = document.getElementById('fullscreenIcon');
     this.btnApiSettings = document.getElementById('btnApiSettings');
+    this._locationGranted = false;
 
     // AR Camera HUD & World Photoscan Modal elements
     this.elArHud = document.getElementById('arHud');
@@ -795,6 +798,37 @@ class WalkTheWorldApp {
       try { localStorage.setItem(STORAGE_KEYS.AUDIO_MUTED, muted ? '1' : '0'); } catch {}
       this._saveAccountSettingsIfSignedIn();
     });
+    this._syncFullscreenBtn = () => {
+      const fsEl = document.fullscreenElement || document.webkitFullscreenElement;
+      const isFs = Boolean(fsEl);
+      this.btnFullscreen?.classList.toggle('active', isFs);
+      if (this.elFullscreenIcon) this.elFullscreenIcon.textContent = isFs ? '🗗' : '⛶';
+    };
+    this.btnFullscreen?.addEventListener('click', async () => {
+      try {
+        const fsEl = document.fullscreenElement || document.webkitFullscreenElement;
+        if (fsEl) {
+          if (document.exitFullscreen) await document.exitFullscreen();
+          else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
+        } else {
+          const root = document.documentElement;
+          if (root.requestFullscreen) {
+            await root.requestFullscreen({ navigationUI: 'hide' }).catch(() => root.requestFullscreen());
+          } else if (root.webkitRequestFullscreen) {
+            root.webkitRequestFullscreen();
+          } else {
+            this._setStatusToast('📱 Tip: Tap Share → "Add to Home Screen" for full-screen mode on iOS!', false);
+            setTimeout(() => { if (!this.player.landingState) this._setStatusToast(null); }, 4000);
+          }
+        }
+      } catch {
+        this._setStatusToast('📱 Tip: Add WalkTheWorld to your Home Screen for fullscreen on mobile!', false);
+        setTimeout(() => { if (!this.player.landingState) this._setStatusToast(null); }, 3600);
+      }
+      this._syncFullscreenBtn();
+    });
+    document.addEventListener('fullscreenchange', this._syncFullscreenBtn);
+    document.addEventListener('webkitfullscreenchange', this._syncFullscreenBtn);
     this.btnApiSettings.addEventListener('click', () => this.openSetupModal());
 
     // Weapon Loadout Bar click handlers (Desktop & Mobile!)
@@ -1060,10 +1094,17 @@ class WalkTheWorldApp {
       this._handleSnapGround();
     });
 
-    // Allow Escape to close modals/backpack & P to open Multiplayer
+    // Allow Escape to ALWAYS close chat, backpack, or modals (capture phase so focused inputs never swallow Escape!)
     window.addEventListener('keydown', (e) => {
-      if (e.code === 'Escape' && this.hasStarted) {
+      if ((e.code === 'Escape' || e.key === 'Escape') && this.hasStarted) {
+        if (this.chatOpen) {
+          e.preventDefault();
+          e.stopPropagation();
+          this.closeChat();
+          return;
+        }
         if (this.backpackOpen) {
+          e.preventDefault();
           this._closeBackpack();
           return;
         }
@@ -1089,7 +1130,7 @@ class WalkTheWorldApp {
           }
         }
       }
-    });
+    }, true);
   }
 
   _syncGamepadCalUI() {
@@ -1244,6 +1285,7 @@ class WalkTheWorldApp {
       };
 
       const onSuccess = (pos) => {
+        this._locationGranted = true;
         done({
           refused: false,
           loc: {
@@ -1268,29 +1310,45 @@ class WalkTheWorldApp {
           onSuccess,
           (err2) => {
             done({
-              refused: true,
+              refused: err2?.code === 1,
               reason: err2?.code === 1 ? 'denied' : 'unavailable',
             });
           },
-          { enableHighAccuracy: false, timeout: 10000, maximumAge: 60000 }
+          { enableHighAccuracy: false, timeout: 12000, maximumAge: 300000 }
         );
       };
 
       navigator.geolocation.getCurrentPosition(onSuccess, onError, {
         enableHighAccuracy: true,
         timeout: fromGesture ? 12000 : 8000,
-        maximumAge: 0,
+        maximumAge: 60000,
       });
     });
   }
 
   /**
    * Show or hide the mandatory location gate overlay:
-   *  - mode 'prompt': clean button so browsers requiring a click/tap ALWAYS pop the native location dialog!
-   *  - mode 'refused': full-screen "YOU MUST DOX YOURSELF TO PLAY WALK THE WORLD"
+   *  - BEFORE showing 'refused' ("YOU MUST DOX YOURSELF"), ALWAYS double-check whether the user
+   *    is already sharing their location (permission === 'granted' or already spawned)!
    */
   _showDoxGate(show, mode = 'refused', subText = '') {
     if (!this.elDoxGateOverlay) return;
+    if (show && (this.hasStarted || this._locationGranted)) {
+      this.elDoxGateOverlay.classList.add('hidden');
+      return;
+    }
+    if (show && mode === 'refused' && navigator.permissions?.query) {
+      // Async safety guard: if browser actually reports 'granted', NEVER keep showing "YOU MUST DOX YOURSELF"!
+      navigator.permissions.query({ name: 'geolocation' }).then((st) => {
+        if (st.state === 'granted' && !this.hasStarted) {
+          this._showDoxGate(
+            true,
+            'prompt',
+            'Your location permission is already enabled — waiting for GPS signal. Tap below to retry locating!'
+          );
+        }
+      }).catch(() => {});
+    }
     this.elDoxGateOverlay.classList.toggle('hidden', !show);
     this.elDoxGateOverlay.classList.toggle('mode-prompt', mode === 'prompt');
     if (show) {
@@ -1454,18 +1512,24 @@ class WalkTheWorldApp {
       return;
     }
 
+    if (permState === 'granted') {
+      // User is ALREADY sharing their location! Never show "YOU MUST DOX YOURSELF"!
+      this._locationGranted = false; // Will flip true on GPS fix; permState prevents refused screen!
+      this._setStatusToast('📍 Location already shared — spawning at your real location...', false);
+    }
+
     // Attempt automatic native location popup immediately (works automatically on desktop Chrome/Edge & granted sessions).
-    // If browser suppresses auto-prompts until a user click (Safari/iOS/Firefox), show a clean one-tap prompt after 1.6 s!
+    // If browser suppresses auto-prompts until a user click (Safari/iOS/Firefox), show a clean one-tap prompt after 2.2 s!
     let autoResolved = false;
     const gesturePromptTimer = setTimeout(() => {
-      if (!autoResolved && !this.hasStarted) {
+      if (!autoResolved && !this.hasStarted && permState !== 'granted') {
         this._showDoxGate(
           true,
           'prompt',
           'Tap the button below to trigger your browser’s location popup and spawn at your real location.'
         );
       }
-    }, permState === 'granted' ? 4500 : 1600);
+    }, 2200);
 
     const locationPromise = this._requestMandatoryLocation({ fromGesture: false });
 
@@ -1477,11 +1541,28 @@ class WalkTheWorldApp {
       if (this.hasStarted) return;
 
       if (locRes.refused || !locRes.loc) {
-        const hint =
-          locRes.reason === 'denied'
-            ? 'Location access was refused. Allow location in your browser to play.'
-            : 'Tap Share My Location to trigger your browser’s location popup.';
-        this._showDoxGate(true, locRes.reason === 'denied' ? 'refused' : 'prompt', hint);
+        // Re-check live permission state before ever showing "YOU MUST DOX YOURSELF"!
+        let livePerm = permState;
+        try {
+          if (navigator.permissions?.query) {
+            const st = await navigator.permissions.query({ name: 'geolocation' });
+            livePerm = st.state || livePerm;
+          }
+        } catch {}
+
+        const trulyDenied = locRes.reason === 'denied' || livePerm === 'denied';
+        if (!trulyDenied && livePerm === 'granted') {
+          this._showDoxGate(
+            true,
+            'prompt',
+            'Location access is already enabled, but your device had trouble locking GPS. Tap below to retry!'
+          );
+          return;
+        }
+        const hint = trulyDenied
+          ? 'Location access was refused. Allow location in your browser to play.'
+          : 'Tap Share My Location to trigger your browser’s location popup.';
+        this._showDoxGate(true, trulyDenied ? 'refused' : 'prompt', hint);
         return;
       }
 

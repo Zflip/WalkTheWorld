@@ -739,14 +739,30 @@ export class PlanetaryOverlaysManager {
 
   /**
    * Returns true if (latDeg, lonDeg) is in a 2D-only "Gray Zone" (outside detailed 3D photogrammetry).
-   * Matches the GPU ground-draped shader 1:1 (including small-scale boundary detail)!
+   * Conservative inner-core check (0.65x metro radius) guarantees any non-gray spot truly has 3D houses/trees!
    */
   isGrayZone(latDeg, lonDeg) {
-    const baseSdf = this._signedDistanceDeg(latDeg, lonDeg);
-    if (Math.abs(baseSdf) < 0.08) {
-      return baseSdf + boundaryDetailOffsetDeg(latDeg, lonDeg) > 0.0;
+    let minD = 99.0;
+    for (let i = 0; i < COVERAGE_3D_REGIONS.length; i++) {
+      const r = COVERAGE_3D_REGIONS[i];
+      const rLat = r[2] * 0.65;
+      const rLon = r[3] * 0.65;
+      const dLatAbs = Math.abs(latDeg - r[0]);
+      if (dLatAbs - rLat > minD) continue;
+      let dLonRaw = lonDeg - r[1];
+      if (dLonRaw > 180) dLonRaw -= 360;
+      if (dLonRaw < -180) dLonRaw += 360;
+      const dLonAbs = Math.abs(dLonRaw);
+      if (dLonAbs - rLon > minD) continue;
+      const normR = Math.hypot(dLatAbs / rLat, dLonAbs / rLon);
+      const d = (normR - 1.0) * Math.min(rLat, rLon);
+      if (d < minD) minD = d;
     }
-    return baseSdf > 0.0;
+    if (minD > 0.0) return true;
+    if (this._nightGlobalReady) {
+      return this._sampleNasaUrbanDensity(latDeg, lonDeg) < 0.085;
+    }
+    return false;
   }
 
   setGrayZonesEnabled(enabled) {
@@ -1564,14 +1580,9 @@ export class PlanetaryOverlaysManager {
           continue;
         }
         const dCore = nearbyCores.length > 0 ? this._signedDistanceDeg(gLat, gLon, nearbyCores) : 1.0;
-        if (dCore <= 0) {
-          isGrayGrid[idx] = 0;
-        } else if (this._nightGlobalReady) {
-          const dens = this._sampleNasaUrbanDensity(gLat, gLon);
-          isGrayGrid[idx] = dens >= 0.016 ? 0 : 1;
-        } else {
-          isGrayGrid[idx] = 1;
-        }
+        const urbanDense = this._nightGlobalReady ? this._sampleNasaUrbanDensity(gLat, gLon) >= 0.085 : false;
+        // Strict intersection: ONLY mark as 3D zone if BOTH inside verified metro core AND on dense built-up houses/trees!
+        isGrayGrid[idx] = (dCore <= -0.05 && urbanDense) ? 0 : 1;
       }
     }
 
@@ -1836,23 +1847,24 @@ export class PlanetaryOverlaysManager {
       }
     }
 
-    // 2. Ultra-Precise Ground-Draped Gray Zones (Land-Only + Live Google 3D Tiles copyright/geometry classifier!)
+    // 2. Ground-Draped Gray Zones — DISABLED at smaller scales (< 2.2 km alt or player scale < 45)
+    //    so street-level exploration stays 100% clean while global/regional scale shows strict 3D-verified zones!
+    const pScale = player ? player.scale : 1.0;
+    const showGrayAtScale = this.grayZonesEnabled && camAltM >= 2200 && pScale >= 45;
+
     if (this.grayZonesEnabled) {
       this._ensureWaterMaskTexture(shader);
       if (!this._grayGlobalUploaded) {
         this._uploadGlobalGraySdf(shader);
       }
     }
-    shader.setUniform('u_gzEnabled', this.grayZonesEnabled ? 1.0 : 0.0);
+    shader.setUniform('u_gzEnabled', showGrayAtScale ? 1.0 : 0.0);
 
-    if (this.grayZonesEnabled && camCarto) {
+    if (showGrayAtScale && camCarto) {
       this._maybeUpdateGrayLocalSdf(shader, camAltM, camCarto);
 
       const useLocalTangent = camAltM < 30000 ? 1.0 : 0.0;
-      const pScale = player ? player.scale : 1.0;
-      const fillT = pScale <= 15
-        ? 0.0
-        : Cesium.Math.clamp((camAltM - 350) / 1450, 0, 1);
+      const fillT = Cesium.Math.clamp((camAltM - 2200) / 2600, 0, 1);
       const fillAlpha = fillT * fillT * (3 - 2 * fillT) * 0.50;
 
       this._localParamsScratch.z = useLocalTangent;

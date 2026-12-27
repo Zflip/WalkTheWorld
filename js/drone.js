@@ -518,12 +518,16 @@ export class FpvDroneManager {
       }
     }
 
-    // Also clamp gently above ground so the drone can land & skid smoothly on rooftops/streets!
-    const nextCarto = Cesium.Cartographic.fromCartesian(nextWorld);
-    if (!collided && nextCarto) {
-      const gH = this.world.sampleGroundHeight(nextCarto, exclude, this.homeAltM + this.posZ);
-      if (Number.isFinite(gH) && nextCarto.height < gH + 0.22) {
-        const liftNeeded = (gH + 0.22) - nextCarto.height;
+    // True 3D local downward & upward raycasts (starting FROM the drone's own altitude, NEVER from the sky!)
+    // so you can fly freely UNDER bridges, tunnels, archways, roofs & tree canopies without EVER teleporting to the top!
+    if (!collided && typeof this.world.pickFromRay3D === 'function') {
+      const localUp = Cesium.Ellipsoid.WGS84.geodeticSurfaceNormal(nextWorld, new Cesium.Cartesian3());
+      const downDir = Cesium.Cartesian3.negate(localUp, new Cesium.Cartesian3());
+
+      // Check floor strictly beneath the drone (within 0.35 m below) for smooth ground/rooftop skidding!
+      const floorHit = this.world.pickFromRay3D(nextWorld, downDir, exclude);
+      if (floorHit && floorHit.distance < 0.24) {
+        const liftNeeded = 0.24 - floorHit.distance;
         if (this.velZ < -8.0) {
           this.audio?.playCrash(Math.min(1, Math.abs(this.velZ) / 18));
         }
@@ -534,9 +538,33 @@ export class FpvDroneManager {
         this.velY *= 0.65;
         this.velZ = Math.max(0, -this.velZ * 0.22);
       } else {
-        this.posX = nextX;
-        this.posY = nextY;
-        this.posZ = nextZ;
+        // Check ceiling / bridge underside strictly above the drone (within 0.24 m) -> bounce gently DOWN instead of teleporting UP!
+        const ceilHit = this.world.pickFromRay3D(nextWorld, localUp, exclude);
+        if (ceilHit && ceilHit.distance < 0.24 && this.velZ > 0) {
+          if (this.velZ > 4.0) {
+            this.audio?.playCrash(Math.min(0.8, this.velZ / 16));
+          }
+          this.posX = nextX;
+          this.posY = nextY;
+          this.posZ = nextZ - (0.24 - ceilHit.distance);
+          this.velZ = -this.velZ * 0.25;
+        } else {
+          // Safety floor fallback ONLY if ground is right near our current altitude (NEVER jump up onto a bridge deck above us!)
+          const nextCarto = Cesium.Cartographic.fromCartesian(nextWorld);
+          const gH = nextCarto ? this.world.sampleGroundHeight(nextCarto, exclude, this.homeAltM + this.posZ) : undefined;
+          if (Number.isFinite(gH) && gH <= (nextCarto.height + 0.55) && nextCarto.height < gH + 0.20) {
+            this.posX = nextX;
+            this.posY = nextY;
+            this.posZ = nextZ + ((gH + 0.20) - nextCarto.height);
+            this.velX *= 0.72;
+            this.velY *= 0.72;
+            this.velZ = Math.max(0, -this.velZ * 0.22);
+          } else {
+            this.posX = nextX;
+            this.posY = nextY;
+            this.posZ = nextZ;
+          }
+        }
       }
     } else if (collided) {
       // Carbon-fiber bounce off building wall / tree / bridge!

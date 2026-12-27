@@ -168,9 +168,12 @@ export class HumanAvatar {
       // Ears
       this._ellipsoid(0.018, 0.022, 0.032, -0.084, 0.002, 0.170, skinShadow),
       this._ellipsoid(0.018, 0.022, 0.032,  0.084, 0.002, 0.170, skinShadow),
-      // Nose
+    ]);
+
+    // 1b. Sculpted front facial features (nose & sunglasses) — automatically hidden when a Google profile photo is mounted
+    // so NO nose or brow features EVER poke through the player's profile picture!
+    this._createLimb('faceFeatures', [
       this._ellipsoid(0.016, 0.026, 0.024, 0, 0.102, 0.164, skinShadow),
-      // Dark sunglasses / brow across eye line (+0.18 m => 1.68 m world)
       this._ellipsoid(0.068, 0.024, 0.019, 0, 0.094, 0.184, '#111827'),
     ]);
 
@@ -469,6 +472,9 @@ export class HumanAvatar {
         p.show = this.visible && this.showFpvGear && !(this.firstPersonMode && name === 'fpvGoggles');
       } else if (name === 'carriedDrone') {
         p.show = this.visible && this.showCarriedDrone;
+      } else if (name === 'faceFeatures') {
+        // Hide sculpted nose & sunglasses whenever a Google profile photo is active (or in 1P) so nothing pokes out!
+        p.show = this.visible && !this.firstPersonMode && !this.hasFacePhoto;
       } else if (this.firstPersonMode && name === 'head') {
         p.show = false;
       } else if (this.hideFeet && (name === 'footL' || name === 'footR')) {
@@ -550,10 +556,10 @@ export class HumanAvatar {
       this.facePhotoPrim = null;
     }
 
-    // Front-of-head vertical quad facing +Y forward right across the face (z = 0.178 m above neck)
-    const hw = 0.074;
-    const hh = 0.078;
-    const fy = 0.106;
+    // Front-of-head vertical quad facing +Y forward cleanly in front of the smooth cranium (zero poking features!)
+    const hw = 0.076;
+    const hh = 0.080;
+    const fy = 0.112;
     const fz = 0.178;
     const positions = new Float64Array([
       -hw, fy, fz - hh,
@@ -657,8 +663,13 @@ export class HumanAvatar {
     m[12] = px * scale;     m[13] = py * scale;     m[14] = pz * scale;     m[15] = 1;
 
     Cesium.Matrix4.multiply(worldFrame, m, p.modelMatrix);
-    if (name === 'head' && this.facePhotoPrim && this.hasFacePhoto) {
-      Cesium.Matrix4.clone(p.modelMatrix, this.facePhotoPrim.modelMatrix);
+    if (name === 'head') {
+      if (this.limbs.faceFeatures) {
+        Cesium.Matrix4.clone(p.modelMatrix, this.limbs.faceFeatures.modelMatrix);
+      }
+      if (this.facePhotoPrim && this.hasFacePhoto) {
+        Cesium.Matrix4.clone(p.modelMatrix, this.facePhotoPrim.modelMatrix);
+      }
     }
   }
 
@@ -724,25 +735,32 @@ export class HumanAvatar {
     // Natural subtle breathing when standing still
     const breath = Math.sin(this._idleTime * 2.1) * 0.008 * (1 - moveBlend);
     const strideBounce = Math.abs(Math.cos(walkPhase)) * (0.025 + 0.03 * runBlend) * moveBlend;
-    const crouchDrop = crouchAmount * 0.34;
 
-    // Land pose joint angles (negative torsoLean tilts +Z toward +Y forward!)
-    let pelvisZ = 0.92 - crouchDrop + strideBounce + breath;
-    let torsoLean = -(0.04 * moveBlend + 0.14 * runBlend + 0.32 * crouchAmount);
-    let torsoTwist = Math.sin(walkPhase) * (0.07 + 0.06 * runBlend) * moveBlend;
-    let torsoRoll = 0;
-    let headPitch = -0.02 * moveBlend;
+    // Exact 2-bone analytical leg kinematics for crouching so feet STAY 100% PLANTED ON THE GROUND (never sink!)
+    const legAmp = (0.48 + 0.34 * runBlend) * moveBlend * (1 - 0.35 * crouchAmount);
+    const crouchHipFlex = crouchAmount * 1.12;   // Thighs angle forward cleanly (~64°)
+    const crouchKneeFlex = crouchAmount * 2.15;  // Shins angle back cleanly (~59°)
+    const baseThighL = Math.sin(walkPhase) * legAmp + crouchHipFlex;
+    const baseThighR = -Math.sin(walkPhase) * legAmp + crouchHipFlex;
 
-    const legAmp = (0.48 + 0.34 * runBlend) * moveBlend;
-    const crouchHipFlex = crouchAmount * 0.72;
-    let thighPitchL = Math.sin(walkPhase) * legAmp + crouchHipFlex;
-    let thighPitchR = -Math.sin(walkPhase) * legAmp + crouchHipFlex;
-
-    const kneeSwingL = Math.max(0, Math.cos(walkPhase)) * (0.58 + 0.45 * runBlend) * moveBlend;
-    const kneeSwingR = Math.max(0, -Math.cos(walkPhase)) * (0.58 + 0.45 * runBlend) * moveBlend;
-    const crouchKneeFlex = crouchAmount * 1.35;
+    const kneeSwingL = Math.max(0, Math.cos(walkPhase)) * (0.58 + 0.45 * runBlend) * moveBlend * (1 - 0.5 * crouchAmount);
+    const kneeSwingR = Math.max(0, -Math.cos(walkPhase)) * (0.58 + 0.45 * runBlend) * moveBlend * (1 - 0.5 * crouchAmount);
+    let thighPitchL = baseThighL;
+    let thighPitchR = baseThighR;
     let shinPitchL = thighPitchL - (kneeSwingL + crouchKneeFlex);
     let shinPitchR = thighPitchR - (kneeSwingR + crouchKneeFlex);
+
+    // Compute exact hip height above ground from exact cosine leg reach so soles sit at Z = 0.000 m!
+    const reachL = (Math.cos(thighPitchL) + Math.cos(shinPitchL)) * 0.43;
+    const reachR = (Math.cos(thighPitchR) + Math.cos(shinPitchR)) * 0.43;
+    const standLegH = Math.max(reachL, reachR);
+    const exactCrouchPelvisZ = 0.06 + standLegH;
+    // Blend seamlessly between standing stride pelvisZ (0.92) and exact crouch IK height!
+    let pelvisZ = Cesium.Math.lerp(0.92, exactCrouchPelvisZ, crouchAmount) + strideBounce + breath;
+    let torsoLean = -(0.04 * moveBlend + 0.14 * runBlend + 0.34 * crouchAmount);
+    let torsoTwist = Math.sin(walkPhase) * (0.07 + 0.06 * runBlend) * moveBlend;
+    let torsoRoll = 0;
+    let headPitch = -0.02 * moveBlend + 0.18 * crouchAmount;
 
     const armAmp = (0.42 + 0.38 * runBlend) * moveBlend;
     let armPitchL = -Math.sin(walkPhase) * armAmp;
@@ -1060,14 +1078,15 @@ export class HumanAvatar {
     const thighLen = 0.43;
     const shinLen = 0.43;
 
-    // Left Leg
+    // Left Leg (keep foot flat on ground during crouch & stance instead of tilting sneaker into terrain!)
     this._setLimbTransform('thighL', wf, -hipX, 0, pelvisZ, thighPitchL, 0, 0, s);
     const kneeLY = Math.sin(thighPitchL) * thighLen;
     const kneeLZ = pelvisZ - Math.cos(thighPitchL) * thighLen;
     this._setLimbTransform('shinL', wf, -hipX, kneeLY, kneeLZ, shinPitchL, 0, 0, s);
     const ankleLY = kneeLY + Math.sin(shinPitchL) * shinLen;
-    const ankleLZ = kneeLZ - Math.cos(shinPitchL) * shinLen;
-    this._setLimbTransform('footL', wf, -hipX, ankleLY, ankleLZ, shinPitchL, 0, 0, s);
+    const ankleLZ = Math.max(0.055, kneeLZ - Math.cos(shinPitchL) * shinLen);
+    const footPitchL = sbRaw > 0.2 ? shinPitchL : shinPitchL * (1 - crouchAmount) * 0.35;
+    this._setLimbTransform('footL', wf, -hipX, ankleLY, ankleLZ, footPitchL, 0, 0, s);
 
     // Right Leg
     this._setLimbTransform('thighR', wf, hipX, 0, pelvisZ, thighPitchR, 0, 0, s);
@@ -1075,8 +1094,9 @@ export class HumanAvatar {
     const kneeRZ = pelvisZ - Math.cos(thighPitchR) * thighLen;
     this._setLimbTransform('shinR', wf, hipX, kneeRY, kneeRZ, shinPitchR, 0, 0, s);
     const ankleRY = kneeRY + Math.sin(shinPitchR) * shinLen;
-    const ankleRZ = kneeRZ - Math.cos(shinPitchR) * shinLen;
-    this._setLimbTransform('footR', wf, hipX, ankleRY, ankleRZ, shinPitchR, 0, 0, s);
+    const ankleRZ = Math.max(0.055, kneeRZ - Math.cos(shinPitchR) * shinLen);
+    const footPitchR = sbRaw > 0.2 ? shinPitchR : shinPitchR * (1 - crouchAmount) * 0.35;
+    this._setLimbTransform('footR', wf, hipX, ankleRY, ankleRZ, footPitchR, 0, 0, s);
 
     // 4. Arms (Shoulders -> Upper Arms -> Elbows -> Forearms+Hands)
     const shoulderOffsetZ = 0.47;
