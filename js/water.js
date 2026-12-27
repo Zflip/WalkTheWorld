@@ -281,32 +281,48 @@ czm_material czm_getMaterial(czm_materialInput materialInput) {
   vec3 flow3D = normalize(eastDir * wDir.x + northDir * wDir.y);
   vec3 perp3D = normalize(eastDir * wPerp.x + northDir * wPerp.y);
 
-  // Seamless 3D triplanar wave trains advected strictly DOWNWIND along flow3D
-  // Zero +/-180° seam AND zero polar pinching! Stronger wind = larger swells & faster chop!
+  // Seamless 3D directional ocean wave trains advected strictly DOWNWIND along flow3D!
+  // Uses smooth analytical Gerstner-like wave trains (no noisy finite-diff spikes or inverted normals!).
+  float phaseScale = mix(1.15, 0.75, clamp(windSpd / 20.0, 0.0, 1.0));
+  float f1 = 58.0 * phaseScale;
+  float f2 = 128.0 * phaseScale;
+  float f3 = 245.0 * phaseScale;
+
+  // Attenuate high-frequency waves cleanly with screen-space derivative to eliminate moire shimmer
+  float atten2 = clamp(1.0 - surfGrad * 95.0, 0.0, 1.0);
+  float atten3 = clamp(1.0 - surfGrad * 185.0, 0.0, 1.0);
+
+  vec3 dir1 = flow3D;
+  vec3 dir2 = normalize(flow3D * 0.88 + perp3D * 0.47);
+  vec3 dir3 = normalize(flow3D * 0.85 - perp3D * 0.52);
+
+  float spd1 = u_time * (0.42 + 0.08 * windSpd);
+  float spd2 = u_time * (0.72 + 0.13 * windSpd);
+  float spd3 = u_time * (1.10 + 0.18 * windSpd);
+
+  // Subtle organic warp so wave crests aren't rigid straight stripes across an ocean
   vec3 triW = pow(abs(surfN), vec3(4.0));
   triW /= max(triW.x + triW.y + triW.z, 0.0001);
+  float warp = wtwOceanField(surfN * 6.5 - flow3D * (u_time * 0.015), triW, 0.0) * 2.4;
 
-  float lenScale = mix(1.25, 0.68, clamp(windSpd / 20.0, 0.0, 1.0));
-  float f1 = 18.0 * lenScale;
-  float f2 = 38.0 * lenScale;
-  float lod1 = clamp(log2(max(surfGrad * f1 * 180.0, 1.0)), 0.0, 4.0);
-  float lod2 = clamp(log2(max(surfGrad * f2 * 180.0, 1.0)), 0.0, 4.5);
-  float drift1 = u_time * (0.045 + 0.0085 * windSpd);
-  float drift2 = u_time * (0.085 + 0.014 * windSpd);
+  float ph1 = dot(surfN, dir1) * f1 - spd1 + warp;
+  float ph2 = dot(surfN, dir2) * f2 - spd2 - warp * 0.7;
+  float ph3 = dot(surfN, dir3) * f3 - spd3 + warp * 1.1;
 
-  vec3 p1 = surfN * f1 - flow3D * drift1;
-  vec3 p2 = surfN * f2 - normalize(flow3D * 0.92 + perp3D * 0.39) * drift2;
+  float w1 = sin(ph1);
+  float w2 = sin(ph2) * atten2;
+  float w3 = sin(ph3) * atten3;
 
-  float hC = wtwOceanField(p1, triW, lod1) * 0.62 + wtwOceanField(p2, triW, lod2) * 0.38;
-  float eps = 0.045;
-  float hF = wtwOceanField(p1 + flow3D * eps, triW, lod1) * 0.62 + wtwOceanField(p2 + flow3D * eps * 1.4, triW, lod2) * 0.38;
-  float hP = wtwOceanField(p1 + perp3D * eps, triW, lod1) * 0.62 + wtwOceanField(p2 + perp3D * eps * 1.4, triW, lod2) * 0.38;
+  float crest = clamp(0.5 + 0.28 * w1 + 0.16 * w2 + 0.10 * w3, 0.0, 1.0);
 
-  float dFlow = (hF - hC) / eps;
-  float dPerp = (hP - hC) / eps;
-  float waveAmp = 0.04 + 0.14 * beaufort;
-  vec3 waveN = normalize(surfN - flow3D * (dFlow * waveAmp) - perp3D * (dPerp * waveAmp));
-  float crest = clamp(hC, 0.0, 1.0);
+  // Bounded analytical slopes -> waveN stays physically realistic (never flips or blotches!)
+  float slope1 = cos(ph1) * 0.52;
+  float slope2 = cos(ph2) * 0.34 * atten2;
+  float slope3 = cos(ph3) * 0.22 * atten3;
+
+  vec3 slopeVec = dir1 * slope1 + dir2 * slope2 + dir3 * slope3;
+  float waveAmp = 0.035 + 0.095 * beaufort;
+  vec3 waveN = normalize(surfN - slopeVec * waveAmp);
 
   // Real astronomical planetary day / twilight / night illumination
   vec3 sunDir = normalize(vec3(u_sunX, u_sunY, u_sunZ));
@@ -1484,7 +1500,7 @@ export class WaterManager {
    * Uses 64 segs mobile / 80 segs desktop so chord sagitta stays < 475 m globally (eliminating
    * giant diagonal ocean clipping seams when zooming between planetary and human scales!).
    */
-  _createGlobalWaterCubeSphere(altM = 750) {
+  _createGlobalWaterCubeSphere(altM = 1450) {
     const seg = this.isMobile ? 64 : 80;
     const vertsPerSide = seg + 1;
     const vertsPerFace = vertsPerSide * vertsPerSide;
@@ -1606,12 +1622,12 @@ export class WaterManager {
     if (camAltM > 4000) {
       this._ensureGlobalWaterShell();
     }
-    // Proactively keep regional Z10 water pre-warmed across mid altitudes (400 m .. 150 km)
-    if (camAltM > 400 && camAltM < 150000) {
+    // Pre-warm Tier 2 Regional Z10 water much earlier (below 600 km!) so descending never has a blank gap!
+    if (camAltM < 600000) {
       this._maybeUpdateRegionalWater(camLatDeg, camLonDeg, false);
     }
-    // Proactively pre-fetch local Z15 water IMMEDIATELY as camera descends below 7 km (zero waiting!)
-    if (camAltM < 7000 && playerScale <= 60) {
+    // Pre-fetch Tier 1 Local Z15 human-scale water early (below 25 km!) so it's ready BEFORE you land!
+    if (camAltM < 25000) {
       this.maybeUpdateForLocation(camLatDeg, camLonDeg, Math.max(0, camAltM - 2), false);
     }
 
@@ -1643,13 +1659,26 @@ export class WaterManager {
     const shouldSettleNow = this._settleTimer >= settleInterval;
     if (shouldSettleNow) this._settleTimer = 0;
 
-    const hasLockedLocal = this.localSheets.some((s) => s.hasHeightLock);
+    // Distance-verified readiness checks so stale sheets far away NEVER cause blank transition gaps!
+    const distM = (la1, lo1, la2, lo2) => {
+      const c = Math.max(0.15, Math.cos(((la1 + la2) * 0.5 * Math.PI) / 180));
+      let dl = lo2 - lo1;
+      if (dl > 180) dl -= 360;
+      if (dl < -180) dl += 360;
+      return Math.hypot((la2 - la1) * 111320, dl * 111320 * c);
+    };
 
-    // 3-Tier Instant Zero-Wait Crossfade:
-    //  Tier 1 (Local Z15, 2.8 km):  full 0..1.5 km -> smooth fade out 1.5..6.5 km
-    //  Tier 2 (Regional Z10, 68 km): stays visible all the way down if local isn't locked yet,
-    //                                otherwise fades in cleanly 1.1..4.5 km -> out 40..120 km!
-    //  Tier 3 (Global Cube-Sphere): smooth fade in 35..110 km -> full to orbit
+    const hasNearbyLockedLocal = this.localSheets.some(
+      (s) => s.hasHeightLock && distM(camLatDeg, camLonDeg, s.centerLat, s.centerLon) < 2600
+    );
+    const hasNearbyRegional = Boolean(
+      this.regionalSheet && distM(camLatDeg, camLonDeg, this.regionalSheet.centerLat, this.regionalSheet.centerLon) < 38000
+    );
+
+    // 3-Tier Zero-Gap Crossfade (Global -> Regional -> Human):
+    //  - Tier 1 (Local Z15): full 0..1.5 km -> smooth fade out 1.5..6.5 km
+    //  - Tier 2 (Regional Z10): stays 100% visible ALL THE WAY DOWN TO 0 m until nearby local Z15 locks!
+    //  - Tier 3 (Global Ocean): stays visible down to 3 km if regional isn't loaded yet!
     const localOpacity = 1.0 - smoothstep(1500, 6500, camAltM);
     const showLocal = localOpacity > 0.008;
 
@@ -1716,10 +1745,10 @@ export class WaterManager {
       u.u_opacity = localOpacity;
     }
 
-    // Update Tier 2 Regional Z10 sheet (bridges human <-> planetary water with ZERO waiting gap!)
+    // Update Tier 2 Regional Z10 sheet (stays 100% visible down to ground level until local Z15 locks!)
     if (this.regionalSheet) {
-      const regIn = hasLockedLocal ? smoothstep(1100, 4800, camAltM) : smoothstep(140, 800, camAltM);
-      const regOut = 1.0 - smoothstep(40000, 120000, camAltM);
+      const regIn = hasNearbyLockedLocal ? smoothstep(900, 4200, camAltM) : 1.0;
+      const regOut = 1.0 - smoothstep(45000, 130000, camAltM);
       const regOpacity = regIn * regOut;
       const showReg = regOpacity > 0.008;
       this.regionalSheet.primitive.show = showReg;
@@ -1761,17 +1790,19 @@ export class WaterManager {
       }
     }
 
-    // Update Tier 3 Global Planetary Ocean & Major Lakes Shell (fades in smoothly above 38 km)
+    // Update Tier 3 Global Planetary Ocean & Major Lakes Shell (never leaves a gap if regional is still loading!)
     if (this.globalPrimitive && this.globalMaterial) {
-      const globalAlpha = smoothstep(38000, 118000, camAltM);
+      const globalAlpha = hasNearbyRegional
+        ? smoothstep(28000, 105000, camAltM)
+        : smoothstep(3000, 18000, camAltM);
       const showGlobal = globalAlpha > 0.008;
       this.globalPrimitive.show = showGlobal;
 
       if (showGlobal) {
-        // Lift smoothly above coarse orbital Google 3D tile ocean error (750 m -> 52 km),
+        // Lift smoothly above coarse orbital Google 3D tile ocean error (1.45 km -> 48 km),
         // staying safely BELOW the 82 km orbital cloud shell!
-        const liftT = smoothstep(38000, 720000, camAltM);
-        const radialScale = 1.0 + liftT * 0.0078;
+        const liftT = smoothstep(28000, 720000, camAltM);
+        const radialScale = 1.0 + liftT * 0.0074;
         Cesium.Matrix4.fromUniformScale(radialScale, this.globalPrimitive.modelMatrix);
 
         const gu = this.globalMaterial.uniforms;

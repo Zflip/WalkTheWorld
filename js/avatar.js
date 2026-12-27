@@ -629,41 +629,112 @@ export class HumanAvatar {
       }
     }
 
-    // ── Physics-Based Combat Animations (Realistic ONE-HANDED Jab/Cross, Push-Kick, Guard, Hit, KO) ──
+    let armYawL = 0;
+    let armYawR = 0;
+    let forearmYawL = 0;
+    let forearmYawR = 0;
+
+    // ── Physics-Based Combat Animations (Explosive Boxing Right Hook, Left Hook, Push-Kick, Guard, Hit, KO) ──
     if (combatPose && combatPose.type && sbRaw < 0.35) {
       const cu = Cesium.Math.clamp(combatPose.u ?? 0.5, 0, 1);
       const snap = Math.sin(cu * Math.PI);
       const lerp = Cesium.Math.lerp;
+      const smooth = (t) => {
+        const c = Math.max(0, Math.min(1, t));
+        return c * c * (3 - 2 * c);
+      };
 
-      // Realistic 3-phase punch curve: brief coil back (0..0.18) -> explosive straight thrust (0.18..0.52) -> smooth retract
-      const punchCurve = cu < 0.18
-        ? -0.28 * Math.sin((cu / 0.18) * Math.PI)
-        : cu < 0.55
-          ? Math.sin(((cu - 0.18) / 0.37) * Math.PI * 0.5)
-          : Math.cos(((cu - 0.55) / 0.45) * Math.PI * 0.5);
-
-      if (combatPose.type === 'jabL') {
-        // Realistic ONE-HANDED Left Jab: ONLY left arm snaps straight forward; right arm stays low by ribs!
-        torsoTwist = lerp(torsoTwist, 0.48, Math.max(0, punchCurve));
-        torsoLean = lerp(torsoLean, -0.14, Math.max(0, punchCurve));
-        armPitchL = lerp(0.15, 1.54, punchCurve);
-        forearmPitchL = lerp(0.85, 1.57, Math.max(0, punchCurve));
-        armRollL = lerp(0.08, -0.06, Math.max(0, punchCurve));
-        // Non-punching right arm stays tucked DOWN at ribs (NEVER raised up!)
-        armPitchR = lerp(armPitchR, 0.14, snap);
-        forearmPitchR = lerp(forearmPitchR, 0.88, snap);
-        armRollR = lerp(armRollR, -0.10, snap);
-      } else if (combatPose.type === 'crossR') {
-        // Realistic ONE-HANDED Right Cross: ONLY right arm drives straight forward; left arm stays low at side!
-        torsoTwist = lerp(torsoTwist, -0.58, Math.max(0, punchCurve));
-        torsoLean = lerp(torsoLean, -0.18, Math.max(0, punchCurve));
-        armPitchR = lerp(0.15, 1.58, punchCurve);
-        forearmPitchR = lerp(0.85, 1.60, Math.max(0, punchCurve));
-        armRollR = lerp(-0.08, 0.06, Math.max(0, punchCurve));
-        // Non-punching left arm stays tucked DOWN at ribs (NEVER raised up!)
-        armPitchL = lerp(armPitchL, 0.14, snap);
-        forearmPitchL = lerp(forearmPitchL, 0.86, snap);
-        armRollL = lerp(armRollL, 0.10, snap);
+      if (combatPose.type === 'crossR') {
+        // Authentic 3-Phase Boxing RIGHT HOOK:
+        //   0.00..0.22: Coil torso right, flare right elbow out wide at shoulder height (~90° bend), left hand guards cheek
+        //   0.22..0.56: Explosive counter-clockwise hip/torso whip + horizontal hook sweep across the jaw!
+        //   0.56..1.00: Smooth follow-through & recovery back into stance
+        if (cu < 0.22) {
+          const w = smooth(cu / 0.22);
+          pelvisZ -= 0.04 * w;
+          torsoLean = lerp(torsoLean, -0.10, w);
+          torsoTwist = lerp(torsoTwist, -0.48, w);
+          torsoRoll = lerp(torsoRoll, 0.08, w);
+          armPitchR = lerp(armPitchR, 1.38, w);
+          armYawR = lerp(0, -1.25, w);
+          armRollR = lerp(armRollR, -0.18, w);
+          forearmPitchR = lerp(forearmPitchR, 1.48, w);
+          forearmYawR = lerp(0, -0.12, w);
+          // Left hand up guarding chin/cheek
+          armPitchL = lerp(armPitchL, 0.62, w);
+          forearmPitchL = lerp(forearmPitchL, 1.82, w);
+          armYawL = lerp(0, -0.22, w);
+        } else if (cu < 0.56) {
+          const sHook = smooth((cu - 0.22) / 0.34);
+          pelvisZ -= 0.04;
+          torsoLean = lerp(-0.10, -0.18, sHook);
+          torsoTwist = lerp(-0.48, 0.72, sHook);
+          torsoRoll = lerp(0.08, -0.12, sHook);
+          // Right upper arm whips horizontally from wide right (-1.25 rad) across front (+0.34 rad)!
+          armPitchR = lerp(1.38, 1.50, sHook);
+          armYawR = lerp(-1.25, 0.34, sHook);
+          armRollR = lerp(-0.18, 0.14, sHook);
+          // Forearm stays bent ~85° horizontally inward across the target's jaw!
+          forearmPitchR = lerp(1.48, 1.54, sHook);
+          forearmYawR = lerp(-0.12, 1.48, sHook);
+          // Left guard stays tight by cheek
+          armPitchL = 0.62;
+          forearmPitchL = 1.82;
+          armYawL = -0.22;
+        } else {
+          const r = smooth((cu - 0.56) / 0.44);
+          pelvisZ -= 0.04 * (1 - r);
+          torsoLean = lerp(-0.18, torsoLean, r);
+          torsoTwist = lerp(0.72, torsoTwist, r);
+          torsoRoll = lerp(-0.12, 0, r);
+          armPitchR = lerp(1.50, armPitchR, r);
+          armYawR = lerp(0.34, 0, r);
+          armRollR = lerp(0.14, armRollR, r);
+          forearmPitchR = lerp(1.54, forearmPitchR, r);
+          forearmYawR = lerp(1.48, 0, r);
+          armPitchL = lerp(0.62, armPitchL, r);
+          forearmPitchL = lerp(1.82, forearmPitchL, r);
+          armYawL = lerp(-0.22, 0, r);
+        }
+      } else if (combatPose.type === 'jabL') {
+        // Snappy 3-Phase Boxing LEFT HOOK (mirrored horizontal whip, right hand guarding chin!)
+        if (cu < 0.20) {
+          const w = smooth(cu / 0.20);
+          pelvisZ -= 0.03 * w;
+          torsoLean = lerp(torsoLean, -0.09, w);
+          torsoTwist = lerp(torsoTwist, 0.42, w);
+          armPitchL = lerp(armPitchL, 1.36, w);
+          armYawL = lerp(0, 1.15, w);
+          forearmPitchL = lerp(forearmPitchL, 1.48, w);
+          forearmYawL = lerp(0, 0.12, w);
+          armPitchR = lerp(armPitchR, 0.62, w);
+          forearmPitchR = lerp(forearmPitchR, 1.82, w);
+          armYawR = lerp(0, 0.22, w);
+        } else if (cu < 0.54) {
+          const sHook = smooth((cu - 0.20) / 0.34);
+          pelvisZ -= 0.03;
+          torsoLean = lerp(-0.09, -0.16, sHook);
+          torsoTwist = lerp(0.42, -0.66, sHook);
+          armPitchL = lerp(1.36, 1.48, sHook);
+          armYawL = lerp(1.15, -0.32, sHook);
+          forearmPitchL = lerp(1.48, 1.54, sHook);
+          forearmYawL = lerp(0.12, -1.42, sHook);
+          armPitchR = 0.62;
+          forearmPitchR = 1.82;
+          armYawR = 0.22;
+        } else {
+          const r = smooth((cu - 0.54) / 0.46);
+          pelvisZ -= 0.03 * (1 - r);
+          torsoLean = lerp(-0.16, torsoLean, r);
+          torsoTwist = lerp(-0.66, torsoTwist, r);
+          armPitchL = lerp(1.48, armPitchL, r);
+          armYawL = lerp(-0.32, 0, r);
+          forearmPitchL = lerp(1.54, forearmPitchL, r);
+          forearmYawL = lerp(-1.42, 0, r);
+          armPitchR = lerp(0.62, armPitchR, r);
+          forearmPitchR = lerp(1.82, forearmPitchR, r);
+          armYawR = lerp(0.22, 0, r);
+        }
       } else if (combatPose.type === 'kick') {
         // High-impulse front push-kick with dynamic back-lean & counter-balanced arms
         const kickArc = Math.sin(Math.pow(cu, 0.75) * Math.PI);
@@ -757,18 +828,20 @@ export class HumanAvatar {
     const upperArmLen = 0.30;
     const shTwistY = Math.sin(torsoTwist) * shoulderX;
 
-    // Left Arm
-    this._setLimbTransform('upperArmL', wf, -shoulderX, shoulderYBase - shTwistY, shoulderZ, armPitchL, 0, armRollL, s);
-    const elbowLY = (shoulderYBase - shTwistY) + Math.sin(armPitchL) * upperArmLen;
+    // Left Arm (supports full 3D yaw + pitch + roll for horizontal boxing hooks!)
+    this._setLimbTransform('upperArmL', wf, -shoulderX, shoulderYBase - shTwistY, shoulderZ, armPitchL, armYawL, armRollL, s);
+    const elbowLX = -shoulderX - Math.sin(armYawL) * Math.sin(armPitchL) * upperArmLen - Math.sin(armRollL) * 0.14;
+    const elbowLY = (shoulderYBase - shTwistY) + Math.cos(armYawL) * Math.sin(armPitchL) * upperArmLen;
     const elbowLZ = shoulderZ - Math.cos(armPitchL) * upperArmLen;
-    this._setLimbTransform('forearmL', wf, -shoulderX - 0.02 - Math.sin(armRollL) * 0.14, elbowLY, elbowLZ, forearmPitchL, 0, armRollL * 0.45, s);
+    this._setLimbTransform('forearmL', wf, elbowLX - 0.015, elbowLY, elbowLZ, forearmPitchL, forearmYawL, armRollL * 0.45, s);
 
-    // Right Arm
-    this._setLimbTransform('upperArmR', wf, shoulderX, shoulderYBase + shTwistY, shoulderZ, armPitchR, 0, armRollR, s);
-    const elbowRY = (shoulderYBase + shTwistY) + Math.sin(armPitchR) * upperArmLen;
+    // Right Arm (supports full 3D yaw + pitch + roll for explosive Right Hook!)
+    this._setLimbTransform('upperArmR', wf, shoulderX, shoulderYBase + shTwistY, shoulderZ, armPitchR, armYawR, armRollR, s);
+    const elbowRX = shoulderX - Math.sin(armYawR) * Math.sin(armPitchR) * upperArmLen - Math.sin(armRollR) * 0.14;
+    const elbowRY = (shoulderYBase + shTwistY) + Math.cos(armYawR) * Math.sin(armPitchR) * upperArmLen;
     const elbowRZ = shoulderZ - Math.cos(armPitchR) * upperArmLen;
-    const forearmRX = shoulderX + 0.02 - Math.sin(armRollR) * 0.14;
-    this._setLimbTransform('forearmR', wf, forearmRX, elbowRY, elbowRZ, forearmPitchR, 0, armRollR * 0.45, s);
+    const forearmRX = elbowRX + 0.015;
+    this._setLimbTransform('forearmR', wf, forearmRX, elbowRY, elbowRZ, forearmPitchR, forearmYawR, armRollR * 0.45, s);
 
     // 5. Attached 3D Weapon & Muzzle Flash in Right Hand
     if (this.equippedWeapon !== 'fists' && this.weapons[this.equippedWeapon]) {

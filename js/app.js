@@ -10,17 +10,17 @@ import {
   PRESET_LOCATIONS,
   STORAGE_KEYS,
 } from './config.js?v=59';
-import { WorldManager } from './world.js?v=65';
-import { HumanAvatar } from './avatar.js?v=59';
+import { WorldManager } from './world.js?v=66';
+import { HumanAvatar } from './avatar.js?v=66';
 import { PlayerController } from './player.js?v=59';
 import { InputController } from './controls.js?v=65';
 import { WeatherManager } from './weather.js?v=65';
-import { WaterManager } from './water.js?v=59';
-import { MultiplayerManager, PLAYER_COLORS } from './multiplayer.js?v=59';
+import { WaterManager } from './water.js?v=66';
+import { MultiplayerManager, PLAYER_COLORS } from './multiplayer.js?v=66';
 import { CountryBordersManager } from './borders.js?v=59';
 import { VehicleManager } from './vehicles.js?v=65';
 import { BoatManager } from './boats.js?v=59';
-import { CombatManager } from './combat.js?v=59';
+import { CombatManager } from './combat.js?v=66';
 import { PlanetaryOverlaysManager } from './overlays.js?v=64';
 import { SoundEngine } from './audio.js?v=59';
 import { ARCameraManager } from './ar-camera.js?v=59';

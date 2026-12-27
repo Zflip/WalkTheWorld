@@ -448,13 +448,13 @@ export class CombatManager {
       this._cooldown = 0.56;
       this.audio?.playMelee('swing');
     } else {
-      const isRightCross = this._comboIdx % 2 === 1;
+      const isRightCross = this._comboIdx % 2 === 0;
       this._comboIdx++;
       this._action = {
         type: isRightCross ? 'crossR' : 'jabL',
         elapsed: 0,
-        duration: isRightCross ? 0.36 : 0.30,
-        hitWindowStart: 0.09,
+        duration: isRightCross ? 0.38 : 0.34,
+        hitWindowStart: 0.10,
         hitApplied: false,
         dmg: Math.round((isRightCross ? 19 : 13) * momentumMult),
         kbHoriz: (isRightCross ? 5.6 : 3.4) * momentumMult,

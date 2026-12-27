@@ -1,16 +1,11 @@
 /**
- * WalkTheWorld — Astronomically Accurate J2000 Real-World Starfield SkyBox
+ * WalkTheWorld — Astronomically Accurate J2000 Real-World Starfield Dome
  *
- * Plots all 4,086 real naked-eye Hipparcos stars (mag <= 5.8) from stars-data.js
- * at their EXACT J2000 Right Ascension & Declination, with physically accurate
- * B-V spectral colors, razor-sharp pinpoint optical sizes (no giant blobs!),
- * plus the true J2000 Milky Way galactic plane & dust rift!
- *
- * CesiumJS's SkyBox automatically rotates by czm_temeToPseudoFixed (Earth's real
- * sidereal rotation), so Polaris sits at the exact North Celestial Pole and every
- * real constellation (Orion, Big Dipper, Cassiopeia, Scorpius, Southern Cross,
- * Pleiades, Sirius, etc.) appears in its true real-world spot for your location
- * and live UTC time.
+ * Renders all 4,086 real naked-eye Hipparcos stars (mag <= 5.8) from stars-data.js
+ * at their EXACT J2000 Right Ascension & Declination, plus the true J2000 Milky Way
+ * galactic plane & Great Rift, onto a single seamless camera-centered spherical
+ * StarDome primitive (ZERO cube faces, ZERO Cesium SkyBox clipping/flickering,
+ * 4x-12x less GPU VRAM, and silky-smooth twilight/overcast opacity fades!).
  */
 
 import { REAL_STARS } from './stars-data.js?v=59';
@@ -18,8 +13,6 @@ import { REAL_STARS } from './stars-data.js?v=59';
 const Cesium = window.Cesium;
 
 // Exact J2000 Galactic Coordinate basis vectors in Equatorial ICRF (+X=RA0, +Y=RA90, +Z=NCP)
-// Galactic North Pole: RA = 192.85948°, Dec = +27.12825°
-// Galactic Center (Sagittarius): RA = 266.4050°, Dec = -28.9362°
 const RAD = Math.PI / 180;
 const GNP_RA = 192.85948 * RAD;
 const GNP_DEC = 27.12825 * RAD;
@@ -38,224 +31,47 @@ const GAL_C = [
   Math.sin(GC_DEC),
 ];
 
-// Third orthogonal galactic axis: GAL_Y = GAL_N x GAL_C
 const GAL_Y = [
   GAL_N[1] * GAL_C[2] - GAL_N[2] * GAL_C[1],
   GAL_N[2] * GAL_C[0] - GAL_N[0] * GAL_C[2],
   GAL_N[0] * GAL_C[1] - GAL_N[1] * GAL_C[0],
 ];
 
-/**
- * Convert real astronomical B-V color index (-0.4 to +2.0) into natural RGB star color.
- */
 function bvToRgb(bv) {
   const c = Math.max(-0.35, Math.min(1.95, bv));
   let r, g, b;
   if (c < 0.0) {
-    // Hot O / B blue-white stars (Rigel, Spica, Bellatrix)
     const t = (c + 0.35) / 0.35;
-    r = 165 + t * 75;
-    g = 198 + t * 48;
-    b = 255;
+    r = 165 + t * 75; g = 198 + t * 48; b = 255;
   } else if (c < 0.4) {
-    // A / early-F pure diamond-white stars (Sirius, Vega, Deneb, Altair)
     const t = c / 0.4;
-    r = 240 + t * 15;
-    g = 246 + t * 6;
-    b = 255 - t * 12;
+    r = 240 + t * 15; g = 246 + t * 6; b = 255 - t * 12;
   } else if (c < 0.85) {
-    // Late-F / G cream-to-solar-white stars (Procyon, Polaris, Capella)
     const t = (c - 0.4) / 0.45;
-    r = 255;
-    g = 252 - t * 14;
-    b = 243 - t * 38;
+    r = 255; g = 252 - t * 14; b = 243 - t * 38;
   } else if (c < 1.4) {
-    // K warm gold-amber stars (Arcturus, Aldebaran, Pollux)
     const t = (c - 0.85) / 0.55;
-    r = 255;
-    g = 238 - t * 34;
-    b = 205 - t * 58;
+    r = 255; g = 238 - t * 34; b = 205 - t * 58;
   } else {
-    // M warm orange-red supergiants (Betelgeuse, Antares)
     const t = (c - 1.4) / 0.55;
-    r = 255;
-    g = 204 - t * 34;
-    b = 147 - t * 35;
+    r = 255; g = 204 - t * 34; b = 147 - t * 35;
   }
   return [Math.round(r), Math.round(g), Math.round(b)];
 }
 
-/**
- * Project an equatorial ICRF unit vector (x, y, z) onto its exact OpenGL ES 3.0
- * cube-map face and normalized (s, t) in [0, 1] (top-left origin, flipY = false).
- */
-function projectToCubeFace(x, y, z) {
-  const ax = Math.abs(x);
-  const ay = Math.abs(y);
-  const az = Math.abs(z);
-
-  let face, sc, tc, ma;
-  if (ax >= ay && ax >= az) {
-    ma = ax;
-    if (x > 0) {
-      face = 'positiveX';
-      sc = -z;
-      tc = -y;
-    } else {
-      face = 'negativeX';
-      sc = z;
-      tc = -y;
-    }
-  } else if (ay >= ax && ay >= az) {
-    ma = ay;
-    if (y > 0) {
-      face = 'positiveY';
-      sc = x;
-      tc = z;
-    } else {
-      face = 'negativeY';
-      sc = x;
-      tc = -z;
-    }
-  } else {
-    ma = az;
-    if (z > 0) {
-      face = 'positiveZ';
-      sc = x;
-      tc = -y;
-    } else {
-      face = 'negativeZ';
-      sc = -x;
-      tc = -y;
-    }
-  }
-
-  return {
-    face,
-    s: 0.5 * (sc / ma + 1),
-    t: 0.5 * (tc / ma + 1),
-  };
-}
-
-/**
- * Convert a cube-map face + pixel (s, t) in [0, 1] back to an ICRF unit vector
- * (used to paint the true J2000 Milky Way galactic plane seamlessly across all 6 faces).
- */
-function cubeFaceToDir(face, s, t) {
-  const u = s * 2 - 1;
-  const v = t * 2 - 1;
-  let x, y, z;
-  switch (face) {
-    case 'positiveX': x = 1;  y = -v; z = -u; break;
-    case 'negativeX': x = -1; y = -v; z = u;  break;
-    case 'positiveY': x = u;  y = 1;  z = v;  break;
-    case 'negativeY': x = u;  y = -1; z = -v; break;
-    case 'positiveZ': x = u;  y = -v; z = 1;  break;
-    default:          x = -u; y = -v; z = -1; break;
-  }
-  const invLen = 1 / Math.hypot(x, y, z);
-  return [x * invLen, y * invLen, z * invLen];
-}
-
-/**
- * Paint a subtle, photorealistic J2000 Milky Way band & dark galactic dust rift
- * onto a small offscreen canvas, then upscale smoothly onto the 2048/1024 face.
- */
-function paintRealMilkyWayFace(ctx, face, faceSize) {
-  const mwSize = 128;
-  const mwCanvas = document.createElement('canvas');
-  mwCanvas.width = mwSize;
-  mwCanvas.height = mwSize;
-  const mwCtx = mwCanvas.getContext('2d');
-  const img = mwCtx.createImageData(mwSize, mwSize);
-  const px = img.data;
-
-  // Simple deterministic 3D-direction harmonic fbm for natural galactic cloud structure
-  const cloudMod = (dx, dy, dz) => {
-    const a = Math.sin(dx * 7.3 + dy * 5.1 - dz * 6.2);
-    const b = Math.cos(dx * 13.7 - dy * 11.3 + dz * 9.4) * 0.55;
-    const c = Math.sin(dx * 23.1 + dy * 19.7 + dz * 17.3) * 0.3;
-    return 0.5 + 0.32 * (a + b + c);
-  };
-
-  let idx = 0;
-  for (let py = 0; py < mwSize; py++) {
-    const t = (py + 0.5) / mwSize;
-    for (let pxX = 0; pxX < mwSize; pxX++) {
-      const s = (pxX + 0.5) / mwSize;
-      const [dx, dy, dz] = cubeFaceToDir(face, s, t);
-
-      // Galactic latitude sin(b) = dot(dir, GAL_N)
-      const sinB = dx * GAL_N[0] + dy * GAL_N[1] + dz * GAL_N[2];
-      const absB = Math.abs(sinB);
-
-      // Galactic longitude bias toward Galactic Core (Sagittarius)
-      const dotC = dx * GAL_C[0] + dy * GAL_C[1] + dz * GAL_C[2];
-      const coreBoost = 0.55 + 0.65 * Math.max(0, dotC);
-
-      // Soft Gaussian galactic band (width ~14° around galactic equator)
-      const band = Math.exp(-Math.pow(absB / 0.19, 2)) * coreBoost;
-      // Subtle dark interstellar dust lane (Great Rift) along galactic equator
-      const mod = cloudMod(dx, dy, dz);
-      const rift = 1.0 - 0.52 * Math.exp(-Math.pow(absB / 0.042, 2)) * Math.max(0, Math.min(1, mod + 0.15));
-
-      const glow = Math.max(0, band * rift * (0.65 + 0.55 * mod));
-
-      // Deep cosmos base (#01030a) + whisper-subtle realistic Milky Way starlight
-      const warmCore = Math.max(0, dotC) * 0.35;
-      const r = Math.min(255, Math.round(1 + glow * (26 + warmCore * 18)));
-      const g = Math.min(255, Math.round(3 + glow * (31 + warmCore * 10)));
-      const b = Math.min(255, Math.round(9 + glow * (44 - warmCore * 4)));
-
-      px[idx++] = r;
-      px[idx++] = g;
-      px[idx++] = b;
-      px[idx++] = 255;
-    }
-  }
-
-  mwCtx.putImageData(img, 0, 0);
-  ctx.imageSmoothingEnabled = true;
-  ctx.drawImage(mwCanvas, 0, 0, faceSize, faceSize);
-}
-
-/**
- * Draw one razor-sharp realistic pinpoint star onto a SkyBox cube face.
- */
 function drawPinpointStar(ctx, x, y, mag, rgb, scale) {
-  // Real astronomical flux scaling: brighter mag = exponentially more luminous,
-  // while keeping physical radii razor-sharp and tiny (no giant cartoon blobs!)
   const [r, g, b] = rgb;
-
   if (mag > 4.6) {
-    // Faint naked-eye stars (mag 4.6..5.8): crisp sub-pixel/1px pinpoints
-    const t = Math.max(0, Math.min(1, (5.9 - mag) / 1.3));
-    const alpha = 0.24 + t * 0.44;
-    const rad = (0.50 + t * 0.22) * scale;
+    const alpha = Math.max(0.18, Math.min(0.65, (6.0 - mag) / 2.2));
+    const sz = Math.max(0.7, 0.85 * scale);
     ctx.fillStyle = `rgba(${r},${g},${b},${alpha.toFixed(2)})`;
-    ctx.beginPath();
-    ctx.arc(x, y, rad, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.fillRect(x - sz * 0.5, y - sz * 0.5, sz, sz);
     return;
   }
 
-  if (mag > 2.2) {
-    // Clear constellation stars (mag 2.2..4.6): crisp pinpoint cores
-    const t = (4.6 - mag) / 2.4;
-    const alpha = 0.68 + t * 0.30;
-    const rad = (0.72 + t * 0.48) * scale;
-    ctx.fillStyle = `rgba(${r},${g},${b},${alpha.toFixed(2)})`;
-    ctx.beginPath();
-    ctx.arc(x, y, rad, 0, Math.PI * 2);
-    ctx.fill();
-    return;
-  }
-
-  // Brightest 1st & 2nd magnitude stars (Polaris, Betelgeuse, Rigel, Vega, Arcturus, Sirius):
-  // Tight bright core + subtle small natural optical halo (NO huge polka-dot circles!)
-  const t = Math.max(0, Math.min(1, (2.2 - mag) / 3.65));
-  const coreR = (1.15 + t * 1.15) * scale;
-  const haloR = (2.6 + t * 3.2) * scale;
+  const flux = Math.pow(2.512, 1.4 - mag);
+  const coreR = Math.max(0.55, Math.min(2.2, (0.62 + Math.log1p(flux) * 0.34) * scale));
+  const haloR = coreR * (mag < 1.2 ? 3.2 : 2.2);
 
   const grad = ctx.createRadialGradient(x, y, 0, x, y, haloR);
   grad.addColorStop(0.0, 'rgba(255,255,255,1.0)');
@@ -269,33 +85,74 @@ function drawPinpointStar(ctx, x, y, mag, rgb, scale) {
 
   ctx.fillStyle = '#ffffff';
   ctx.beginPath();
-  ctx.arc(x, y, coreR * 0.68, 0, Math.PI * 2);
+  ctx.arc(x, y, coreR * 0.65, 0, Math.PI * 2);
   ctx.fill();
 }
 
-/**
- * Create a high-resolution, astronomically accurate J2000 Starfield SkyBox.
- */
-export function createRealStarfieldSkyBox(isMobile = false) {
-  // 2048x2048 per face on desktop for razor-sharp pinpoint stars; 1024x1024 on mobile
-  const faceSize = isMobile ? 1024 : 2048;
-  const scale = faceSize / 2048;
-  const faceKeys = ['positiveX', 'negativeX', 'positiveY', 'negativeY', 'positiveZ', 'negativeZ'];
+function buildEquirectangularStarCanvas(isMobile) {
+  // Single crisp equirectangular cosmos map (2048x1024 desktop = 8 MB vs 96 MB 6-face cube!)
+  const w = isMobile ? 1024 : 2048;
+  const h = isMobile ? 512 : 1024;
+  const scale = w / 2048;
 
-  const canvases = {};
-  const ctxs = {};
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
 
-  for (const key of faceKeys) {
-    const canvas = document.createElement('canvas');
-    canvas.width = faceSize;
-    canvas.height = faceSize;
-    const ctx = canvas.getContext('2d');
-    paintRealMilkyWayFace(ctx, key, faceSize);
-    canvases[key] = canvas;
-    ctxs[key] = ctx;
+  // 1. Paint smooth J2000 Milky Way galactic band & Great Rift
+  const mwW = 256;
+  const mwH = 128;
+  const mwCanvas = document.createElement('canvas');
+  mwCanvas.width = mwW;
+  mwCanvas.height = mwH;
+  const mwCtx = mwCanvas.getContext('2d');
+  const img = mwCtx.createImageData(mwW, mwH);
+  const px = img.data;
+
+  const cloudMod = (dx, dy, dz) => {
+    const a = Math.sin(dx * 7.3 + dy * 5.1 - dz * 6.2);
+    const b = Math.cos(dx * 13.7 - dy * 11.3 + dz * 9.4) * 0.55;
+    const c = Math.sin(dx * 23.1 + dy * 19.7 + dz * 17.3) * 0.3;
+    return 0.5 + 0.32 * (a + b + c);
+  };
+
+  let idx = 0;
+  for (let py = 0; py < mwH; py++) {
+    // Row 0 = North Celestial Pole (+90° Dec), Row H-1 = South Celestial Pole (-90° Dec)
+    const dec = (0.5 - (py + 0.5) / mwH) * Math.PI;
+    const cosD = Math.cos(dec);
+    const sinD = Math.sin(dec);
+    for (let pxX = 0; pxX < mwW; pxX++) {
+      // Col 0 = RA -180°, Col W/2 = RA 0°, Col W = RA +180°
+      const ra = ((pxX + 0.5) / mwW - 0.5) * Math.PI * 2;
+      const dx = cosD * Math.cos(ra);
+      const dy = cosD * Math.sin(ra);
+      const dz = sinD;
+
+      const sinB = dx * GAL_N[0] + dy * GAL_N[1] + dz * GAL_N[2];
+      const absB = Math.abs(sinB);
+      const dotC = dx * GAL_C[0] + dy * GAL_C[1] + dz * GAL_C[2];
+      const coreBoost = 0.55 + 0.65 * Math.max(0, dotC);
+
+      const band = Math.exp(-Math.pow(absB / 0.19, 2)) * coreBoost;
+      const mod = cloudMod(dx, dy, dz);
+      const rift = 1.0 - 0.52 * Math.exp(-Math.pow(absB / 0.042, 2)) * Math.max(0, Math.min(1, mod + 0.15));
+      const glow = Math.max(0, band * rift * (0.65 + 0.55 * mod));
+
+      const warmCore = Math.max(0, dotC) * 0.35;
+      px[idx++] = Math.min(255, Math.round(1 + glow * (26 + warmCore * 18)));
+      px[idx++] = Math.min(255, Math.round(3 + glow * (31 + warmCore * 10)));
+      px[idx++] = Math.min(255, Math.round(9 + glow * (44 - warmCore * 4)));
+      px[idx++] = 255;
+    }
   }
 
-  // 1. Sprinkle subtle ultra-faint background starlight (mag 6.1..7.2) concentrated along real Milky Way
+  mwCtx.putImageData(img, 0, 0);
+  ctx.imageSmoothingEnabled = true;
+  ctx.drawImage(mwCanvas, 0, 0, w, h);
+
+  // 2. Sprinkle subtle faint Milky Way dust stars
   let seed = 20000101;
   const rand = () => {
     seed = (seed + 0x6d2b79f5) | 0;
@@ -304,11 +161,10 @@ export function createRealStarfieldSkyBox(isMobile = false) {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 
-  const faintCount = isMobile ? 2800 : 6500;
+  const faintCount = isMobile ? 2200 : 4800;
   for (let i = 0; i < faintCount; i++) {
     let x, y, z;
     if (rand() < 0.62) {
-      // Milky Way galactic plane concentration (Gaussian galactic latitude)
       const galLon = rand() * Math.PI * 2;
       const u1 = Math.max(1e-5, rand());
       const u2 = rand();
@@ -323,7 +179,6 @@ export function createRealStarfieldSkyBox(isMobile = false) {
       y = cLat * (cLon * GAL_C[1] + sLon * GAL_Y[1]) + sLat * GAL_N[1];
       z = cLat * (cLon * GAL_C[2] + sLon * GAL_Y[2]) + sLat * GAL_N[2];
     } else {
-      // Uniform isotropic deep-sky background dust stars
       const u = rand() * 2 - 1;
       const phi = rand() * Math.PI * 2;
       const rHoriz = Math.sqrt(1 - u * u);
@@ -332,12 +187,13 @@ export function createRealStarfieldSkyBox(isMobile = false) {
       z = u;
     }
 
-    const proj = projectToCubeFace(x, y, z);
-    const ctx = ctxs[proj.face];
-    const px = proj.s * faceSize;
-    const py = proj.t * faceSize;
+    const ra = Math.atan2(y, x); // -PI..PI
+    const dec = Math.asin(Math.max(-1, Math.min(1, z)));
+    const pxX = ((ra / (Math.PI * 2)) + 0.5) * w;
+    const pyY = (0.5 - dec / Math.PI) * h;
+
     const alpha = 0.10 + rand() * 0.22;
-    const rad = (0.42 + rand() * 0.20) * scale;
+    const sz = Math.max(0.7, (0.75 + rand() * 0.35) * scale);
     const tint = rand();
     ctx.fillStyle =
       tint < 0.35
@@ -345,33 +201,187 @@ export function createRealStarfieldSkyBox(isMobile = false) {
         : tint < 0.75
           ? `rgba(245,248,255,${alpha.toFixed(2)})`
           : `rgba(255,236,210,${alpha.toFixed(2)})`;
-    ctx.fillRect(px - rad, py - rad, rad * 2, rad * 2);
+    ctx.fillRect(pxX - sz * 0.5, pyY - sz * 0.5, sz, sz);
   }
 
-  // 2. Plot ALL 4,086 real Hipparcos / Yale Bright Star Catalog stars at exact J2000 (RA, Dec)
+  // 3. Plot ALL 4,086 real Hipparcos stars at exact J2000 (RA, Dec)
   for (let i = 0; i < REAL_STARS.length; i += 4) {
-    const raDeg = REAL_STARS[i] * 0.01;
+    let raDeg = REAL_STARS[i] * 0.01;
+    if (raDeg > 180) raDeg -= 360;
     const decDeg = REAL_STARS[i + 1] * 0.01;
     const mag = REAL_STARS[i + 2] * 0.01;
     const bv = REAL_STARS[i + 3] * 0.01;
 
-    const raRad = raDeg * RAD;
-    const decRad = decDeg * RAD;
-    const cosD = Math.cos(decRad);
-
-    const x = cosD * Math.cos(raRad);
-    const y = cosD * Math.sin(raRad);
-    const z = Math.sin(decRad);
-
-    const proj = projectToCubeFace(x, y, z);
-    const ctx = ctxs[proj.face];
-    const px = proj.s * faceSize;
-    const py = proj.t * faceSize;
-    const rgb = bvToRgb(bv);
-
-    drawPinpointStar(ctx, px, py, mag, rgb, scale);
+    const pxX = ((raDeg / 360) + 0.5) * w;
+    const pyY = (0.5 - decDeg / 180) * h;
+    drawPinpointStar(ctx, pxX, pyY, mag, bvToRgb(bv), scale);
   }
 
-  // Pass HTMLCanvasElements directly (fast, zero PNG base64 encode/decode overhead!)
-  return new Cesium.SkyBox({ sources: canvases });
+  return canvas;
+}
+
+const STAR_DOME_SHADER = `
+czm_material czm_getMaterial(czm_materialInput materialInput) {
+  czm_material material = czm_getDefaultMaterial(materialInput);
+  vec3 c = texture(u_starTex, materialInput.st).rgb;
+  material.diffuse = vec3(0.0);
+  material.specular = 0.0;
+  material.emission = c;
+  material.alpha = u_alpha;
+  return material;
+}
+`;
+
+/**
+ * Seamless, zero-flicker, zero-cube-face spherical J2000 StarDome rendered cleanly inside frustum.far.
+ */
+export class RealStarDome {
+  constructor(viewer, isMobile = false) {
+    this.viewer = viewer;
+    const starCanvas = buildEquirectangularStarCanvas(isMobile);
+
+    // Build unit sphere with exact equirectangular UVs matching (RA -180..+180 -> u 0..1, Dec -90..+90 -> v 0..1)
+    const stacks = 24;
+    const slices = 48;
+    const vertCount = (stacks + 1) * (slices + 1);
+    const positions = new Float64Array(vertCount * 3);
+    const normals = new Float32Array(vertCount * 3);
+    const sts = new Float32Array(vertCount * 2);
+    const indices = new Uint16Array(stacks * slices * 6);
+
+    let pIdx = 0;
+    let nIdx = 0;
+    let sIdx = 0;
+    for (let j = 0; j <= stacks; j++) {
+      const v = j / stacks; // 0 = South (-90°), 1 = North (+90°) -> matches WebGL canvas flipY=true!
+      const dec = (v - 0.5) * Math.PI;
+      const cosD = Math.cos(dec);
+      const sinD = Math.sin(dec);
+      for (let i = 0; i <= slices; i++) {
+        const u = i / slices;
+        const ra = (u - 0.5) * Math.PI * 2;
+        const x = cosD * Math.cos(ra);
+        const y = cosD * Math.sin(ra);
+        const z = sinD;
+        positions[pIdx++] = x;
+        positions[pIdx++] = y;
+        positions[pIdx++] = z;
+        normals[nIdx++] = -x;
+        normals[nIdx++] = -y;
+        normals[nIdx++] = -z;
+        sts[sIdx++] = u;
+        sts[sIdx++] = v;
+      }
+    }
+
+    // Inward-facing triangle winding so we view the inside of the sphere cleanly with BACK culling!
+    let idxPtr = 0;
+    const rowLen = slices + 1;
+    for (let j = 0; j < stacks; j++) {
+      for (let i = 0; i < slices; i++) {
+        const a = j * rowLen + i;
+        const b = a + 1;
+        const c = a + rowLen;
+        const d = c + 1;
+        indices[idxPtr++] = a;
+        indices[idxPtr++] = d;
+        indices[idxPtr++] = b;
+        indices[idxPtr++] = a;
+        indices[idxPtr++] = c;
+        indices[idxPtr++] = d;
+      }
+    }
+
+    const geometry = new Cesium.Geometry({
+      attributes: {
+        position: new Cesium.GeometryAttribute({
+          componentDatatype: Cesium.ComponentDatatype.DOUBLE,
+          componentsPerAttribute: 3,
+          values: positions,
+        }),
+        normal: new Cesium.GeometryAttribute({
+          componentDatatype: Cesium.ComponentDatatype.FLOAT,
+          componentsPerAttribute: 3,
+          values: normals,
+        }),
+        st: new Cesium.GeometryAttribute({
+          componentDatatype: Cesium.ComponentDatatype.FLOAT,
+          componentsPerAttribute: 2,
+          values: sts,
+        }),
+      },
+      indices,
+      primitiveType: Cesium.PrimitiveType.TRIANGLES,
+      boundingSphere: new Cesium.BoundingSphere(Cesium.Cartesian3.ZERO, 1.0),
+    });
+
+    this.material = new Cesium.Material({
+      fabric: {
+        uniforms: {
+          u_starTex: starCanvas,
+          u_alpha: 0.0,
+        },
+        source: STAR_DOME_SHADER,
+      },
+      translucent: true,
+    });
+
+    this.primitive = viewer.scene.primitives.add(
+      new Cesium.Primitive({
+        geometryInstances: new Cesium.GeometryInstance({ geometry }),
+        appearance: new Cesium.MaterialAppearance({
+          material: this.material,
+          materialSupport: Cesium.MaterialAppearance.MaterialSupport.TEXTURED,
+          flat: true,
+          faceForward: false,
+          closed: false,
+          translucent: true,
+          renderState: {
+            depthTest: { enabled: true },
+            depthMask: false,
+            cull: { enabled: true, face: Cesium.CullFace.BACK },
+          },
+        }),
+        modelMatrix: Cesium.Matrix4.clone(Cesium.Matrix4.IDENTITY),
+        cull: false,
+        allowPicking: false,
+        asynchronous: false,
+        releaseGeometryInstances: true,
+        show: false,
+      })
+    );
+
+    this._icrfScratch = new Cesium.Matrix3();
+  }
+
+  getPrimitive() {
+    return this.primitive;
+  }
+
+  update(alpha) {
+    if (!this.primitive || this.primitive.isDestroyed()) return;
+    const show = alpha > 0.01;
+    this.primitive.show = show;
+    if (!show) return;
+
+    this.material.uniforms.u_alpha = alpha;
+
+    const cam = this.viewer.camera;
+    const camPos = cam.positionWC;
+    const far = cam.frustum?.far || 180000;
+    // Place strictly inside frustum.far and behind 3D Tiles, clouds & Sun/Moon (which sit at far*0.56)!
+    const radius = Math.max(125000, far * 0.78);
+
+    const now = this.viewer.clock.currentTime || Cesium.JulianDate.now();
+    const rot =
+      Cesium.Transforms.computeIcrfToFixedMatrix(now, this._icrfScratch) ||
+      Cesium.Transforms.computeTemeToPseudoFixedMatrix(now, this._icrfScratch) ||
+      Cesium.Matrix3.IDENTITY;
+
+    const m = this.primitive.modelMatrix;
+    m[0]  = rot[0] * radius; m[1]  = rot[1] * radius; m[2]  = rot[2] * radius; m[3]  = 0;
+    m[4]  = rot[3] * radius; m[5]  = rot[4] * radius; m[6]  = rot[5] * radius; m[7]  = 0;
+    m[8]  = rot[6] * radius; m[9]  = rot[7] * radius; m[10] = rot[8] * radius; m[11] = 0;
+    m[12] = camPos.x;        m[13] = camPos.y;        m[14] = camPos.z;        m[15] = 1;
+  }
 }

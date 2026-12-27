@@ -6,7 +6,7 @@
 
 import { DEMO_ORIGIN, HUMAN } from './config.js?v=59';
 import { CelestialBodies } from './celestial.js?v=59';
-import { createRealStarfieldSkyBox } from './starfield.js?v=59';
+import { RealStarDome } from './starfield.js?v=66';
 
 const Cesium = window.Cesium;
 
@@ -48,6 +48,8 @@ export class WorldManager {
     this._moonFixedScratch = new Cesium.Cartesian3();
     this._icrfScratch = new Cesium.Matrix3();
     this.celestial = null;
+    this.starDome = null;
+    this.starAlpha = 0.0;
     this.tilesetShader = null;
     this.isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || window.innerWidth <= 768;
 
@@ -102,13 +104,14 @@ export class WorldManager {
     camera.constrainedAxis = undefined;
     this.updateFov();
 
-    // Real J2000 Starfield SkyBox & Dynamic Atmosphere (CelestialBodies renders live Sun & Phased Moon)
-    scene.skyBox = createRealStarfieldSkyBox(this.isMobile);
-    scene.skyBox.show = true;
+    // Disable Cesium's flaky 6-face SkyBox (prevents cube-face black bands & flickering!)
+    // and use our seamless sidereal-rotated J2000 RealStarDome + CelestialBodies!
+    scene.skyBox = undefined;
     scene.skyAtmosphere.show = true;
     scene.skyAtmosphere.atmosphereLightIntensity = 18.0;
     scene.sun.show = false;
     scene.moon.show = false;
+    this.starDome = new RealStarDome(this.viewer, this.isMobile);
     this.celestial = new CelestialBodies(this.viewer);
     scene.fog.enabled = true;
     scene.fog.density = 0.000024;
@@ -344,6 +347,29 @@ export class WorldManager {
           return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
         }
 
+        vec2 nlHash2(vec2 p) {
+          return fract(sin(vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)))) * 43758.5453123);
+        }
+
+        // Single scale-adaptive layer of tiny pinpoint golden city dots (zero solid splotches!)
+        float nlPinpointLayer(vec2 coord, float freq, float density) {
+          vec2 gp = coord * freq;
+          vec2 cell = floor(gp);
+          vec2 f = fract(gp);
+          vec2 rnd = nlHash2(cell);
+          // Only light up cells proportional to real NASA Black Marble city density
+          float cellProb = fract(rnd.x * 13.71 + rnd.y * 7.31);
+          float litGate = smoothstep(cellProb * 0.92, cellProb * 0.92 + 0.14, density * 1.18);
+          if (litGate <= 0.005) return 0.0;
+
+          vec2 dotPos = 0.16 + rnd * 0.68;
+          float d = length(f - dotPos);
+          float r = mix(0.11, 0.24, density);
+          float core = 1.0 - smoothstep(r * 0.28, r, d);
+          float glow = (1.0 - smoothstep(r * 0.5, r * 2.1, d)) * 0.30;
+          return (core + glow) * litGate;
+        }
+
         void fragmentMain(FragmentInput fsInput, inout czm_modelMaterial material) {
           vec3 posEC = fsInput.attributes.positionEC;
           vec3 n = cross(dFdx(posEC), dFdy(posEC));
@@ -396,19 +422,39 @@ export class WorldManager {
                 float warmth = nlTex.r - nlTex.b * 0.93;
                 float warmGate = clamp(smoothstep(0.005, 0.044, warmth) + smoothstep(0.46, 0.72, nlTex.r), 0.0, 1.0);
                 float rawLight = clamp((nlTex.r - 0.138) / 0.862, 0.0, 1.0);
-                float intensity = pow(rawLight * warmGate, 0.82);
+                float density = pow(rawLight * warmGate, 0.78);
 
-                if (intensity > 0.012) {
-                  vec3 deepAmber  = vec3(0.86, 0.40, 0.05);
-                  vec3 warmGold   = vec3(1.00, 0.67, 0.14);
-                  vec3 brightCore = vec3(1.00, 0.94, 0.72);
-                  vec3 nlCol = mix(deepAmber, warmGold, smoothstep(0.04, 0.36, intensity));
-                  nlCol = mix(nlCol, brightCore, smoothstep(0.44, 0.92, intensity));
-                  nlCol *= (1.05 + 0.65 * smoothstep(0.18, 0.90, intensity));
+                if (density > 0.015) {
+                  // Break every city into thousands of tiny individual glittering pinpoint dots
+                  // (no large ugly solid white/yellow splotches at ANY altitude!)
+                  float cosLatNl = max(0.2, cos(latRad));
+                  vec2 nlCoord = vec2(degrees(lonRad) * cosLatNl, degrees(latRad));
+                  float degPerPx = max(length(fwidth(nlCoord)), 0.00035);
+                  float targetFreq = clamp(0.18 / degPerPx, 16.0, 480.0);
+                  float logF = log2(targetFreq);
+                  float fLo = exp2(floor(logF));
+                  float fMix = fract(logF);
 
-                  float cityAlpha = (smoothstep(0.012, 0.24, intensity) * 0.94 + smoothstep(0.24, 0.85, intensity) * 0.06);
-                  float finalNl = clamp(cityAlpha * nightMask * u_nlParams.x, 0.0, 0.96);
-                  material.diffuse = mix(material.diffuse, clamp(nlCol, 0.0, 1.65), finalNl);
+                  float dotsA = nlPinpointLayer(nlCoord, fLo, density);
+                  float dotsB = nlPinpointLayer(nlCoord, fLo * 2.0, density);
+                  float dotsFine = nlPinpointLayer(nlCoord + vec2(0.37, 0.61), fLo * 2.5, density * 0.9);
+                  float pinpoint = mix(dotsA, dotsB, fMix) * 0.85 + dotsFine * 0.55;
+
+                  // Subtle warm city ambient floor (12% max) + crisp sparkling individual golden dots!
+                  float ambientGlow = density * density * 0.14;
+                  float sparkle = clamp(pinpoint * (0.65 + 0.55 * density) + ambientGlow, 0.0, 1.35);
+
+                  if (sparkle > 0.012) {
+                    vec3 deepAmber  = vec3(0.84, 0.38, 0.05);
+                    vec3 warmGold   = vec3(1.00, 0.68, 0.16);
+                    vec3 brightCore = vec3(1.00, 0.95, 0.76);
+                    vec3 nlCol = mix(deepAmber, warmGold, smoothstep(0.06, 0.45, sparkle));
+                    nlCol = mix(nlCol, brightCore, smoothstep(0.58, 1.15, sparkle));
+                    nlCol *= (0.95 + 0.45 * smoothstep(0.35, 1.1, sparkle));
+
+                    float finalNl = clamp(smoothstep(0.012, 0.35, sparkle) * nightMask * u_nlParams.x * 0.95, 0.0, 0.95);
+                    material.diffuse = mix(material.diffuse, clamp(nlCol, 0.0, 1.55), finalNl);
+                  }
                 }
               }
             }
@@ -584,6 +630,9 @@ export class WorldManager {
    * so they align to the exact current-frame camera with zero 1-frame jitter.
    */
   updateCelestial(playerScale) {
+    if (this.starDome) {
+      this.starDome.update(this.starAlpha);
+    }
     if (this.celestial) {
       this.celestial.update(
         this.sunFixedDir,
@@ -610,6 +659,9 @@ export class WorldManager {
 
   setWeatherExclusions(primitives) {
     const list = Array.isArray(primitives) ? primitives.filter(Boolean) : [];
+    if (this.starDome?.getPrimitive()) {
+      list.push(this.starDome.getPrimitive());
+    }
     if (this.celestial) {
       for (const p of this.celestial.getPrimitives()) list.push(p);
     }
@@ -735,36 +787,34 @@ export class WorldManager {
     const twilightFactor = Math.exp(-Math.pow((sunElev - 0.03) / 0.16, 2));
     const overcast = this._inSpaceStars ? 0 : this.overcastUnderDeck;
 
-    // Show vivid Starfield SkyBox during real Night, Twilight, or Space altitude
-    // (suppressed under heavy overcast cloud cover until you rise above the clouds!)
-    const showStars = this._inSpaceStars || (sunElev < 0.06 && overcast < 0.7);
-    if (scene.skyBox) {
-      scene.skyBox.show = showStars;
-    }
+    // Smooth continuous starfield fade across real Night / Twilight / Space (ZERO abrupt flickering!)
+    const nightStars = Cesium.Math.clamp((0.06 - sunElev) / 0.14, 0, 1) * (1.0 - Cesium.Math.clamp((overcast - 0.35) / 0.55, 0, 1));
+    this.starAlpha = this._inSpaceStars ? 1.0 : nightStars;
+    const showStars = this.starAlpha > 0.12;
 
-    // Dynamic sky background color (blends toward realistic overcast silver-grey below solid clouds)
-    if (showStars) {
-      scene.backgroundColor = Cesium.Color.fromCssColorString('#030714');
-    } else {
-      const clearR = Math.min(1, 0.02 + 0.27 * dayFactor + 0.18 * twilightFactor);
-      const clearG = Math.min(1, 0.04 + 0.50 * dayFactor + 0.06 * twilightFactor);
-      const clearB = Math.min(1, 0.10 + 0.76 * dayFactor - 0.06 * twilightFactor);
+    // Dynamic sky background color (blends smoothly from night cosmos -> twilight -> day/overcast)
+    const clearR = Math.min(1, 0.015 + 0.27 * dayFactor + 0.18 * twilightFactor);
+    const clearG = Math.min(1, 0.03 + 0.50 * dayFactor + 0.06 * twilightFactor);
+    const clearB = Math.min(1, 0.08 + 0.76 * dayFactor - 0.06 * twilightFactor);
 
-      const ovR = 0.11 + 0.45 * dayFactor + 0.08 * twilightFactor;
-      const ovG = 0.13 + 0.47 * dayFactor + 0.04 * twilightFactor;
-      const ovB = 0.18 + 0.48 * dayFactor;
+    const ovR = 0.09 + 0.45 * dayFactor + 0.08 * twilightFactor;
+    const ovG = 0.11 + 0.47 * dayFactor + 0.04 * twilightFactor;
+    const ovB = 0.16 + 0.48 * dayFactor;
 
-      scene.backgroundColor = new Cesium.Color(
-        Cesium.Math.lerp(clearR, ovR, overcast),
-        Cesium.Math.lerp(clearG, ovG, overcast),
-        Cesium.Math.lerp(clearB, ovB, overcast),
-        1.0
-      );
-    }
+    const skyR = Cesium.Math.lerp(clearR, ovR, overcast);
+    const skyG = Cesium.Math.lerp(clearG, ovG, overcast);
+    const skyB = Cesium.Math.lerp(clearB, ovB, overcast);
+
+    scene.backgroundColor = new Cesium.Color(
+      Cesium.Math.lerp(skyR, 0.008, this.starAlpha),
+      Cesium.Math.lerp(skyG, 0.016, this.starAlpha),
+      Cesium.Math.lerp(skyB, 0.042, this.starAlpha),
+      1.0
+    );
 
     if (scene.skyAtmosphere) {
-      // Hide skyAtmosphere when showing stars so no hard curved blue band cuts across the starfield
-      const showAtmo = !showStars && sunElev > 0.04;
+      // Only show skyAtmosphere clearly above sunrise (no hard band flickering across stars at dawn!)
+      const showAtmo = !this._inSpaceStars && sunElev > 0.08;
       scene.skyAtmosphere.show = showAtmo;
       if (showAtmo) {
         scene.skyAtmosphere.hueShift = -0.06 * twilightFactor * (1 - overcast * 0.6);
