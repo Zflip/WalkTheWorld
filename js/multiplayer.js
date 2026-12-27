@@ -12,7 +12,7 @@
  *   - Automatic Last Will & Testament (LWT) disconnect cleanup + stale timeout
  */
 
-import { HumanAvatar } from './avatar.js?v=72';
+import { HumanAvatar } from './avatar.js?v=76';
 import { formatLength } from './config.js?v=59';
 
 const Cesium = window.Cesium;
@@ -275,6 +275,7 @@ export class MultiplayerManager {
     this.hasCustomName = this._loadHasCustomName();
     this.playerName = this._loadSavedName();
     this.playerColor = this._loadSavedColor();
+    this.playerPicture = '';
     // Single shared global Public World (private rooms disabled)
     this.roomCode = 'public';
 
@@ -400,6 +401,13 @@ export class MultiplayerManager {
     }
     this._lastSentSig = '';
     this._notifyChange();
+  }
+
+  setAvatarPicture(url) {
+    const clean = typeof url === 'string' && /^https?:\/\//i.test(url.trim()) ? url.trim().slice(0, 260) : '';
+    if (clean === this.playerPicture) return;
+    this.playerPicture = clean;
+    this._lastSentSig = '';
   }
 
   connect() {
@@ -638,6 +646,7 @@ export class MultiplayerManager {
     const swimBlend = Number.isFinite(data.sw) ? Math.max(0, Math.min(1, data.sw)) : 0;
     const voiceEnabled = Boolean(data.vc);
     const speaking = Boolean(data.sp);
+    const picture = typeof data.pic === 'string' && /^https?:\/\//i.test(data.pic) ? data.pic.slice(0, 260) : '';
     const name = typeof data.n === 'string' && data.n.trim() ? data.n.trim().slice(0, 20) : 'Explorer';
     const color = typeof data.c === 'string' && /^#[0-9a-f]{6}$/i.test(data.c) ? data.c : '#2563eb';
 
@@ -650,6 +659,7 @@ export class MultiplayerManager {
         enableShadows: !this.isMobile,
       });
       avatar.setVisible(true);
+      if (picture) avatar.setFacePhoto(picture);
 
       const label = this.labelCollection.add({
         position: Cesium.Cartesian3.fromRadians(lonRad, latRad, feetH + 2.2 * scale),
@@ -721,7 +731,11 @@ export class MultiplayerManager {
           enableShadows: !this.isMobile,
         });
         remote.avatar.setVisible(true);
+        if (picture) remote.avatar.setFacePhoto(picture);
+      } else if (picture && remote.picture !== picture) {
+        remote.avatar.setFacePhoto(picture);
       }
+      remote.picture = picture;
 
       // Snap immediately if remote player teleported far (> 500 m) instead of sliding across Earth
       const dLatM = (latRad - remote.latRad) * 6371000;
@@ -800,7 +814,8 @@ export class MultiplayerManager {
       const sw = Number((player.swimBlend || 0).toFixed(2));
       const vc = voiceState?.voiceEnabled ? 1 : 0;
       const sp = voiceState?.speaking ? 1 : 0;
-      const sig = `${latDeg.toFixed(6)},${lonDeg.toFixed(6)},${Math.round(player.feetHeight * 10)},${fwd.x.toFixed(2)},${fwd.y.toFixed(2)},${player.scale.toFixed(2)},${player.crouchAmount.toFixed(2)},${hp},${ca},${w},${mf},${sw},${vc},${sp}`;
+      const pic = this.playerPicture || '';
+      const sig = `${latDeg.toFixed(6)},${lonDeg.toFixed(6)},${Math.round(player.feetHeight * 10)},${fwd.x.toFixed(2)},${fwd.y.toFixed(2)},${player.scale.toFixed(2)},${player.crouchAmount.toFixed(2)},${hp},${ca},${w},${mf},${sw},${vc},${sp},${pic ? 1 : 0}`;
       const moved = sig !== this._lastSentSig;
       const interval = (ca || mf) ? 0.08 : moved ? 0.125 : 1.0;
 
@@ -812,6 +827,7 @@ export class MultiplayerManager {
           id: this.playerId,
           n: this.playerName,
           c: this.playerColor,
+          pic: pic || undefined,
           la: Number(latDeg.toFixed(6)),
           lo: Number(lonDeg.toFixed(6)),
           h: Number(player.feetHeight.toFixed(2)),

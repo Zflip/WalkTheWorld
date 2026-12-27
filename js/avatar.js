@@ -29,6 +29,9 @@ export class HumanAvatar {
     this.muzzleFlashActive = false;
     this.showFpvGear = false;
     this.showCarriedDrone = false;
+    this.hasFacePhoto = false;
+    this.facePhotoUrl = '';
+    this.facePhotoPrim = null;
     this.limbs = {};
     this.weapons = {};
     this.muzzlePrim = null;
@@ -476,6 +479,136 @@ export class HumanAvatar {
     if (this.muzzlePrim && (!this.visible || this.equippedWeapon === 'fists' || this.showFpvGear)) {
       this.muzzlePrim.show = false;
     }
+    if (this.facePhotoPrim) {
+      this.facePhotoPrim.show = this.visible && this.hasFacePhoto && !this.firstPersonMode;
+    }
+  }
+
+  /**
+   * Mount the player's Google profile picture cleanly onto the front of their 3D avatar's face!
+   */
+  setFacePhoto(url) {
+    const clean = typeof url === 'string' ? url.trim() : '';
+    if (clean === this.facePhotoUrl && Boolean(clean) === this.hasFacePhoto) return;
+    this.facePhotoUrl = clean;
+
+    if (!clean) {
+      this.hasFacePhoto = false;
+      if (this.facePhotoPrim) this.facePhotoPrim.show = false;
+      return;
+    }
+
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      if (this.facePhotoUrl !== clean) return;
+      try {
+        const size = 256;
+        const c = document.createElement('canvas');
+        c.width = size;
+        c.height = size;
+        const ctx = c.getContext('2d');
+        ctx.clearRect(0, 0, size, size);
+
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(size * 0.5, size * 0.5, size * 0.47, 0, Math.PI * 2);
+        ctx.closePath();
+        ctx.clip();
+        const minSide = Math.min(img.width, img.height);
+        const sx = (img.width - minSide) * 0.5;
+        const sy = (img.height - minSide) * 0.5;
+        ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
+        ctx.restore();
+
+        ctx.strokeStyle = 'rgba(223, 178, 148, 0.80)';
+        ctx.lineWidth = 8;
+        ctx.beginPath();
+        ctx.arc(size * 0.5, size * 0.5, size * 0.46, 0, Math.PI * 2);
+        ctx.stroke();
+
+        this._mountFacePhotoCanvas(c);
+      } catch {
+        this._mountFacePhotoCanvas(clean);
+      }
+    };
+    img.onerror = () => {};
+    img.src = clean;
+  }
+
+  _mountFacePhotoCanvas(imageSource) {
+    if (this.facePhotoPrim && !this.facePhotoPrim.isDestroyed()) {
+      this.viewer.scene.primitives.remove(this.facePhotoPrim);
+      const idx = this.primitives.indexOf(this.facePhotoPrim);
+      if (idx >= 0) this.primitives.splice(idx, 1);
+      this.facePhotoPrim = null;
+    }
+
+    // Front-of-head vertical quad facing +Y forward right across the face (z = 0.178 m above neck)
+    const hw = 0.074;
+    const hh = 0.078;
+    const fy = 0.106;
+    const fz = 0.178;
+    const positions = new Float64Array([
+      -hw, fy, fz - hh,
+       hw, fy, fz - hh,
+       hw, fy, fz + hh,
+      -hw, fy, fz + hh,
+    ]);
+    const normals = new Float32Array([0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0]);
+    const sts = new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]);
+    const indices = new Uint16Array([0, 1, 2, 0, 2, 3]);
+
+    const geom = new Cesium.Geometry({
+      attributes: {
+        position: new Cesium.GeometryAttribute({
+          componentDatatype: Cesium.ComponentDatatype.DOUBLE,
+          componentsPerAttribute: 3,
+          values: positions,
+        }),
+        normal: new Cesium.GeometryAttribute({
+          componentDatatype: Cesium.ComponentDatatype.FLOAT,
+          componentsPerAttribute: 3,
+          values: normals,
+        }),
+        st: new Cesium.GeometryAttribute({
+          componentDatatype: Cesium.ComponentDatatype.FLOAT,
+          componentsPerAttribute: 2,
+          values: sts,
+        }),
+      },
+      indices,
+      primitiveType: Cesium.PrimitiveType.TRIANGLES,
+      boundingSphere: Cesium.BoundingSphere.fromVertices(positions),
+    });
+
+    const mat = Cesium.Material.fromType('Image', {
+      image: imageSource,
+      repeat: new Cesium.Cartesian2(1, 1),
+    });
+
+    const safeOrigin = Cesium.Cartesian3.fromDegrees(0, 0, 0);
+    this.facePhotoPrim = this.viewer.scene.primitives.add(
+      new Cesium.Primitive({
+        geometryInstances: new Cesium.GeometryInstance({ geometry: geom }),
+        appearance: new Cesium.MaterialAppearance({
+          material: mat,
+          flat: true,
+          translucent: true,
+          faceForward: false,
+        }),
+        modelMatrix: this.limbs.head
+          ? Cesium.Matrix4.clone(this.limbs.head.modelMatrix)
+          : Cesium.Transforms.eastNorthUpToFixedFrame(safeOrigin),
+        shadows: Cesium.ShadowMode.DISABLED,
+        allowPicking: false,
+        asynchronous: false,
+        show: this.visible && !this.firstPersonMode,
+      })
+    );
+    this.primitives.push(this.facePhotoPrim);
+    this.hasFacePhoto = true;
+    this._syncLimbVisibility();
   }
 
   getExcludedObjects() {
@@ -518,6 +651,9 @@ export class HumanAvatar {
     m[12] = px * scale;     m[13] = py * scale;     m[14] = pz * scale;     m[15] = 1;
 
     Cesium.Matrix4.multiply(worldFrame, m, p.modelMatrix);
+    if (name === 'head' && this.facePhotoPrim && this.hasFacePhoto) {
+      Cesium.Matrix4.clone(p.modelMatrix, this.facePhotoPrim.modelMatrix);
+    }
   }
 
   /**

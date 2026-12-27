@@ -478,17 +478,56 @@ export class InputController {
       this._updateJoystickFromPoint(e.clientX, e.clientY);
     });
 
-    const endJoystick = (e) => {
-      if (e.pointerId !== this.joyPointerId) return;
-      e.stopPropagation();
+    const resetJoystickState = () => {
       this.joyPointerId = null;
       this.joyX = 0;
       this.joyY = 0;
       this.joyAutoSprint = false;
       this._resetJoystickVisual();
     };
+
+    const endJoystick = (e) => {
+      if (this.joyPointerId === null) return;
+      if (e && e.pointerId !== undefined && e.pointerId !== this.joyPointerId) return;
+      if (e?.stopPropagation) e.stopPropagation();
+      resetJoystickState();
+    };
     this.elJoystickZone.addEventListener('pointerup', endJoystick);
     this.elJoystickZone.addEventListener('pointercancel', endJoystick);
+    this.elJoystickZone.addEventListener('lostpointercapture', () => {
+      if (this.joyPointerId !== null) resetJoystickState();
+    });
+    // Window-level safety nets prevent iOS/Android stuck walking when capture drops or fingers lift off-zone!
+    window.addEventListener('pointerup', (e) => {
+      if (this.joyPointerId !== null && e.pointerId === this.joyPointerId) resetJoystickState();
+      if (this.lookPointerId !== null && e.pointerId === this.lookPointerId) this.lookPointerId = null;
+    });
+    window.addEventListener('pointercancel', (e) => {
+      if (this.joyPointerId !== null && e.pointerId === this.joyPointerId) resetJoystickState();
+      if (this.lookPointerId !== null && e.pointerId === this.lookPointerId) this.lookPointerId = null;
+    });
+    window.addEventListener('touchend', (e) => {
+      if (e.touches && e.touches.length === 0) {
+        if (this.joyPointerId !== null) resetJoystickState();
+        this.lookPointerId = null;
+      }
+    }, { passive: true });
+    window.addEventListener('touchcancel', (e) => {
+      if (!e.touches || e.touches.length === 0) {
+        if (this.joyPointerId !== null) resetJoystickState();
+        this.lookPointerId = null;
+      }
+    }, { passive: true });
+    window.addEventListener('blur', () => {
+      if (this.joyPointerId !== null) resetJoystickState();
+      this.lookPointerId = null;
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        if (this.joyPointerId !== null) resetJoystickState();
+        this.lookPointerId = null;
+      }
+    });
 
     // --- Left/Right Car Steering Arrows (replaces joystick while driving on mobile) ---
     const bindSteerArrow = (btn, onChange) => {

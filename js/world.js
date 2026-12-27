@@ -365,15 +365,19 @@ export class WorldManager {
           type: Cesium.UniformType.VEC4,
           value: new Cesium.Cartesian4(0.51, 2.13, 1.25, 0.48),
         },
-        // Strictly-inside room volume cleanup (discards stray Google photogrammetry dipping inside the room below ceiling!)
-        // u_roomCutBox: vec4(minX, maxX, minY, maxY), u_roomCutZ: vec4(active, minZ, maxZ, 0)
-        u_roomCutBox: {
+        // Strictly-inside exact house-polygon room cleanup (discards stray Google photogrammetry dipping inside ANY shaped house below ceiling!)
+        // u_roomMaskTex: 64x64 RGBA mask (R > 0.45 = strictly inside real house polygon), u_roomMaskRect: vec4(minX, minY, spanX, spanY)
+        u_roomMaskTex: {
+          type: Cesium.UniformType.SAMPLER_2D,
+          value: makeTex(dummyNlPixels),
+        },
+        u_roomMaskRect: {
           type: Cesium.UniformType.VEC4,
-          value: new Cesium.Cartesian4(0.0, 0.0, 0.0, 0.0),
+          value: new Cesium.Cartesian4(0.0, 0.0, 1.0, 1.0),
         },
         u_roomCutZ: {
           type: Cesium.UniformType.VEC4,
-          value: new Cesium.Cartesian4(0.0, -0.1, 2.60, 0.0),
+          value: new Cesium.Cartesian4(0.0, -0.15, 2.65, 0.0),
         },
       },
       fragmentShaderText: `
@@ -434,11 +438,18 @@ export class WorldManager {
             }
             if (
               u_roomCutZ.x > 0.5 &&
-              dx > u_roomCutBox.x && dx < u_roomCutBox.y &&
-              dy > u_roomCutBox.z && dy < u_roomCutBox.w &&
-              dz > u_roomCutZ.y && dz < u_roomCutZ.z
+              dz > u_roomCutZ.y && dz < u_roomCutZ.z &&
+              u_roomMaskRect.z > 0.05 && u_roomMaskRect.w > 0.05
             ) {
-              discard;
+              vec2 rUv = vec2(
+                (dx - u_roomMaskRect.x) / u_roomMaskRect.z,
+                (dy - u_roomMaskRect.y) / u_roomMaskRect.w
+              );
+              if (rUv.x > 0.0 && rUv.x < 1.0 && rUv.y > 0.0 && rUv.y < 1.0) {
+                if (texture(u_roomMaskTex, rUv).r > 0.42) {
+                  discard;
+                }
+              }
             }
           }
 

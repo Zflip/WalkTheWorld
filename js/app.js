@@ -10,22 +10,22 @@ import {
   PRESET_LOCATIONS,
   STORAGE_KEYS,
 } from './config.js?v=70';
-import { WorldManager } from './world.js?v=75';
-import { HumanAvatar } from './avatar.js?v=72';
+import { WorldManager } from './world.js?v=76';
+import { HumanAvatar } from './avatar.js?v=76';
 import { PlayerController } from './player.js?v=72';
-import { InputController } from './controls.js?v=74';
+import { InputController } from './controls.js?v=76';
 import { GamepadManager } from './gamepad.js?v=74';
-import { GoogleAuthManager } from './auth.js?v=70';
-import { HouseInteriorManager } from './interiors.js?v=75';
+import { GoogleAuthManager } from './auth.js?v=76';
+import { HouseInteriorManager } from './interiors.js?v=76';
 import { WeatherManager } from './weather.js?v=69';
 import { WaterManager } from './water.js?v=66';
-import { MultiplayerManager, PLAYER_COLORS } from './multiplayer.js?v=72';
+import { MultiplayerManager, PLAYER_COLORS } from './multiplayer.js?v=76';
 import { ProximityVoiceManager } from './voice.js?v=69';
 import { CountryBordersManager } from './borders.js?v=59';
 import { VehicleManager } from './vehicles.js?v=65';
 import { BoatManager } from './boats.js?v=59';
 import { CombatManager } from './combat.js?v=69';
-import { PlanetaryOverlaysManager } from './overlays.js?v=72';
+import { PlanetaryOverlaysManager } from './overlays.js?v=76';
 import { SoundEngine } from './audio.js?v=73';
 import { ARCameraManager } from './ar-camera.js?v=59';
 import { WorldScanManager, SUPABASE_SETUP_SQL } from './scans.js?v=59';
@@ -310,9 +310,17 @@ class WalkTheWorldApp {
 
     // Mandatory Location Gate Overlay
     this.elDoxGateOverlay = document.getElementById('doxGateOverlay');
+    this.elDoxGateHeading = document.getElementById('doxGateHeading');
+    this.elDoxGateSub = document.getElementById('doxGateSub');
     this.btnDoxRetry = document.getElementById('btnDoxRetry');
+    this._locationPendingResolve = null;
+    this._tilesetReadyPromise = null;
+    this._lastHydratedAuthId = null;
+    this._applyingAccountSettings = false;
     this.btnDoxRetry?.addEventListener('click', () => {
-      this._retryMandatoryLocation();
+      // IMPORTANT: Call geolocation SYNCHRONOUSLY inside click handler (no await beforehand!)
+      // so Safari/iOS/Firefox/Chrome ALWAYS display the native browser location popup!
+      this._triggerLocationPromptFromGesture();
     });
 
     // FPV Drone Betaflight OSD HUD elements
@@ -772,6 +780,7 @@ class WalkTheWorldApp {
       const muted = this.audio.toggleMute();
       if (this.elAudioMuteLabel) this.elAudioMuteLabel.textContent = muted ? '🔇' : '🔊';
       try { localStorage.setItem(STORAGE_KEYS.AUDIO_MUTED, muted ? '1' : '0'); } catch {}
+      this._saveAccountSettingsIfSignedIn();
     });
     this.btnApiSettings.addEventListener('click', () => this.openSetupModal());
 
@@ -799,52 +808,62 @@ class WalkTheWorldApp {
       if (!this.multiplayer.hasCustomName) {
         this.multiplayer.setSpawnCityName(this.currentPlaceName);
       }
+      this._saveAccountSettingsIfSignedIn();
     });
     this.btnCopyInvite.addEventListener('click', () => {
       this._copyMpInvite('World link copied! Share it with friends to play together.');
     });
 
-    // Events: Settings
+    // Events: Settings (automatically persisted to Google Account whenever signed in!)
     this.selectSpeedMult.addEventListener('change', () => {
       this.player.speedMultiplier = parseFloat(this.selectSpeedMult.value) || 1.0;
+      this._saveAccountSettingsIfSignedIn();
     });
     this.selectQuality.addEventListener('change', () => {
       this.world.setQuality(this.selectQuality.value);
+      this._saveAccountSettingsIfSignedIn();
     });
     this.sliderFov.addEventListener('input', () => {
       const deg = parseInt(this.sliderFov.value, 10) || 90;
       this.elFovValue.textContent = `${deg}°`;
       this.world.setFov(deg);
       try { localStorage.setItem(STORAGE_KEYS.FOV, String(deg)); } catch {}
+      this._saveAccountSettingsIfSignedIn();
     });
     this.sliderCloudTransparency.addEventListener('input', () => {
       const pct = Math.max(0, Math.min(100, parseInt(this.sliderCloudTransparency.value, 10) || 0));
       this.elCloudTransparencyValue.textContent = `${pct}%`;
       this.weather.setCloudTransparency(pct);
       try { localStorage.setItem(STORAGE_KEYS.CLOUD_TRANSPARENCY, String(pct)); } catch {}
+      this._saveAccountSettingsIfSignedIn();
     });
     this.checkCloudPrecipColors.addEventListener('change', () => {
       const on = this.checkCloudPrecipColors.checked;
       this.weather.setShowPrecipColors(on);
       try { localStorage.setItem(STORAGE_KEYS.CLOUD_PRECIP_COLORS, on ? '1' : '0'); } catch {}
+      this._saveAccountSettingsIfSignedIn();
     });
     this.checkCountryBorders.addEventListener('change', () => {
       const on = this.checkCountryBorders.checked;
       this.borders.setEnabled(on);
       this.audio.playToggle(on);
       try { localStorage.setItem(STORAGE_KEYS.COUNTRY_BORDERS, on ? '1' : '0'); } catch {}
+      this._saveAccountSettingsIfSignedIn();
     });
     this.checkGrayZones?.addEventListener('change', () => {
       const on = this.checkGrayZones.checked;
       this.overlays.setGrayZonesEnabled(on);
       this.audio.playToggle(on);
       try { localStorage.setItem(STORAGE_KEYS.GRAY_ZONES, on ? '1' : '0'); } catch {}
+      this._saveAccountSettingsIfSignedIn();
     });
     this.checkHeadBob.addEventListener('change', () => {
       this.player.headBobEnabled = this.checkHeadBob.checked;
+      this._saveAccountSettingsIfSignedIn();
     });
     this.checkForceTouch.addEventListener('change', () => {
       this.input.setForceTouch(this.checkForceTouch.checked);
+      this._saveAccountSettingsIfSignedIn();
     });
 
     // Events: Controller & Stick Calibration
@@ -852,6 +871,7 @@ class WalkTheWorldApp {
       const ok = this.gamepad.recenterNeutral();
       this._syncGamepadCalUI();
       this.audio.playToggle(ok);
+      this._saveAccountSettingsIfSignedIn();
       this._showGpCalHint(
         ok
           ? '🎯 Neutral stick center saved! Drift & offset eliminated.'
@@ -875,6 +895,7 @@ class WalkTheWorldApp {
         this._syncGamepadCalUI();
         if (res) {
           this.audio.playToggle(true);
+          this._saveAccountSettingsIfSignedIn();
           this._showGpCalHint(`✅ Right Stick mapped to Axis ${res.rx} (X) & Axis ${res.ry} (Y) and centered!`);
         } else {
           this._showGpCalHint('Move the Right Stick all the way Up/Down & Left/Right before saving, or pick a preset below.');
@@ -884,6 +905,7 @@ class WalkTheWorldApp {
     this.selectGpRStickAxes?.addEventListener('change', () => {
       this.gamepad.setRightStickPreset(this.selectGpRStickAxes.value);
       this._syncGamepadCalUI();
+      this._saveAccountSettingsIfSignedIn();
       this._showGpCalHint('Right Stick axis mapping updated — test on the Right Stick monitor above!');
     });
     this.btnGpCalRange?.addEventListener('click', () => {
@@ -901,6 +923,7 @@ class WalkTheWorldApp {
         this.btnGpCalRange.textContent = '🔄 Calibrate Range';
         this.btnGpCalRange.classList.remove('recording');
         this.audio.playToggle(true);
+        this._saveAccountSettingsIfSignedIn();
         this._showGpCalHint('✅ Stick full-circle range calibration saved!');
       }
     });
@@ -916,23 +939,28 @@ class WalkTheWorldApp {
       }
       this._syncGamepadCalUI();
       this.audio.playToggle(false);
+      this._saveAccountSettingsIfSignedIn();
       this._showGpCalHint('↺ Controller calibration reset to factory defaults.');
     });
     this.sliderGpDeadzone?.addEventListener('input', () => {
       const pct = Math.max(0, Math.min(30, parseInt(this.sliderGpDeadzone.value, 10) || 0));
       this.gamepad.setDeadzone(pct / 100);
       this._syncGamepadCalUI();
+      this._saveAccountSettingsIfSignedIn();
     });
     this.sliderGpSens?.addEventListener('input', () => {
       const sens = Math.max(0.4, Math.min(2.5, parseFloat(this.sliderGpSens.value) || 1.0));
       this.gamepad.setLookSensitivity(sens);
       this._syncGamepadCalUI();
+      this._saveAccountSettingsIfSignedIn();
     });
     this.checkGpInvertY?.addEventListener('change', () => {
       this.gamepad.setInvertY(this.checkGpInvertY.checked);
+      this._saveAccountSettingsIfSignedIn();
     });
     this.selectGpThrottleMode?.addEventListener('change', () => {
       this.gamepad.setRadioThrottleMode(this.selectGpThrottleMode.value);
+      this._saveAccountSettingsIfSignedIn();
     });
     this._syncGamepadCalUI();
 
@@ -960,7 +988,9 @@ class WalkTheWorldApp {
       this.checkCountryBorders.checked = savedBorders;
       if (savedBorders) this.borders.setEnabled(true);
 
-      const savedGray = localStorage.getItem(STORAGE_KEYS.GRAY_ZONES) === '1';
+      const savedGray =
+        localStorage.getItem(STORAGE_KEYS.GRAY_ZONES) === '1' ||
+        new URLSearchParams(window.location.search).get('grayTest') === '1';
       if (this.checkGrayZones) this.checkGrayZones.checked = savedGray;
       if (savedGray) this.overlays.setGrayZonesEnabled(true);
 
@@ -970,6 +1000,9 @@ class WalkTheWorldApp {
         if (this.elAudioMuteLabel) this.elAudioMuteLabel.textContent = '🔇';
       }
     } catch {}
+
+    // Hydrate signed-in Google account UI, 3D avatar face photo & per-account saved settings immediately!
+    this._syncAuthUI(this.auth.getUser());
 
     // Events: Teleport Modal
     this.btnCloseTeleport.addEventListener('click', () => this.closeModals());
@@ -1181,12 +1214,12 @@ class WalkTheWorldApp {
   }
 
   /**
-   * Prompt browser for user's real-world GPS location on EVERY page open.
-   * Resolves to a location object when granted, or { refused: true } when denied/unavailable!
+   * Request user's real-world GPS location with automatic low-accuracy fallback on desktop timeout,
+   * distinguishing explicit browser denial (code 1) from gesture-required / slow fixes.
    */
-  _requestMandatoryLocation() {
+  _requestMandatoryLocation({ fromGesture = false } = {}) {
     if (!navigator.geolocation) {
-      return Promise.resolve({ refused: true });
+      return Promise.resolve({ refused: true, reason: 'unsupported' });
     }
 
     return new Promise((resolve) => {
@@ -1197,46 +1230,139 @@ class WalkTheWorldApp {
         resolve(val);
       };
 
-      navigator.geolocation.getCurrentPosition(
-        (pos) => {
-          done({
-            refused: false,
-            loc: {
-              name: 'My Location',
-              lat: pos.coords.latitude,
-              lon: pos.coords.longitude,
-              headingDeg: 0,
-              approxHeight: Number.isFinite(pos.coords.altitude) ? pos.coords.altitude : 20,
-            },
-          });
-        },
-        () => {
-          done({ refused: true });
-        },
-        { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }
-      );
+      const onSuccess = (pos) => {
+        done({
+          refused: false,
+          loc: {
+            name: 'My Location',
+            lat: pos.coords.latitude,
+            lon: pos.coords.longitude,
+            headingDeg: 0,
+            approxHeight: Number.isFinite(pos.coords.altitude) ? pos.coords.altitude : 20,
+          },
+        });
+      };
+
+      const onError = (err) => {
+        const code = err?.code || 0;
+        if (code === 1) {
+          // User explicitly blocked/refused browser location permission!
+          done({ refused: true, reason: 'denied' });
+          return;
+        }
+        // On desktop PCs without GPS, enableHighAccuracy:true can time out — immediately retry with Wi-Fi/network fix!
+        navigator.geolocation.getCurrentPosition(
+          onSuccess,
+          (err2) => {
+            done({
+              refused: true,
+              reason: err2?.code === 1 ? 'denied' : 'unavailable',
+            });
+          },
+          { enableHighAccuracy: false, timeout: 10000, maximumAge: 60000 }
+        );
+      };
+
+      navigator.geolocation.getCurrentPosition(onSuccess, onError, {
+        enableHighAccuracy: true,
+        timeout: fromGesture ? 12000 : 8000,
+        maximumAge: 0,
+      });
     });
   }
 
-  _showDoxGate(show) {
-    this.elDoxGateOverlay?.classList.toggle('hidden', !show);
+  /**
+   * Show or hide the mandatory location gate overlay:
+   *  - mode 'prompt': clean button so browsers requiring a click/tap ALWAYS pop the native location dialog!
+   *  - mode 'refused': full-screen "YOU MUST DOX YOURSELF TO PLAY WALK THE WORLD"
+   */
+  _showDoxGate(show, mode = 'refused', subText = '') {
+    if (!this.elDoxGateOverlay) return;
+    this.elDoxGateOverlay.classList.toggle('hidden', !show);
+    this.elDoxGateOverlay.classList.toggle('mode-prompt', mode === 'prompt');
     if (show) {
       this._setStatusToast(null);
       this.input?.setPaused(true);
+      if (this.elDoxGateHeading) {
+        this.elDoxGateHeading.textContent =
+          mode === 'prompt'
+            ? '📍 Share Your Location to Enter WalkTheWorld'
+            : 'YOU MUST DOX YOURSELF TO PLAY WALK THE WORLD';
+      }
+      if (this.elDoxGateSub) {
+        this.elDoxGateSub.textContent = subText || '';
+        this.elDoxGateSub.classList.toggle('hidden', !subText);
+      }
+      if (this.btnDoxRetry) {
+        this.btnDoxRetry.textContent =
+          mode === 'prompt' ? '📍 Allow Location & Spawn' : '📍 Share My Location';
+      }
     }
   }
 
-  async _retryMandatoryLocation() {
+  /**
+   * MUST stay synchronous before calling navigator.geolocation.getCurrentPosition() so
+   * Safari, iOS, Firefox & Chrome treat it as a trusted user gesture and pop the native dialog!
+   */
+  _triggerLocationPromptFromGesture() {
     if (this.hasStarted) return;
-    this._showDoxGate(false);
-    this._setStatusToast('📍 Requesting your location...', false);
-    const res = await this._requestMandatoryLocation();
-    if (res.refused || !res.loc) {
-      this._showDoxGate(true);
+    if (!navigator.geolocation) {
+      this._showDoxGate(true, 'refused', 'Geolocation is not supported by this browser.');
       return;
     }
-    this._enterWorld(res.loc, '3D World');
-    this._resolvePlaceLabel(res.loc.lat, res.loc.lon);
+
+    if (this.btnDoxRetry) this.btnDoxRetry.textContent = '📡 Waiting for browser location popup...';
+
+    const finishWithLoc = async (loc) => {
+      if (this.hasStarted) return;
+      this._showDoxGate(false);
+      this._setStatusToast('🌍 Spawning at your real location...', false);
+      if (this._tilesetReadyPromise) {
+        try { await this._tilesetReadyPromise; } catch {}
+      }
+      if (this.hasStarted) return;
+      if (this.world.mode === 'none') {
+        await this._launchDemoWorld();
+      } else {
+        this._enterWorld(loc, '3D World');
+        this._resolvePlaceLabel(loc.lat, loc.lon);
+      }
+    };
+
+    const handleDenied = (reason) => {
+      const hint =
+        reason === 'denied'
+          ? 'If no popup appeared, click the 🔒 / location icon in your browser address bar, set Location to Allow, and press Share My Location.'
+          : 'Could not detect your location. Enable Location Services and try again.';
+      this._showDoxGate(true, 'refused', hint);
+    };
+
+    const onSuccess = (pos) => {
+      finishWithLoc({
+        name: 'My Location',
+        lat: pos.coords.latitude,
+        lon: pos.coords.longitude,
+        headingDeg: 0,
+        approxHeight: Number.isFinite(pos.coords.altitude) ? pos.coords.altitude : 20,
+      });
+    };
+
+    // Called SYNCHRONOUSLY inside click handler -> guarantees native browser popup!
+    navigator.geolocation.getCurrentPosition(
+      onSuccess,
+      (err) => {
+        if (err?.code === 1) {
+          handleDenied('denied');
+          return;
+        }
+        navigator.geolocation.getCurrentPosition(
+          onSuccess,
+          (err2) => handleDenied(err2?.code === 1 ? 'denied' : 'unavailable'),
+          { enableHighAccuracy: false, timeout: 10000, maximumAge: 60000 }
+        );
+      },
+      { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 }
+    );
   }
 
   /**
@@ -1283,10 +1409,8 @@ class WalkTheWorldApp {
     this._showSetupError('');
     this._setStatusToast('📍 Allow location access to spawn at your real location...', false);
 
-    // Ask for the user's real location EVERY time WalkTheWorld opens (in parallel with 3D tileset init)
-    const locationPromise = this._requestMandatoryLocation();
-
-    try {
+    // Load Google Photorealistic 3D Tiles in background while requesting real location
+    this._tilesetReadyPromise = (async () => {
       if (this.activeTab === 'google' && this._resolvedGoogleKey) {
         const key = this._resolvedGoogleKey.trim();
         await this.world.loadGoogle3DTiles(key);
@@ -1296,11 +1420,55 @@ class WalkTheWorldApp {
         await this.world.loadGoogleViaCesiumIon(token);
         localStorage.setItem(STORAGE_KEYS.CESIUM_ION_TOKEN, token);
       }
+    })();
 
+    // Check browser geolocation permission state first so we give instant feedback!
+    let permState = 'prompt';
+    try {
+      if (navigator.permissions?.query) {
+        const st = await navigator.permissions.query({ name: 'geolocation' });
+        permState = st.state || 'prompt';
+      }
+    } catch {}
+
+    if (permState === 'denied') {
+      try { await this._tilesetReadyPromise; } catch {}
+      this._showDoxGate(
+        true,
+        'refused',
+        'Location is currently blocked in your browser — click the 🔒 / location icon in the address bar to Allow it, then click Share My Location.'
+      );
+      return;
+    }
+
+    // Attempt automatic native location popup immediately (works automatically on desktop Chrome/Edge & granted sessions).
+    // If browser suppresses auto-prompts until a user click (Safari/iOS/Firefox), show a clean one-tap prompt after 1.6 s!
+    let autoResolved = false;
+    const gesturePromptTimer = setTimeout(() => {
+      if (!autoResolved && !this.hasStarted) {
+        this._showDoxGate(
+          true,
+          'prompt',
+          'Tap the button below to trigger your browser’s location popup and spawn at your real location.'
+        );
+      }
+    }, permState === 'granted' ? 4500 : 1600);
+
+    const locationPromise = this._requestMandatoryLocation({ fromGesture: false });
+
+    try {
+      await this._tilesetReadyPromise;
       const locRes = await locationPromise;
+      autoResolved = true;
+      clearTimeout(gesturePromptTimer);
+      if (this.hasStarted) return;
+
       if (locRes.refused || !locRes.loc) {
-        // User refused location -> do NOT spawn player; show mandatory full-screen gate!
-        this._showDoxGate(true);
+        const hint =
+          locRes.reason === 'denied'
+            ? 'Location access was refused. Allow location in your browser to play.'
+            : 'Tap Share My Location to trigger your browser’s location popup.';
+        this._showDoxGate(true, locRes.reason === 'denied' ? 'refused' : 'prompt', hint);
         return;
       }
 
@@ -1309,10 +1477,13 @@ class WalkTheWorldApp {
       this._resolvePlaceLabel(locRes.loc.lat, locRes.loc.lon);
     } catch (err) {
       console.error(err);
+      autoResolved = true;
+      clearTimeout(gesturePromptTimer);
       this._setStatusToast(null);
+      if (this.hasStarted) return;
       const locRes = await locationPromise;
       if (locRes.refused || !locRes.loc) {
-        this._showDoxGate(true);
+        this._showDoxGate(true, 'refused');
         return;
       }
       await this._launchDemoWorld();
@@ -1500,6 +1671,107 @@ class WalkTheWorldApp {
     }
   }
 
+  _collectAllSettings() {
+    return {
+      speedMultiplier: this.player?.speedMultiplier ?? 1.0,
+      quality: this.world?.quality || 'auto',
+      fovDeg: this.world?.getFovDeg() ?? 90,
+      cloudTransparencyPct: this.weather?.cloudTransparencyPct ?? 60,
+      cloudPrecipColors: Boolean(this.weather?.showPrecipColors),
+      countryBorders: Boolean(this.borders?.enabled),
+      grayZones: Boolean(this.overlays?.grayZonesEnabled),
+      headBob: Boolean(this.player?.headBobEnabled),
+      forceTouch: Boolean(this.input?.forceTouch),
+      audioMuted: Boolean(this.audio?.muted),
+      viewMode: this.player?.viewMode === '1p' ? '1p' : '3p',
+      playerName: this.multiplayer?.hasCustomName ? this.multiplayer.playerName : '',
+      playerColor: this.multiplayer?.playerColor || '',
+      gamepadCal: this.gamepad?.cal ? JSON.parse(JSON.stringify(this.gamepad.cal)) : null,
+    };
+  }
+
+  _saveAccountSettingsIfSignedIn() {
+    if (this._applyingAccountSettings || !this.auth?.isSignedIn()) return;
+    this.auth.saveAccountSettings(this._collectAllSettings());
+  }
+
+  _applySavedSettings(s) {
+    if (!s || typeof s !== 'object') return;
+    this._applyingAccountSettings = true;
+    try {
+      if (Number.isFinite(s.speedMultiplier)) {
+        this.player.speedMultiplier = s.speedMultiplier;
+        if (this.selectSpeedMult) this.selectSpeedMult.value = String(s.speedMultiplier);
+      }
+      if (typeof s.quality === 'string' && s.quality) {
+        this.world.setQuality(s.quality);
+        if (this.selectQuality) this.selectQuality.value = s.quality;
+      }
+      if (Number.isFinite(s.fovDeg)) {
+        const deg = Math.max(45, Math.min(115, Math.round(s.fovDeg)));
+        this.world.setFov(deg);
+        if (this.sliderFov) this.sliderFov.value = String(deg);
+        if (this.elFovValue) this.elFovValue.textContent = `${deg}°`;
+        try { localStorage.setItem(STORAGE_KEYS.FOV, String(deg)); } catch {}
+      }
+      if (Number.isFinite(s.cloudTransparencyPct)) {
+        const pct = Math.max(0, Math.min(100, Math.round(s.cloudTransparencyPct)));
+        this.weather.setCloudTransparency(pct);
+        if (this.sliderCloudTransparency) this.sliderCloudTransparency.value = String(pct);
+        if (this.elCloudTransparencyValue) this.elCloudTransparencyValue.textContent = `${pct}%`;
+        try { localStorage.setItem(STORAGE_KEYS.CLOUD_TRANSPARENCY, String(pct)); } catch {}
+      }
+      if (typeof s.cloudPrecipColors === 'boolean') {
+        this.weather.setShowPrecipColors(s.cloudPrecipColors);
+        if (this.checkCloudPrecipColors) this.checkCloudPrecipColors.checked = s.cloudPrecipColors;
+        try { localStorage.setItem(STORAGE_KEYS.CLOUD_PRECIP_COLORS, s.cloudPrecipColors ? '1' : '0'); } catch {}
+      }
+      if (typeof s.countryBorders === 'boolean') {
+        this.borders.setEnabled(s.countryBorders);
+        if (this.checkCountryBorders) this.checkCountryBorders.checked = s.countryBorders;
+        try { localStorage.setItem(STORAGE_KEYS.COUNTRY_BORDERS, s.countryBorders ? '1' : '0'); } catch {}
+      }
+      if (typeof s.grayZones === 'boolean') {
+        const forceGrayTest = new URLSearchParams(window.location.search).get('grayTest') === '1';
+        const gz = forceGrayTest ? true : s.grayZones;
+        this.overlays.setGrayZonesEnabled(gz);
+        if (this.checkGrayZones) this.checkGrayZones.checked = gz;
+        try { localStorage.setItem(STORAGE_KEYS.GRAY_ZONES, gz ? '1' : '0'); } catch {}
+      }
+      if (typeof s.headBob === 'boolean') {
+        this.player.headBobEnabled = s.headBob;
+        if (this.checkHeadBob) this.checkHeadBob.checked = s.headBob;
+      }
+      if (typeof s.forceTouch === 'boolean') {
+        this.input.setForceTouch(s.forceTouch);
+        if (this.checkForceTouch) this.checkForceTouch.checked = s.forceTouch;
+      }
+      if (typeof s.audioMuted === 'boolean') {
+        this.audio.setMuted(s.audioMuted);
+        if (this.elAudioMuteLabel) this.elAudioMuteLabel.textContent = s.audioMuted ? '🔇' : '🔊';
+        try { localStorage.setItem(STORAGE_KEYS.AUDIO_MUTED, s.audioMuted ? '1' : '0'); } catch {}
+      }
+      if (s.viewMode === '1p' || s.viewMode === '3p') {
+        if (this.player.viewMode !== s.viewMode) {
+          this.player.toggleViewMode();
+        }
+        if (this.elViewModeLabel) this.elViewModeLabel.textContent = s.viewMode === '1p' ? '1P' : '3P';
+        if (this.btnViewMode) this.btnViewMode.classList.toggle('active', s.viewMode === '3p');
+      }
+      if (typeof s.playerColor === 'string' && s.playerColor) {
+        this.multiplayer.setProfile(s.playerName || '', s.playerColor);
+        if (!s.playerName) this.multiplayer.setSpawnCityName(this.currentPlaceName);
+      }
+      if (s.gamepadCal && typeof s.gamepadCal === 'object' && this.gamepad?.cal) {
+        Object.assign(this.gamepad.cal, s.gamepadCal);
+        this.gamepad._saveCalibration?.();
+        this._syncGamepadCalUI();
+      }
+    } finally {
+      this._applyingAccountSettings = false;
+    }
+  }
+
   _syncAuthUI(user) {
     const signedIn = Boolean(user);
     if (this.elAuthSignedOutBox) this.elAuthSignedOutBox.classList.toggle('hidden', signedIn);
@@ -1522,12 +1794,28 @@ class WalkTheWorldApp {
         }
       }
       if (this.elSettingsGoogleName) this.elSettingsGoogleName.textContent = user.name || 'Google Explorer';
-      if (this.elSettingsGoogleSub) this.elSettingsGoogleSub.textContent = user.email || 'Signed in with Google';
+      if (this.elSettingsGoogleSub) this.elSettingsGoogleSub.textContent = `${user.email || 'Signed in with Google'} · Settings auto-saved`;
       if (this.elSettingsGoogleAvatar) {
         this.elSettingsGoogleAvatar.src = user.picture || '';
         this.elSettingsGoogleAvatar.classList.toggle('hidden', !user.picture);
       }
       if (this.btnSettingsGoogleAction) this.btnSettingsGoogleAction.textContent = 'Sign Out';
+
+      // Project the player's Google profile picture right onto their 3D avatar's face (& sync to multiplayer!)
+      this.avatar?.setFacePhoto(user.picture || '');
+      this.multiplayer?.setAvatarPicture(user.picture || '');
+
+      // Auto-restore ALL saved settings for this Google account on sign-in / reload!
+      const acctId = user.sub || user.email || user.name || 'google';
+      if (this._lastHydratedAuthId !== acctId) {
+        this._lastHydratedAuthId = acctId;
+        const saved = this.auth.loadAccountSettings();
+        if (saved) {
+          this._applySavedSettings(saved);
+        } else {
+          this._saveAccountSettingsIfSignedIn();
+        }
+      }
 
       // Sync Google display name into Multiplayer if user hasn't manually typed a custom name
       if (!this.multiplayer?.hasCustomName && user.givenName) {
@@ -1536,13 +1824,16 @@ class WalkTheWorldApp {
         this._syncMultiplayerUI();
       }
     } else {
+      this._lastHydratedAuthId = null;
+      this.avatar?.setFacePhoto('');
+      this.multiplayer?.setAvatarPicture('');
       if (this.btnGoogleAuth) {
         this.btnGoogleAuth.title = 'Sign in with Google';
         this.btnGoogleAuth.classList.remove('active');
         this.btnGoogleAuth.innerHTML = '<span id="googleAuthBtnInner" class="google-g-badge">G</span>';
       }
       if (this.elSettingsGoogleName) this.elSettingsGoogleName.textContent = 'Not signed in';
-      if (this.elSettingsGoogleSub) this.elSettingsGoogleSub.textContent = 'Sign in with Google to sync your explorer profile';
+      if (this.elSettingsGoogleSub) this.elSettingsGoogleSub.textContent = 'Sign in with Google to auto-save settings & put your photo on your avatar face';
       if (this.elSettingsGoogleAvatar) this.elSettingsGoogleAvatar.classList.add('hidden');
       if (this.btnSettingsGoogleAction) this.btnSettingsGoogleAction.textContent = 'Sign in with Google';
     }
@@ -1869,6 +2160,7 @@ class WalkTheWorldApp {
       btn.addEventListener('click', () => {
         const typedName = this.multiplayer.hasCustomName ? this.inputPlayerName.value : '';
         this.multiplayer.setProfile(typedName, c.hex);
+        this._saveAccountSettingsIfSignedIn();
       });
       this.elMpSwatches.appendChild(btn);
     }
@@ -2226,6 +2518,7 @@ class WalkTheWorldApp {
     const mode = this.player.toggleViewMode();
     this.elViewModeLabel.textContent = mode === '1p' ? '1P' : '3P';
     this.btnViewMode.classList.toggle('active', mode === '3p');
+    this._saveAccountSettingsIfSignedIn();
   }
 
   _handleToggleFly() {

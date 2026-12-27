@@ -252,4 +252,39 @@ export class GoogleAuthManager {
     } catch {}
     this._saveUser(null);
   }
+
+  _getAccountSettingsKey() {
+    if (!this.user) return null;
+    const raw = (this.user.sub || this.user.email || '').trim().toLowerCase();
+    if (!raw) return null;
+    return `walktheworld_acct_settings_${raw.replace(/[^a-z0-9_@.-]/g, '_')}`;
+  }
+
+  /**
+   * Persist ALL user settings tied specifically to the signed-in Google account!
+   */
+  saveAccountSettings(settingsObj) {
+    const key = this._getAccountSettingsKey();
+    if (!key || !settingsObj) return false;
+    try {
+      localStorage.setItem(key, JSON.stringify({ ...settingsObj, updatedAt: Date.now() }));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Restore saved settings for the currently signed-in Google account (returns null if none).
+   */
+  loadAccountSettings() {
+    const key = this._getAccountSettingsKey();
+    if (!key) return null;
+    try {
+      const raw = localStorage.getItem(key);
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  }
 }

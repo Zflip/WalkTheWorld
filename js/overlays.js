@@ -423,6 +423,19 @@ export class PlanetaryOverlaysManager {
     this._camOriginScratch = new Cesium.Cartesian4();
     this._localRectScratch = new Cesium.Cartesian4(-180, -90, 360, 180);
     this._localParamsScratch = new Cesium.Cartesian4(0.65, 0.065, 0.0, 0.50);
+    this._obbCol0 = new Cesium.Cartesian3();
+    this._obbCol1 = new Cesium.Cartesian3();
+    this._obbCol2 = new Cesium.Cartesian3();
+    this._obbEnuScratch = new Cesium.Matrix4();
+    this._obbEast = new Cesium.Cartesian3();
+    this._obbNorth = new Cesium.Cartesian3();
+    this._obbUp = new Cesium.Cartesian3();
+
+    // Optional live tile diagnostic HUD (?tileDebug=1) for inspecting exact Cesium 3D vs 2D tile metrics in-game
+    const qs = new URLSearchParams(window.location.search);
+    this._tileDebugEnabled = qs.get('tileDebug') === '1';
+    this._tileDebugEl = null;
+    this._lastTileDebugMs = 0;
   }
 
   /**
@@ -826,86 +839,231 @@ export class PlanetaryOverlaysManager {
       const m = c._model;
       const assetCopy =
         m?._sceneGraph?._components?.asset?.copyright ||
-        m?.gltf?.asset?.copyright ||
         m?._loader?._gltfJson?.asset?.copyright ||
+        m?._loader?.gltfJson?.asset?.copyright ||
+        m?._loader?._gltf?.asset?.copyright ||
+        m?.gltf?.asset?.copyright ||
+        m?._gltf?.asset?.copyright ||
         c._gltf?.asset?.copyright ||
+        m?._credit?.html ||
+        m?.credit?.html ||
         '';
       if (assetCopy) return String(assetCopy);
-      // Fallback: check tile credit strings attached by CesiumJS
-      const credits = tile._credits || c._credits;
+      // Fallback: check tile credit strings attached by CesiumJS 1.128
+      const credits = tile._credits || c._credits || tile.content?._credits;
       if (Array.isArray(credits) && credits.length > 0) {
-        return credits.map((cr) => cr?.html || cr?.text || '').join(' ');
+        return credits.map((cr) => cr?.html || cr?.text || '').filter(Boolean).join(' ');
       }
+      const extrasCopy = tile?.extras?.copyright || tile?._header?.extras?.copyright;
+      if (extrasCopy) return String(extrasCopy);
     } catch {}
     return '';
   }
 
   /**
+   * Extract exact 2D oriented bounding box (OBB) footprint vectors in local ENU meters
+   * plus vertical half-height (meters) from a Google Photorealistic 3D Tile.
+   */
+  _extractTileObb(tile) {
+    const sphere = tile?.boundingSphere;
+    if (!sphere || !sphere.center) return null;
+    const rM = sphere.radius;
+    if (!Number.isFinite(rM) || rM < 4 || rM > 2200) return null;
+
+    const obb = tile.boundingVolume?.boundingVolume;
+    if (obb && obb.center && obb.halfAxes) {
+      Cesium.Transforms.eastNorthUpToFixedFrame(obb.center, Cesium.Ellipsoid.WGS84, this._obbEnuScratch);
+      Cesium.Matrix4.getColumn(this._obbEnuScratch, 0, this._obbEast);
+      Cesium.Matrix4.getColumn(this._obbEnuScratch, 1, this._obbNorth);
+      Cesium.Matrix4.getColumn(this._obbEnuScratch, 2, this._obbUp);
+
+      Cesium.Matrix3.getColumn(obb.halfAxes, 0, this._obbCol0);
+      Cesium.Matrix3.getColumn(obb.halfAxes, 1, this._obbCol1);
+      Cesium.Matrix3.getColumn(obb.halfAxes, 2, this._obbCol2);
+
+      const cols = [this._obbCol0, this._obbCol1, this._obbCol2];
+      // Identify which OBB axis is most aligned with local Up (vertical thickness!)
+      let vIdx = 0;
+      let maxUpAlign = -1;
+      for (let i = 0; i < 3; i++) {
+        const len = Cesium.Cartesian3.magnitude(cols[i]) || 1e-6;
+        const align = Math.abs(Cesium.Cartesian3.dot(cols[i], this._obbUp)) / len;
+        if (align > maxUpAlign) {
+          maxUpAlign = align;
+          vIdx = i;
+        }
+      }
+      const hIdxA = (vIdx + 1) % 3;
+      const hIdxB = (vIdx + 2) % 3;
+
+      const aE = Cesium.Cartesian3.dot(cols[hIdxA], this._obbEast);
+      const aN = Cesium.Cartesian3.dot(cols[hIdxA], this._obbNorth);
+      const bE = Cesium.Cartesian3.dot(cols[hIdxB], this._obbEast);
+      const bN = Cesium.Cartesian3.dot(cols[hIdxB], this._obbNorth);
+      const det = aE * bN - aN * bE;
+      const vertHalfM =
+        Math.abs(Cesium.Cartesian3.dot(cols[0], this._obbUp)) +
+        Math.abs(Cesium.Cartesian3.dot(cols[1], this._obbUp)) +
+        Math.abs(Cesium.Cartesian3.dot(cols[2], this._obbUp));
+
+      if (Math.abs(det) > 25) {
+        return {
+          center: obb.center,
+          rM,
+          aE, aN, bE, bN, det,
+          horizAreaM2: Math.max(100, 4 * Math.abs(det)),
+          vertHalfM,
+          extE: Math.abs(aE) + Math.abs(bE),
+          extN: Math.abs(aN) + Math.abs(bN),
+        };
+      }
+    }
+
+    // Fallback square from boundingSphere if tile uses BoundingSphere instead of OBB
+    const side = rM * 0.72;
+    return {
+      center: sphere.center,
+      rM,
+      aE: side, aN: 0, bE: 0, bN: side, det: side * side,
+      horizAreaM2: Math.max(100, 4 * side * side),
+      vertHalfM: rM * 0.15,
+      extE: side,
+      extN: side,
+    };
+  }
+
+  /**
    * Inspect a loaded Google Photorealistic 3D Tile and classify whether Google actually
    * streamed a 3D photogrammetry mesh (houses/buildings/trees) vs a flat 2D satellite DEM tile!
-   * Uses Google's own tile copyright metadata + leaf geometricError + triangle density.
    */
-  _classifyGoogleTile(tile) {
-    if (!tile || !tile.content || !tile.content.ready) return;
-    const sphere = tile.boundingSphere;
-    if (!sphere || !sphere.center) return;
-    const rM = sphere.radius;
-    if (!Number.isFinite(rM) || rM < 5 || rM > 1400) return;
+  _evaluateTileMetrics(tile) {
+    if (!tile || !tile.content || !tile.content.ready) return null;
+    const obb = this._extractTileObb(tile);
+    if (!obb) return null;
 
     const tris = tile.content.trianglesLength || 0;
     const geomBytes = tile.content.geometryByteLength || 0;
     const texBytes = Math.max(1, tile.content.texturesByteLength || 1);
-    const areaM2 = Math.PI * rM * rM;
-    const triDensity = tris / areaM2;
-    const geomPerM2 = geomBytes / areaM2;
-    const geomToTex = geomBytes / texBytes;
+    const triDensity = tris / obb.horizAreaM2;
+    const geomPerM2 = geomBytes / obb.horizAreaM2;
     const ge = Number.isFinite(tile.geometricError) ? tile.geometricError : 99;
-    const isLeaf = !tile.children || tile.children.length === 0 || ge <= 4.5;
+    const kids = Array.isArray(tile.children) ? tile.children.length : 0;
+    const isLeaf = kids === 0 || ge <= 4.5;
 
     // Signal 1: Google's exact per-tile copyright attribution (highest accuracy!)
     const copyStr = this._getTileCopyright(tile);
     const has2DVendor = Boolean(copyStr && VENDOR_2D_REGEX.test(copyStr));
     const isPureGoogle3DCopy = Boolean(copyStr && /google/i.test(copyStr) && !has2DVendor);
 
-    // Signal 2: Real 3D photogrammetry tiles refine to small geometricError (<= 3.0 m) & richer geometry
-    // (lowered density threshold so suburban houses, parks & rural 3D villages are NEVER misclassified as 2D!)
-    const is3D =
-      (!has2DVendor && rM <= 550 && (isPureGoogle3DCopy || ge <= 2.8 || triDensity >= 0.016 || geomPerM2 >= 1.15 || (ge <= 3.6 && geomToTex >= 0.19)));
+    // Signal 2: Real 3D photogrammetry vs flat 2D satellite DEM geometry complexity
+    // (2D satellite tiles carry a vendor copyright OR have very low triangle/geometry density per m²!)
+    let cls = 'unknown';
+    if (has2DVendor) {
+      cls = '2D';
+    } else if (isPureGoogle3DCopy && obb.rM <= 850) {
+      cls = '3D';
+    } else if (obb.rM <= 650 && (triDensity >= 0.055 || geomPerM2 >= 3.2 || (obb.vertHalfM >= 8.0 && triDensity >= 0.025))) {
+      cls = '3D';
+    } else if (isLeaf && obb.rM <= 1600 && triDensity < 0.028 && geomPerM2 < 1.8) {
+      cls = '2D';
+    }
 
-    // Only mark strictly 2D when Google explicitly attributes a 2D satellite vendor OR a coarse flat leaf tile
-    const is2D =
-      !is3D &&
-      (has2DVendor || (isLeaf && ge >= 4.2 && triDensity < 0.014 && geomPerM2 < 0.95));
+    return { obb, tris, geomBytes, texBytes, triDensity, geomPerM2, ge, kids, copyStr, cls };
+  }
 
-    if (!is3D && !is2D) return;
+  _classifyGoogleTile(tile) {
+    const info = this._evaluateTileMetrics(tile);
+    if (!info || info.cls === 'unknown') return;
 
-    const carto = Cesium.Cartographic.fromCartesian(sphere.center, Cesium.Ellipsoid.WGS84, this._tileCartoScratch);
+    const is3D = info.cls === '3D';
+    const obb = info.obb;
+    const carto = Cesium.Cartographic.fromCartesian(obb.center, Cesium.Ellipsoid.WGS84, this._tileCartoScratch);
     if (!carto) return;
     const latDeg = Cesium.Math.toDegrees(carto.latitude);
     const lonDeg = Cesium.Math.toDegrees(carto.longitude);
 
-    // Quantize to ~35 m spatial cells so street-level boundaries stay razor-sharp without unbounded growth
-    const qLat = Math.round(latDeg * 3200);
-    const qLon = Math.round(lonDeg * 3200);
+    // Quantize to ~25 m spatial cells so street-level OBB boundaries stay razor-sharp!
+    const qLat = Math.round(latDeg * 4400);
+    const qLon = Math.round(lonDeg * 4400);
     const key = `${qLat}_${qLon}`;
     const prev = this._observedTiles.get(key);
-    // Real 3D tile always beats coarser 2D tile; finer smaller-radius tile overrides coarser parent tile
-    if (prev && prev.is3D && !is3D && prev.rM < rM) return;
-    if (prev && prev.rM < rM * 0.85 && prev.is3D === is3D) return;
+    // Finer smaller-radius tile always overrides coarser parent tile cleanly
+    if (prev && prev.rM < obb.rM * 0.85) return;
 
     this._observedTiles.set(key, {
       lat: latDeg,
       lon: lonDeg,
-      rM,
+      rM: obb.rM,
+      aE: obb.aE,
+      aN: obb.aN,
+      bE: obb.bE,
+      bN: obb.bN,
+      det: obb.det,
+      extE: obb.extE,
+      extN: obb.extN,
       is3D,
       ts: performance.now(),
     });
     this._observedDirty = true;
 
-    if (this._observedTiles.size > 2000) {
+    if (this._observedTiles.size > 2400) {
       const oldestKey = this._observedTiles.keys().next().value;
       this._observedTiles.delete(oldestKey);
     }
+  }
+
+  _updateTileDebugOverlay(camLatDeg, camLonDeg, camAltM) {
+    if (!this._tileDebugEnabled) return;
+    const now = performance.now();
+    if (now - this._lastTileDebugMs < 500) return;
+    this._lastTileDebugMs = now;
+
+    if (!this._tileDebugEl) {
+      const el = document.createElement('pre');
+      el.id = 'tileDebugBox';
+      el.style.cssText =
+        'position:fixed;left:10px;bottom:56px;z-index:9998;max-width:740px;max-height:360px;overflow:auto;' +
+        'margin:0;padding:8px 10px;border-radius:8px;background:rgba(5,10,20,0.88);color:#e2e8f0;' +
+        'font:11px/1.35 ui-monospace,Consolas,monospace;border:1px solid rgba(56,189,248,0.5);pointer-events:none;white-space:pre;';
+      document.body.appendChild(el);
+      this._tileDebugEl = el;
+    }
+
+    const ts = this.world?.googleTileset;
+    const selected = Array.isArray(ts?._selectedTiles) ? ts._selectedTiles : [];
+    let c3 = 0, c2 = 0;
+    for (const v of this._observedTiles.values()) {
+      if (v.is3D) c3++; else c2++;
+    }
+
+    const rows = [];
+    let firstKeyDump = '';
+    for (let i = 0; i < selected.length; i++) {
+      const t = selected[i];
+      const info = this._evaluateTileMetrics(t);
+      if (!info) continue;
+      if (!firstKeyDump && !info.copyStr && t.content?._model) {
+        const m = t.content._model;
+        const mKeys = Object.keys(m).slice(0, 14).join(',');
+        const lKeys = m._loader ? Object.keys(m._loader).slice(0, 10).join(',') : 'none';
+        const cKeys = Object.keys(t.content).slice(0, 12).join(',');
+        firstKeyDump = `mKeys=[${mKeys}] lKeys=[${lKeys}] cKeys=[${cKeys}]`;
+      }
+      rows.push(info);
+    }
+    rows.sort((a, b) => a.obb.rM - b.obb.rM);
+
+    const lines = [
+      `TILE DEBUG | cam=(${camLatDeg.toFixed(5)}, ${camLonDeg.toFixed(5)}) alt=${Math.round(camAltM)}m | GZ=${this.grayZonesEnabled ? 'ON' : 'OFF'} | sel=${selected.length} obs3D=${c3} obs2D=${c2}`,
+    ];
+    if (firstKeyDump) lines.push(firstKeyDump);
+    for (const r of rows.slice(0, 14)) {
+      const copyShort = (r.copyStr || '-').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').slice(0, 44);
+      lines.push(
+        `${r.cls.padEnd(3)} r=${String(Math.round(r.obb.rM)).padStart(4)}m ge=${r.ge.toFixed(2).padStart(5)} tris=${String(r.tris).padStart(5)} td=${r.triDensity.toFixed(4)} gM2=${r.geomPerM2.toFixed(2).padStart(5)} vH=${r.obb.vertHalfM.toFixed(1).padStart(5)}m k=${r.kids} | ${copyShort}`
+      );
+    }
+    this._tileDebugEl.textContent = lines.join('\n');
   }
 
   _hookTilesetObserver() {
@@ -1008,10 +1166,10 @@ export class PlanetaryOverlaysManager {
     this._hookTilesetObserver();
     this._scanVisibleTileset(latDeg, lonDeg);
 
-    // Tier 2 (< 2.5 km, human/street scale!): +/-2.2 km box (~17 m/texel!)
-    // Tier 1 (2.5..22 km, city scale!): +/-10 km box (~78 m/texel!)
+    // Tier 2 (< 2.5 km, human/street scale!): +/-1.6 km box (~12.5 m/texel!)
+    // Tier 1 (2.5..22 km, city scale!): +/-8.5 km box (~66 m/texel!)
     const tier = camAltM < 2500 ? 2 : 1;
-    const halfM = tier === 2 ? 2200 : 10000;
+    const halfM = tier === 2 ? 1600 : 8500;
     const halfLat = halfM / 111320;
     const cosLat = Math.max(0.25, Math.cos(camCarto.latitude));
     const halfLon = halfM / (111320 * cosLat);
@@ -1078,9 +1236,8 @@ export class PlanetaryOverlaysManager {
       }
     }
 
-    // 2. Stamp LIVE observed Google 3D Tiles:
-    //    Stamp 2D satellite tiles FIRST, then real 3D photogrammetry tiles SECOND (with generous radius)
-    //    so real 3D houses/buildings NEVER get swallowed into a Gray Zone!
+    // 2. Stamp LIVE observed Google 3D Tiles using their EXACT 2D oriented bounding box (OBB) footprints!
+    //    Sort coarsest -> finest so finer street-level tiles cleanly override coarser parent tiles right on the 2D/3D seam!
     const localObs = [];
     for (const obs of this._observedTiles.values()) {
       if (Math.abs(obs.lat - latDeg) > halfLat + 0.025) continue;
@@ -1089,7 +1246,12 @@ export class PlanetaryOverlaysManager {
       if (dl > spanLon + 0.05) continue;
       localObs.push(obs);
     }
-    localObs.sort((a, b) => (a.is3D === b.is3D ? b.rM - a.rM : a.is3D ? 1 : -1));
+    localObs.sort((a, b) => b.rM - a.rM);
+
+    const bestRadGrid = new Float32Array(sz * sz);
+    bestRadGrid.fill(1e9);
+    const metersPerLat = 111320;
+    const metersPerLon = 111320 * cosLat;
 
     for (let i = 0; i < localObs.length; i++) {
       const obs = localObs[i];
@@ -1097,21 +1259,40 @@ export class PlanetaryOverlaysManager {
       if (dl < 0) dl += 360;
       const cx = (dl / spanLon) * sz;
       const cy = ((obs.lat - minLat) / spanLat) * sz;
-      const radMult = obs.is3D ? 1.18 : 0.92;
-      const radPx = Math.max(1.8, ((obs.rM * radMult) / (halfM * 2)) * sz);
-      const r2 = radPx * radPx;
-      const x0 = Math.max(0, Math.floor(cx - radPx));
-      const x1 = Math.min(sz - 1, Math.ceil(cx + radPx));
-      const y0 = Math.max(0, Math.floor(cy - radPx));
-      const y1 = Math.min(sz - 1, Math.ceil(cy + radPx));
+
+      const extE = (obs.extE || obs.rM * 0.72) * 1.04;
+      const extN = (obs.extN || obs.rM * 0.72) * 1.04;
+      const rxPx = Math.max(1.5, (extE / (halfM * 2)) * sz);
+      const ryPx = Math.max(1.5, (extN / (halfM * 2)) * sz);
+
+      const x0 = Math.max(0, Math.floor(cx - rxPx));
+      const x1 = Math.min(sz - 1, Math.ceil(cx + rxPx));
+      const y0 = Math.max(0, Math.floor(cy - ryPx));
+      const y1 = Math.min(sz - 1, Math.ceil(cy + ryPx));
+      const invDet = 1.0 / (obs.det || 1.0);
       const val = obs.is3D ? 0 : 1;
+
       for (let py = y0; py <= y1; py++) {
-        const dy = py + 0.5 - cy;
+        const gLat = minLat + ((py + 0.5) / sz) * spanLat;
+        const dN = (gLat - obs.lat) * metersPerLat;
         const rowOff = py * sz;
         for (let px = x0; px <= x1; px++) {
-          const dx = px + 0.5 - cx;
-          if (dx * dx + dy * dy <= r2) {
-            isGrayGrid[rowOff + px] = val;
+          let gLon = minLon + ((px + 0.5) / sz) * spanLon;
+          if (gLon > 180) gLon -= 360;
+          let dLonDeg = gLon - obs.lon;
+          if (dLonDeg > 180) dLonDeg -= 360;
+          if (dLonDeg < -180) dLonDeg += 360;
+          const dE = dLonDeg * metersPerLon;
+
+          // Solve u * (aE, aN) + v * (bE, bN) = (dE, dN) -> exact OBB rectangular footprint!
+          const u = (dE * obs.bN - dN * obs.bE) * invDet;
+          const v = (obs.aE * dN - obs.aN * dE) * invDet;
+          if (Math.abs(u) <= 1.04 && Math.abs(v) <= 1.04) {
+            const idx = rowOff + px;
+            if (obs.rM <= bestRadGrid[idx] * 1.05) {
+              bestRadGrid[idx] = obs.rM;
+              isGrayGrid[idx] = val;
+            }
           }
         }
       }
@@ -1279,6 +1460,14 @@ export class PlanetaryOverlaysManager {
       this._localParamsScratch.z = useLocalTangent;
       this._localParamsScratch.w = fillAlpha;
       shader.setUniform('u_gzLocalParams', this._localParamsScratch);
+
+      if (this._tileDebugEnabled && camCarto) {
+        this._updateTileDebugOverlay(
+          Cesium.Math.toDegrees(camCarto.latitude),
+          Cesium.Math.toDegrees(camCarto.longitude),
+          camAltM
+        );
+      }
 
       if (useLocalTangent > 0.5) {
         const camPos = this.viewer.camera.positionWC;
