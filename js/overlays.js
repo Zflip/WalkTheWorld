@@ -828,48 +828,37 @@ export class PlanetaryOverlaysManager {
   }
 
   /**
-   * Extract Google's own per-tile copyright attribution string from loaded glTF/3DTiles content.
-   * In CesiumJS 1.128, glTF `asset.copyright` is parsed into `components.asset.credits` (Credit[]).
-   * Real 3D photogrammetry tiles are credited exclusively to "Google", whereas 2D-only satellite
-   * tiles carry vendor attributions ("Airbus", "Maxar", "Landsat / Copernicus", "Vexcel", etc.)!
+   * Extract Google's EXACT per-tile glTF `asset.copyright` credits ONLY!
+   * CRITICAL: NEVER read `tile._credits` or `tile.content._credits`, because Cesium Ion / Google 3D Tiles
+   * attaches the global root attribution ("Data SIO, NOAA, U.S. Navy, NGA, GEBCO") to `tile._credits` on
+   * every tile worldwide!
+   * In CesiumJS 1.128, a tile's OWN glTF copyright lives strictly in:
+   *   `tile.content._model._sceneGraph._components.asset.credits` (or `_loader._components.asset.credits`):
+   *   - Real 3D Photogrammetry tile -> strictly `["Google"]` (no 2D satellite vendors!)
+   *   - 2D Satellite / DEM tile     -> includes vendor credit (e.g. `"Airbus"`, `"Maxar"`, `"Landsat / Copernicus"`, `"Vexcel"`, etc.)!
    */
   _getTileCopyright(tile) {
     try {
-      const c = tile?.content;
-      if (!c) return '';
-      const m = c._model;
-      const parts = [];
-      const pushCredits = (arr) => {
-        if (!Array.isArray(arr)) return;
+      const m = tile?.content?._model;
+      if (!m) return '';
+      const arr =
+        m._sceneGraph?._components?.asset?.credits ||
+        m._loader?._components?.asset?.credits;
+      if (Array.isArray(arr) && arr.length > 0) {
+        const out = [];
         for (let i = 0; i < arr.length; i++) {
           const cr = arr[i];
-          const txt = cr?.html || cr?.text || (typeof cr === 'string' ? cr : '');
-          if (txt) parts.push(txt);
+          const txt = String(cr?.html || cr?.text || (typeof cr === 'string' ? cr : '')).trim();
+          if (txt) out.push(txt);
         }
-      };
-
-      // Primary CesiumJS 1.128 glTF asset credits paths!
-      pushCredits(m?._sceneGraph?._components?.asset?.credits);
-      pushCredits(m?._loader?._components?.asset?.credits);
-      pushCredits(m?._credits);
-      pushCredits(c._credits);
-      pushCredits(tile._credits);
-
-      const directCopy =
-        m?._sceneGraph?._components?.asset?.copyright ||
-        m?._loader?._components?.asset?.copyright ||
-        m?._loader?._gltfJson?.asset?.copyright ||
-        m?._loader?.gltfJson?.asset?.copyright ||
-        m?._credit?.html ||
-        m?.credit?.html ||
-        c._credit?.html ||
-        tile?.extras?.copyright ||
-        '';
-      if (directCopy) parts.push(String(directCopy));
-
-      if (parts.length > 0) {
-        return parts.join('; ');
+        if (out.length > 0) return out.join('; ');
       }
+      const direct =
+        m._sceneGraph?._components?.asset?.copyright ||
+        m._loader?._components?.asset?.copyright ||
+        m._loader?._gltfJson?.asset?.copyright ||
+        '';
+      return direct ? String(direct).trim() : '';
     } catch {}
     return '';
   }
@@ -964,24 +953,31 @@ export class PlanetaryOverlaysManager {
     const kids = Array.isArray(tile.children) ? tile.children.length : 0;
     const isLeaf = kids === 0 || ge <= 4.5;
 
-    // Signal 1: Google's exact per-tile copyright attribution (highest accuracy!)
-    // Real 3D photogrammetry tiles have ONLY "Google" (no 2D satellite/aerial imagery vendors).
+    // Signal 1: Google's exact per-tile glTF `asset.credits` (100% ground-truth from Google's 3D Tiles server!)
+    //   - Real 3D photogrammetry tiles carry ONLY "Google" (zero 2D imagery vendor names!)
+    //   - 2D satellite DEM tiles carry imagery vendor names ("Airbus", "Maxar", "Landsat / Copernicus", "Vexcel", etc.)
     const copyStr = this._getTileCopyright(tile);
     const has2DVendor = Boolean(copyStr && VENDOR_2D_REGEX.test(copyStr));
-    const isPureGoogle3DCopy = Boolean(copyStr && /google/i.test(copyStr) && !has2DVendor);
+    // Also detect any non-Google vendor string (e.g., regional ortho vendors) on per-tile asset.credits!
+    const creditTokens = copyStr
+      ? copyStr.split(/[;,]+/).map((s) => s.replace(/<[^>]+>/g, '').trim()).filter(Boolean)
+      : [];
+    const hasOnlyGoogleCredit =
+      creditTokens.length > 0 && creditTokens.every((tok) => /^google$/i.test(tok));
+    const hasOtherVendorCredit =
+      creditTokens.length > 0 && creditTokens.some((tok) => !/^google$/i.test(tok));
 
-    // Signal 2: Real 3D photogrammetry vs 2D satellite DEM geometry complexity!
-    // Live verified on Google Photorealistic 3D Tiles:
-    //   - 2D satellite DEM leaf tiles stop refining at ge ≈ 2.01 m with tris = 32..270 (td <= 0.24, gM2 <= 3.85)
-    //   - Real 3D photogrammetry tiles refine below ge < 1.45 m OR have dense 3D meshes (td >= 0.48, gM2 >= 6.5)!
+    // Signal 2: Geometry complexity fallback (only if a tile lacks glTF asset.credits):
+    //   - 2D satellite DEM leaf tiles stop at ge ≈ 2.01 m with td <= 0.24, gM2 <= 3.85
+    //   - Real 3D photogrammetry tiles have td >= 0.48 or gM2 >= 6.5 or ge < 1.45
     let cls = 'unknown';
-    if (has2DVendor) {
+    if (has2DVendor || hasOtherVendorCredit) {
       cls = '2D';
-    } else if (isPureGoogle3DCopy && (obb.rM <= 850 || ge <= 2.5)) {
+    } else if (hasOnlyGoogleCredit && obb.rM <= 1400) {
       cls = '3D';
-    } else if (obb.rM <= 650 && (ge < 1.45 || triDensity >= 0.48 || geomPerM2 >= 6.5)) {
+    } else if (!copyStr && obb.rM <= 650 && (ge < 1.45 || triDensity >= 0.48 || geomPerM2 >= 6.5)) {
       cls = '3D';
-    } else if (isLeaf && obb.rM <= 1600 && ge >= 1.75 && triDensity < 0.38 && geomPerM2 < 5.5) {
+    } else if (!copyStr && isLeaf && obb.rM <= 1600 && ge >= 1.75 && triDensity < 0.38 && geomPerM2 < 5.5) {
       cls = '2D';
     }
 
@@ -1183,10 +1179,13 @@ export class PlanetaryOverlaysManager {
     this._hookTilesetObserver();
     this._scanVisibleTileset(latDeg, lonDeg);
 
-    // Tier 2 (< 2.5 km, human/street scale!): +/-1.6 km box (~12.5 m/texel!)
-    // Tier 1 (2.5..22 km, city scale!): +/-8.5 km box (~66 m/texel!)
-    const tier = camAltM < 2500 ? 2 : 1;
-    const halfM = tier === 2 ? 1600 : 8500;
+    // 3 adaptive altitude tiers so the exact 2D-to-3D border stays razor-sharp at human scale
+    // AND covers the full visible horizon at aerial / city-edge scale!
+    //   Tier 3 (< 350 m, human/street scale): +/-1.4 km box (~11 m/texel!)
+    //   Tier 2 (350 m .. 2.5 km, aerial edge): +/-4.5 km box (~35 m/texel!)
+    //   Tier 1 (2.5 .. 22 km, metro scale):    +/-11 km box (~86 m/texel!)
+    const tier = camAltM < 350 ? 3 : camAltM < 2500 ? 2 : 1;
+    const halfM = tier === 3 ? 1400 : tier === 2 ? 4500 : 11000;
     const halfLat = halfM / 111320;
     const cosLat = Math.max(0.25, Math.cos(camCarto.latitude));
     const halfLon = halfM / (111320 * cosLat);
@@ -1400,8 +1399,8 @@ export class PlanetaryOverlaysManager {
     chamfer(dIn);
 
     // 4. Encode continuous smooth Signed Distance (degrees) into Dual-Range RGBA TextureUniform!
-    const coarseRange = tier === 2 ? 0.018 : 0.085;
-    const fineRange = tier === 2 ? 0.0022 : 0.010;
+    const coarseRange = tier === 3 ? 0.015 : tier === 2 ? 0.042 : 0.095;
+    const fineRange = tier === 3 ? 0.0018 : tier === 2 ? 0.0048 : 0.011;
     const inv2Coarse = 1.0 / (coarseRange * 2.0);
     const inv2Fine = 1.0 / (fineRange * 2.0);
     const rgba = new Uint8Array(sz * sz * 4);
