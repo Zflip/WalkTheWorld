@@ -12,7 +12,7 @@
 
   <!-- CesiumJS 1.128.0 CDN (Official Google Photorealistic 3D Tiles support) -->
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/cesium@1.128.0/Build/Cesium/Widgets/widgets.css" />
-  <link rel="stylesheet" href="./styles.css?v=67" />
+  <link rel="stylesheet" href="./styles.css?v=68" />
 </head>
 <body>
   <!-- Live Phone Rear Camera Feed (shown behind 50% transparent 3D world in AR Mode) -->
@@ -511,6 +511,83 @@
             <input id="checkForceTouch" type="checkbox" />
           </label>
         </div>
+
+        <hr class="divider" />
+
+        <!-- Full-Game Controller Support & Interactive Stick Calibration -->
+        <div class="gp-section">
+          <div class="gp-header">
+            <h3 class="section-title" style="margin:0;">🎮 Controller &amp; Stick Calibration</h3>
+            <span id="gpStatusBadge" class="gp-status-badge">⚪ Press any controller button...</span>
+          </div>
+
+          <div class="gp-sticks-row">
+            <div class="gp-stick-col">
+              <div class="gp-stick-pad" aria-label="Left stick live monitor">
+                <div class="gp-cross-h"></div>
+                <div class="gp-cross-v"></div>
+                <div id="gpDzRingL" class="gp-dz-ring"></div>
+                <div id="gpDotL" class="gp-dot"></div>
+              </div>
+              <small class="gp-stick-title">Left Stick (Move / Thr)</small>
+              <code id="gpReadoutL" class="gp-readout">X 0.00 · Y 0.00</code>
+            </div>
+
+            <div class="gp-stick-col">
+              <div class="gp-stick-pad" aria-label="Right stick live monitor">
+                <div class="gp-cross-h"></div>
+                <div class="gp-cross-v"></div>
+                <div id="gpDzRingR" class="gp-dz-ring"></div>
+                <div id="gpDotR" class="gp-dot"></div>
+              </div>
+              <small class="gp-stick-title">Right Stick (Look / Pitch)</small>
+              <code id="gpReadoutR" class="gp-readout">X 0.00 · Y 0.00</code>
+            </div>
+          </div>
+
+          <div class="gp-actions">
+            <button id="btnGpRecenter" class="btn-ghost-pill" type="button">🎯 Recenter Sticks</button>
+            <button id="btnGpCalRange" class="btn-ghost-pill" type="button">🔄 Calibrate Range</button>
+            <button id="btnGpReset" class="btn-ghost-pill" type="button">↺ Reset</button>
+          </div>
+          <div id="gpCalHint" class="gp-cal-hint hidden"></div>
+
+          <div class="settings-grid" style="margin-top:10px;">
+            <label class="setting-item">
+              <span class="setting-slider-label">
+                <span>Stick Deadzone</span>
+                <strong id="gpDeadzoneVal">8%</strong>
+              </span>
+              <input id="sliderGpDeadzone" class="range-input" type="range" min="0" max="30" step="1" value="8" />
+            </label>
+
+            <label class="setting-item">
+              <span class="setting-slider-label">
+                <span>Controller Look Sensitivity</span>
+                <strong id="gpSensVal">1.0×</strong>
+              </span>
+              <input id="sliderGpSens" class="range-input" type="range" min="0.4" max="2.5" step="0.1" value="1.0" />
+            </label>
+
+            <label class="setting-item setting-toggle">
+              <span>Invert Controller Look Y</span>
+              <input id="checkGpInvertY" type="checkbox" />
+            </label>
+
+            <label class="setting-item">
+              <span>FPV Drone Throttle Axis</span>
+              <select id="selectGpThrottleMode" class="select-input">
+                <option value="auto" selected>Auto-Detect (Radio vs Gamepad)</option>
+                <option value="radio">FPV Radio (Uncentered 0–100%)</option>
+                <option value="gamepad">Gamepad (Spring-Centered)</option>
+              </select>
+            </label>
+          </div>
+
+          <p class="gp-controls-legend">
+            <strong>Controls:</strong> L-Stick Move/Steer · R-Stick Look · <b>A</b> Jump/Drift · <b>B</b> Crouch · <b>RT</b> Fire/Gas · <b>LT</b> Block/Brake · <b>RB</b> Kick · <b>X</b> Reload · <b>Y</b> Car/Boat · <b>LB</b> Fly · <b>L3</b> Run · <b>R3</b> 1P/3P · <b>D-Pad</b> Size &amp; Weapons · <b>Start</b> FPV Drone
+          </p>
+        </div>
       </div>
 
       <div class="setup-footer">
@@ -669,6 +746,6 @@
   <!-- CesiumJS Global Script -->
   <script src="https://cdn.jsdelivr.net/npm/cesium@1.128.0/Build/Cesium/Cesium.js"></script>
   <!-- App Entry Module -->
-  <script type="module" src="./js/app.js?v=67"></script>
+  <script type="module" src="./js/app.js?v=68"></script>
 </body>
 </html>
