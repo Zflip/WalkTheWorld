@@ -400,22 +400,21 @@ export class WorldManager {
           return fract(sin(vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)))) * 43758.5453123);
         }
 
-        // Single scale-adaptive layer of tiny pinpoint golden city dots (zero solid splotches!)
+        // Single scale-adaptive layer of crisp pinpoint golden city dots (strictly populated towns/cities, ZERO forests!)
         float nlPinpointLayer(vec2 coord, float freq, float density) {
           vec2 gp = coord * freq;
           vec2 cell = floor(gp);
           vec2 f = fract(gp);
           vec2 rnd = nlHash2(cell);
-          // Only light up cells proportional to real NASA Black Marble city density
           float cellProb = fract(rnd.x * 13.71 + rnd.y * 7.31);
-          float litGate = smoothstep(cellProb * 0.92, cellProb * 0.92 + 0.14, density * 1.18);
+          float litGate = smoothstep(cellProb * 0.96, cellProb * 0.96 + 0.16, density * 0.88);
           if (litGate <= 0.005) return 0.0;
 
-          vec2 dotPos = 0.16 + rnd * 0.68;
+          vec2 dotPos = 0.18 + rnd * 0.64;
           float d = length(f - dotPos);
-          float r = mix(0.11, 0.24, density);
-          float core = 1.0 - smoothstep(r * 0.28, r, d);
-          float glow = (1.0 - smoothstep(r * 0.5, r * 2.1, d)) * 0.30;
+          float r = mix(0.09, 0.19, density);
+          float core = 1.0 - smoothstep(r * 0.25, r, d);
+          float glow = (1.0 - smoothstep(r * 0.45, r * 1.85, d)) * 0.22;
           return (core + glow) * litGate;
         }
 
@@ -475,8 +474,9 @@ export class WorldManager {
             float latRad = asin(clamp(geodN.z, -1.0, 1.0));
             float lonRad = atan(geodN.y, geodN.x);
 
-            // Sample 500 m NASA Black Marble VIIRS (used BOTH for Night City Lights AND real-shape Gray Zones!)
+            // Sample 500 m NASA Black Marble VIIRS (used for BOTH Gray Zones AND strict city-only Night Lights!)
             float nlDensity = 0.0;
+            float nlCity = 0.0;
             if (needNight || (needGray && u_nlParams.z > 0.5)) {
               float mercX = clamp(fract(lonRad / 6.28318530718 + 0.5), 0.0005, 0.9995);
               float sinLat = clamp(sin(latRad), -0.9958, 0.9958);
@@ -497,43 +497,47 @@ export class WorldManager {
                 }
               }
 
+              // Built-up urban signal for Gray Zone 3D verification
               float warmth = nlTex.r - nlTex.b * 0.93;
               float warmGate = clamp(smoothstep(0.005, 0.044, warmth) + smoothstep(0.46, 0.72, nlTex.r), 0.0, 1.0);
               float rawLight = clamp((nlTex.r - 0.138) / 0.862, 0.0, 1.0);
               nlDensity = pow(rawLight * warmGate, 0.78);
+
+              // Strict city/town night illumination signal: rejects dark forests, fields & moonlit terrain noise completely!
+              float cityRed = clamp((nlTex.r - 0.28) / 0.72, 0.0, 1.0);
+              float cityWarm = clamp(smoothstep(0.055, 0.15, nlTex.r - nlTex.b * 0.96) + smoothstep(0.62, 0.85, nlTex.r), 0.0, 1.0);
+              nlCity = pow(cityRed * cityWarm, 1.35);
             }
 
-            // ── 1. Ground-Draped NASA Black Marble Pinpoint Night City Illumination ──
-            if (needNight && nlDensity > 0.015) {
+            // ── 1. Ground-Draped NASA Black Marble Pinpoint Night City Illumination (ONLY > 70 km player height, ZERO forests!) ──
+            if (needNight && nlCity > 0.06) {
               float sunDot = dot(geodN, normalize(u_sunFixedDir));
               float nightMask = smoothstep(0.05, -0.14, sunDot);
               if (nightMask > 0.004) {
                 float cosLatNl = max(0.2, cos(latRad));
                 vec2 nlCoord = vec2(degrees(lonRad) * cosLatNl, degrees(latRad));
                 float degPerPx = max(length(fwidth(nlCoord)), 0.00035);
-                float targetFreq = clamp(0.18 / degPerPx, 16.0, 480.0);
+                float targetFreq = clamp(0.16 / degPerPx, 16.0, 420.0);
                 float logF = log2(targetFreq);
                 float fLo = exp2(floor(logF));
                 float fMix = fract(logF);
 
-                float dotsA = nlPinpointLayer(nlCoord, fLo, nlDensity);
-                float dotsB = nlPinpointLayer(nlCoord, fLo * 2.0, nlDensity);
-                float dotsFine = nlPinpointLayer(nlCoord + vec2(0.37, 0.61), fLo * 2.5, nlDensity * 0.9);
-                float pinpoint = mix(dotsA, dotsB, fMix) * 0.85 + dotsFine * 0.55;
+                float dotsA = nlPinpointLayer(nlCoord, fLo, nlCity);
+                float dotsB = nlPinpointLayer(nlCoord, fLo * 2.0, nlCity);
+                float pinpoint = mix(dotsA, dotsB, fMix) * 0.88;
 
-                float ambientGlow = nlDensity * nlDensity * 0.14;
-                float sparkle = clamp(pinpoint * (0.65 + 0.55 * nlDensity) + ambientGlow, 0.0, 1.35);
+                float ambientGlow = nlCity * nlCity * 0.12;
+                float sparkle = clamp(pinpoint * (0.55 + 0.55 * nlCity) + ambientGlow, 0.0, 1.25);
 
-                if (sparkle > 0.012) {
+                if (sparkle > 0.02) {
                   vec3 deepAmber  = vec3(0.84, 0.38, 0.05);
                   vec3 warmGold   = vec3(1.00, 0.68, 0.16);
-                  vec3 brightCore = vec3(1.00, 0.95, 0.76);
-                  vec3 nlCol = mix(deepAmber, warmGold, smoothstep(0.06, 0.45, sparkle));
-                  nlCol = mix(nlCol, brightCore, smoothstep(0.58, 1.15, sparkle));
-                  nlCol *= (0.95 + 0.45 * smoothstep(0.35, 1.1, sparkle));
+                  vec3 brightCore = vec3(1.00, 0.94, 0.72);
+                  vec3 nlCol = mix(deepAmber, warmGold, smoothstep(0.08, 0.48, sparkle));
+                  nlCol = mix(nlCol, brightCore, smoothstep(0.62, 1.15, sparkle));
 
-                  float finalNl = clamp(smoothstep(0.012, 0.35, sparkle) * nightMask * u_nlParams.x * 0.95, 0.0, 0.95);
-                  material.diffuse = mix(material.diffuse, clamp(nlCol, 0.0, 1.55), finalNl);
+                  float finalNl = clamp(smoothstep(0.02, 0.38, sparkle) * nightMask * u_nlParams.x * 0.88, 0.0, 0.88);
+                  material.diffuse = mix(material.diffuse, clamp(nlCol, 0.0, 1.40), finalNl);
                 }
               }
             }

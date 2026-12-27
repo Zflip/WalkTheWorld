@@ -10,7 +10,7 @@ import {
   PRESET_LOCATIONS,
   STORAGE_KEYS,
 } from './config.js?v=70';
-import { WorldManager } from './world.js?v=81';
+import { WorldManager } from './world.js?v=83';
 import { HumanAvatar } from './avatar.js?v=81';
 import { PlayerController } from './player.js?v=79';
 import { Backpack3DManager } from './backpack3d.js?v=80';
@@ -19,14 +19,14 @@ import { GamepadManager } from './gamepad.js?v=74';
 import { GoogleAuthManager } from './auth.js?v=76';
 import { HouseInteriorManager } from './interiors.js?v=76';
 import { WeatherManager } from './weather.js?v=69';
-import { WaterManager } from './water.js?v=66';
+import { WaterManager } from './water.js?v=83';
 import { MultiplayerManager, PLAYER_COLORS } from './multiplayer.js?v=81';
 import { ProximityVoiceManager } from './voice.js?v=69';
 import { CountryBordersManager } from './borders.js?v=59';
 import { VehicleManager } from './vehicles.js?v=65';
 import { BoatManager } from './boats.js?v=59';
 import { CombatManager } from './combat.js?v=69';
-import { PlanetaryOverlaysManager } from './overlays.js?v=81';
+import { PlanetaryOverlaysManager } from './overlays.js?v=83';
 import { SoundEngine } from './audio.js?v=73';
 import { ARCameraManager } from './ar-camera.js?v=59';
 import { WorldScanManager, SUPABASE_SETUP_SQL } from './scans.js?v=59';
@@ -1268,10 +1268,14 @@ class WalkTheWorldApp {
   }
 
   /**
-   * Request user's real-world GPS location with automatic low-accuracy fallback on desktop timeout,
-   * distinguishing explicit browser denial (code 1) from gesture-required / slow fixes.
+   * Request user's real-world location immediately:
+   *  - Uses fast network/cached fix first (`enableHighAccuracy: false, maximumAge: 600000`) so if the
+   *    browser ALREADY knows/allows your location, it resolves in ~30 ms and spawns you IMMEDIATELY
+   *    with zero gate screen!
+   *  - Still triggers the native browser location prompt immediately if not yet allowed.
+   *  - Falls back to high-accuracy GPS only on transient non-denied timeouts.
    */
-  _requestMandatoryLocation({ fromGesture = false } = {}) {
+  _requestMandatoryLocation() {
     if (!navigator.geolocation) {
       return Promise.resolve({ refused: true, reason: 'unsupported' });
     }
@@ -1301,72 +1305,54 @@ class WalkTheWorldApp {
       const onError = (err) => {
         const code = err?.code || 0;
         if (code === 1) {
-          // User explicitly blocked/refused browser location permission!
           done({ refused: true, reason: 'denied' });
           return;
         }
-        // On desktop PCs without GPS, enableHighAccuracy:true can time out — immediately retry with Wi-Fi/network fix!
+        // Transient timeout / position unavailable -> retry once with high-accuracy GPS!
         navigator.geolocation.getCurrentPosition(
           onSuccess,
           (err2) => {
             done({
-              refused: err2?.code === 1,
+              refused: true,
               reason: err2?.code === 1 ? 'denied' : 'unavailable',
             });
           },
-          { enableHighAccuracy: false, timeout: 12000, maximumAge: 300000 }
+          { enableHighAccuracy: true, timeout: 10000, maximumAge: 600000 }
         );
       };
 
       navigator.geolocation.getCurrentPosition(onSuccess, onError, {
-        enableHighAccuracy: true,
-        timeout: fromGesture ? 12000 : 8000,
-        maximumAge: 60000,
+        enableHighAccuracy: false,
+        timeout: 7000,
+        maximumAge: 600000,
       });
     });
   }
 
   /**
-   * Show or hide the mandatory location gate overlay:
-   *  - BEFORE showing 'refused' ("YOU MUST DOX YOURSELF"), ALWAYS double-check whether the user
-   *    is already sharing their location (permission === 'granted' or already spawned)!
+   * Show or hide the classic full-screen red "YOU MUST DOX YOURSELF TO PLAY WALK THE WORLD" gate.
+   * NEVER shown if the user has already spawned or already shared their location!
    */
-  _showDoxGate(show, mode = 'refused', subText = '') {
+  _showDoxGate(show, subText = '') {
     if (!this.elDoxGateOverlay) return;
     if (show && (this.hasStarted || this._locationGranted)) {
       this.elDoxGateOverlay.classList.add('hidden');
       return;
     }
-    if (show && mode === 'refused' && navigator.permissions?.query) {
-      // Async safety guard: if browser actually reports 'granted', NEVER keep showing "YOU MUST DOX YOURSELF"!
-      navigator.permissions.query({ name: 'geolocation' }).then((st) => {
-        if (st.state === 'granted' && !this.hasStarted) {
-          this._showDoxGate(
-            true,
-            'prompt',
-            'Your location permission is already enabled — waiting for GPS signal. Tap below to retry locating!'
-          );
-        }
-      }).catch(() => {});
-    }
+    this.elDoxGateOverlay.classList.remove('mode-prompt');
     this.elDoxGateOverlay.classList.toggle('hidden', !show);
-    this.elDoxGateOverlay.classList.toggle('mode-prompt', mode === 'prompt');
     if (show) {
       this._setStatusToast(null);
       this.input?.setPaused(true);
       if (this.elDoxGateHeading) {
-        this.elDoxGateHeading.textContent =
-          mode === 'prompt'
-            ? '📍 Share Your Location to Enter WalkTheWorld'
-            : 'YOU MUST DOX YOURSELF TO PLAY WALK THE WORLD';
+        this.elDoxGateHeading.textContent = 'YOU MUST DOX YOURSELF TO PLAY WALK THE WORLD';
       }
       if (this.elDoxGateSub) {
         this.elDoxGateSub.textContent = subText || '';
         this.elDoxGateSub.classList.toggle('hidden', !subText);
       }
       if (this.btnDoxRetry) {
-        this.btnDoxRetry.textContent =
-          mode === 'prompt' ? '📍 Allow Location & Spawn' : '📍 Share My Location';
+        this.btnDoxRetry.textContent = '📍 Share My Location';
       }
     }
   }
@@ -1378,14 +1364,15 @@ class WalkTheWorldApp {
   _triggerLocationPromptFromGesture() {
     if (this.hasStarted) return;
     if (!navigator.geolocation) {
-      this._showDoxGate(true, 'refused', 'Geolocation is not supported by this browser.');
+      this._showDoxGate(true, 'Geolocation is not supported by this browser.');
       return;
     }
 
-    if (this.btnDoxRetry) this.btnDoxRetry.textContent = '📡 Waiting for browser location popup...';
+    if (this.btnDoxRetry) this.btnDoxRetry.textContent = '📡 Requesting location...';
 
     const finishWithLoc = async (loc) => {
       if (this.hasStarted) return;
+      this._locationGranted = true;
       this._showDoxGate(false);
       this._setStatusToast('🌍 Spawning at your real location...', false);
       if (this._tilesetReadyPromise) {
@@ -1403,9 +1390,9 @@ class WalkTheWorldApp {
     const handleDenied = (reason) => {
       const hint =
         reason === 'denied'
-          ? 'If no popup appeared, click the 🔒 / location icon in your browser address bar, set Location to Allow, and press Share My Location.'
-          : 'Could not detect your location. Enable Location Services and try again.';
-      this._showDoxGate(true, 'refused', hint);
+          ? 'Allow location in your browser address bar, then tap Share My Location.'
+          : '';
+      this._showDoxGate(true, hint);
     };
 
     const onSuccess = (pos) => {
@@ -1418,7 +1405,7 @@ class WalkTheWorldApp {
       });
     };
 
-    // Called SYNCHRONOUSLY inside click handler -> guarantees native browser popup!
+    // Called SYNCHRONOUSLY inside click handler -> fast cached/network fix first, GPS fallback second!
     navigator.geolocation.getCurrentPosition(
       onSuccess,
       (err) => {
@@ -1429,10 +1416,10 @@ class WalkTheWorldApp {
         navigator.geolocation.getCurrentPosition(
           onSuccess,
           (err2) => handleDenied(err2?.code === 1 ? 'denied' : 'unavailable'),
-          { enableHighAccuracy: false, timeout: 10000, maximumAge: 60000 }
+          { enableHighAccuracy: true, timeout: 12000, maximumAge: 600000 }
         );
       },
-      { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 }
+      { enableHighAccuracy: false, timeout: 7000, maximumAge: 600000 }
     );
   }
 
@@ -1478,9 +1465,12 @@ class WalkTheWorldApp {
 
   async _launchGoogleWorld() {
     this._showSetupError('');
-    this._setStatusToast('📍 Allow location access to spawn at your real location...', false);
+    this._setStatusToast('📍 Locating your real position...', false);
 
-    // Load Google Photorealistic 3D Tiles in background while requesting real location
+    // Kick off BOTH 3D tileset loading AND instant geolocation in parallel!
+    // If browser already knows/allows your location, geolocation resolves in ~30 ms and spawns you IMMEDIATELY!
+    const locationPromise = this._requestMandatoryLocation();
+
     this._tilesetReadyPromise = (async () => {
       if (this.activeTab === 'google' && this._resolvedGoogleKey) {
         const key = this._resolvedGoogleKey.trim();
@@ -1493,76 +1483,18 @@ class WalkTheWorldApp {
       }
     })();
 
-    // Check browser geolocation permission state first so we give instant feedback!
-    let permState = 'prompt';
-    try {
-      if (navigator.permissions?.query) {
-        const st = await navigator.permissions.query({ name: 'geolocation' });
-        permState = st.state || 'prompt';
-      }
-    } catch {}
-
-    if (permState === 'denied') {
-      try { await this._tilesetReadyPromise; } catch {}
-      this._showDoxGate(
-        true,
-        'refused',
-        'Location is currently blocked in your browser — click the 🔒 / location icon in the address bar to Allow it, then click Share My Location.'
-      );
-      return;
-    }
-
-    if (permState === 'granted') {
-      // User is ALREADY sharing their location! Never show "YOU MUST DOX YOURSELF"!
-      this._locationGranted = false; // Will flip true on GPS fix; permState prevents refused screen!
-      this._setStatusToast('📍 Location already shared — spawning at your real location...', false);
-    }
-
-    // Attempt automatic native location popup immediately (works automatically on desktop Chrome/Edge & granted sessions).
-    // If browser suppresses auto-prompts until a user click (Safari/iOS/Firefox), show a clean one-tap prompt after 2.2 s!
-    let autoResolved = false;
-    const gesturePromptTimer = setTimeout(() => {
-      if (!autoResolved && !this.hasStarted && permState !== 'granted') {
-        this._showDoxGate(
-          true,
-          'prompt',
-          'Tap the button below to trigger your browser’s location popup and spawn at your real location.'
-        );
-      }
-    }, 2200);
-
-    const locationPromise = this._requestMandatoryLocation({ fromGesture: false });
-
     try {
       await this._tilesetReadyPromise;
       const locRes = await locationPromise;
-      autoResolved = true;
-      clearTimeout(gesturePromptTimer);
       if (this.hasStarted) return;
 
       if (locRes.refused || !locRes.loc) {
-        // Re-check live permission state before ever showing "YOU MUST DOX YOURSELF"!
-        let livePerm = permState;
-        try {
-          if (navigator.permissions?.query) {
-            const st = await navigator.permissions.query({ name: 'geolocation' });
-            livePerm = st.state || livePerm;
-          }
-        } catch {}
-
-        const trulyDenied = locRes.reason === 'denied' || livePerm === 'denied';
-        if (!trulyDenied && livePerm === 'granted') {
-          this._showDoxGate(
-            true,
-            'prompt',
-            'Location access is already enabled, but your device had trouble locking GPS. Tap below to retry!'
-          );
-          return;
-        }
-        const hint = trulyDenied
-          ? 'Location access was refused. Allow location in your browser to play.'
-          : 'Tap Share My Location to trigger your browser’s location popup.';
-        this._showDoxGate(true, trulyDenied ? 'refused' : 'prompt', hint);
+        // Location refused or unavailable -> show the classic red "YOU MUST DOX YOURSELF" gate!
+        const hint =
+          locRes.reason === 'denied'
+            ? 'Allow location in your browser address bar, then tap Share My Location.'
+            : '';
+        this._showDoxGate(true, hint);
         return;
       }
 
@@ -1571,13 +1503,11 @@ class WalkTheWorldApp {
       this._resolvePlaceLabel(locRes.loc.lat, locRes.loc.lon);
     } catch (err) {
       console.error(err);
-      autoResolved = true;
-      clearTimeout(gesturePromptTimer);
       this._setStatusToast(null);
       if (this.hasStarted) return;
       const locRes = await locationPromise;
       if (locRes.refused || !locRes.loc) {
-        this._showDoxGate(true, 'refused');
+        this._showDoxGate(true);
         return;
       }
       await this._launchDemoWorld();

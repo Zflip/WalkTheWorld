@@ -1825,11 +1825,14 @@ export class PlanetaryOverlaysManager {
     const camAltM = camCarto ? camCarto.height : 5.0;
 
     // 1. Eagerly load 500 m NASA Black Marble textures whenever high up OR Gray Zones are enabled!
-    if (camAltM > 2200 || this.grayZonesEnabled) {
+    const pScaleNow = player ? player.scale : 1.0;
+    const playerHeightM = pScaleNow * 1.8;
+    if (playerHeightM > 45000 || camAltM > 50000 || this.grayZonesEnabled) {
       this._ensureNightLightsTextures(shader);
     }
 
-    const nlT = Cesium.Math.clamp((camAltM - 3500) / 14000, 0, 1);
+    // Night city lights disappear COMPLETELY by 70 km player height (and fade in smoothly from 70 km -> 220 km)!
+    const nlT = Cesium.Math.clamp((playerHeightM - 70000) / 150000, 0, 1);
     const nlAlpha = this._nightGlobalReady ? nlT * nlT * (3 - 2 * nlT) : 0.0;
     this._nlParamsScratch.x = nlAlpha;
     this._nlParamsScratch.y = this._nlHasDetail;

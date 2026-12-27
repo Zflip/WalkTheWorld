@@ -281,47 +281,49 @@ czm_material czm_getMaterial(czm_materialInput materialInput) {
   vec3 flow3D = normalize(eastDir * wDir.x + northDir * wDir.y);
   vec3 perp3D = normalize(eastDir * wPerp.x + northDir * wPerp.y);
 
-  // Seamless 3D directional ocean wave trains advected strictly DOWNWIND along flow3D!
-  // Uses smooth analytical Gerstner-like wave trains (no noisy finite-diff spikes or inverted normals!).
-  float phaseScale = mix(1.15, 0.75, clamp(windSpd / 20.0, 0.0, 1.0));
-  float f1 = 58.0 * phaseScale;
-  float f2 = 128.0 * phaseScale;
-  float f3 = 245.0 * phaseScale;
-
-  // Attenuate high-frequency waves cleanly with screen-space derivative to eliminate moire shimmer
-  float atten2 = clamp(1.0 - surfGrad * 95.0, 0.0, 1.0);
-  float atten3 = clamp(1.0 - surfGrad * 185.0, 0.0, 1.0);
-
-  vec3 dir1 = flow3D;
-  vec3 dir2 = normalize(flow3D * 0.88 + perp3D * 0.47);
-  vec3 dir3 = normalize(flow3D * 0.85 - perp3D * 0.52);
-
-  float spd1 = u_time * (0.42 + 0.08 * windSpd);
-  float spd2 = u_time * (0.72 + 0.13 * windSpd);
-  float spd3 = u_time * (1.10 + 0.18 * windSpd);
-
-  // Subtle organic warp so wave crests aren't rigid straight stripes across an ocean
+  // Organic 3D tri-planar multi-octave downwind ocean ripples & swells (NO rigid zebra sine stripes!)
+  // Uses smooth mipmapped u_noiseTex sampled on the pole-free Cube-Sphere with natural wind anisotropy.
   vec3 triW = pow(abs(surfN), vec3(4.0));
   triW /= max(triW.x + triW.y + triW.z, 0.0001);
-  float warp = wtwOceanField(surfN * 6.5 - flow3D * (u_time * 0.015), triW, 0.0) * 2.4;
 
-  float ph1 = dot(surfN, dir1) * f1 - spd1 + warp;
-  float ph2 = dot(surfN, dir2) * f2 - spd2 - warp * 0.7;
-  float ph3 = dot(surfN, dir3) * f3 - spd3 + warp * 1.1;
+  float lenScale = mix(1.22, 0.72, clamp(windSpd / 20.0, 0.0, 1.0));
+  float tAdv = u_time * (0.018 + 0.0045 * windSpd);
 
-  float w1 = sin(ph1);
-  float w2 = sin(ph2) * atten2;
-  float w3 = sin(ph3) * atten3;
+  // Smooth screen-space LOD attenuation keeps waves crisp at regional scale & silky smooth from space!
+  float lodBase = clamp(log2(max(surfGrad * 220.0, 1.0)), 0.0, 4.5);
+  float atten2 = clamp(1.0 - surfGrad * 95.0, 0.0, 1.0);
+  float atten3 = clamp(1.0 - surfGrad * 210.0, 0.0, 1.0);
 
-  float crest = clamp(0.5 + 0.28 * w1 + 0.16 * w2 + 0.10 * w3, 0.0, 1.0);
+  vec3 pBase = surfN;
+  vec3 p1 = pBase * (24.0 * lenScale) - flow3D * (tAdv * 0.85);
+  vec3 p2 = pBase * (62.0 * lenScale) - flow3D * (tAdv * 1.55) + perp3D * (tAdv * 0.28);
+  vec3 p3 = pBase * (148.0 * lenScale) - flow3D * (tAdv * 2.55) - perp3D * (tAdv * 0.35);
 
-  // Bounded analytical slopes -> waveN stays physically realistic (never flips or blotches!)
-  float slope1 = cos(ph1) * 0.52;
-  float slope2 = cos(ph2) * 0.34 * atten2;
-  float slope3 = cos(ph3) * 0.22 * atten3;
+  float h1C = wtwOceanField(p1, triW, lodBase);
+  float h2C = wtwOceanField(p2, triW, lodBase + 0.5);
+  float h3C = wtwOceanField(p3, triW, lodBase + 1.0);
+  float crest = clamp(h1C * 0.52 + h2C * 0.32 * (0.35 + 0.65 * atten2) + h3C * 0.16 * atten3, 0.0, 1.0);
 
-  vec3 slopeVec = dir1 * slope1 + dir2 * slope2 + dir3 * slope3;
-  float waveAmp = 0.035 + 0.095 * beaufort;
+  // Clean finite-difference wave normal along downwind & crosswind tangent axes (bounded & artifact-free!)
+  float eps = max(0.0022, surfGrad * 1.15);
+  vec3 pFwd = normalize(surfN + flow3D * eps);
+  vec3 pSide = normalize(surfN + perp3D * eps);
+
+  float hFwd =
+    wtwOceanField(pFwd * (24.0 * lenScale) - flow3D * (tAdv * 0.85), triW, lodBase) * 0.52 +
+    wtwOceanField(pFwd * (62.0 * lenScale) - flow3D * (tAdv * 1.55) + perp3D * (tAdv * 0.28), triW, lodBase + 0.5) * 0.32 * (0.35 + 0.65 * atten2) +
+    wtwOceanField(pFwd * (148.0 * lenScale) - flow3D * (tAdv * 2.55) - perp3D * (tAdv * 0.35), triW, lodBase + 1.0) * 0.16 * atten3;
+
+  float hSide =
+    wtwOceanField(pSide * (24.0 * lenScale) - flow3D * (tAdv * 0.85), triW, lodBase) * 0.52 +
+    wtwOceanField(pSide * (62.0 * lenScale) - flow3D * (tAdv * 1.55) + perp3D * (tAdv * 0.28), triW, lodBase + 0.5) * 0.32 * (0.35 + 0.65 * atten2) +
+    wtwOceanField(pSide * (148.0 * lenScale) - flow3D * (tAdv * 2.55) - perp3D * (tAdv * 0.35), triW, lodBase + 1.0) * 0.16 * atten3;
+
+  float gFwd = clamp((hFwd - crest) / max(eps * 18.0, 0.045), -1.0, 1.0);
+  float gSide = clamp((hSide - crest) / max(eps * 24.0, 0.060), -1.0, 1.0);
+
+  vec3 slopeVec = flow3D * gFwd + perp3D * gSide;
+  float waveAmp = 0.065 + 0.14 * beaufort;
   vec3 waveN = normalize(surfN - slopeVec * waveAmp);
 
   // Real astronomical planetary day / twilight / night illumination
