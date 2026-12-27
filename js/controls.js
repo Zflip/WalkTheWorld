@@ -281,6 +281,11 @@ export class InputController {
           else if (code === 'Digit5') this.callbacks.onSelectWeapon?.(4);
         }
         if (code === 'KeyE') this.callbacks.onInteractVehicle?.();
+        if ((code === 'KeyI' || code === 'Tab') && !this.inVehicle) {
+          e.preventDefault();
+          this.callbacks.onToggleBackpack?.();
+          return;
+        }
         if (code === 'KeyH' && !this.inVehicle) this.callbacks.onToggleHouseBuilder?.();
         if (code === 'KeyY' && !this.inVehicle) this.callbacks.onToggleGraffiti?.();
         if (code === 'KeyV') this.callbacks.onToggleView?.();

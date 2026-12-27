@@ -303,6 +303,14 @@ export class WorldManager {
           type: Cesium.UniformType.SAMPLER_2D,
           value: makeTex(dummyGzPixels),
         },
+        u_gzWaterMask: {
+          type: Cesium.UniformType.SAMPLER_2D,
+          value: makeTex(dummyNlPixels),
+        },
+        u_gzHasWaterMask: {
+          type: Cesium.UniformType.FLOAT,
+          value: 0.0,
+        },
         u_gzHasLocal: {
           type: Cesium.UniformType.FLOAT,
           value: 0.0,
@@ -478,20 +486,22 @@ export class WorldManager {
                 lonDeg = degrees(lonRad);
               }
 
-              // Global mask: R = verified 3D-country envelope SDF (< 0 inside country), G = tight urban core fallback SDF
+              // Global mask: R = verified 3D-country envelope SDF (< 0 inside country), G = verified 3D metro/corridor SDF
               vec2 gUv = vec2(fract((lonDeg + 180.0) / 360.0), clamp((latDeg + 90.0) / 180.0, 0.001, 0.999));
               vec2 gRG = texture(u_gzGlobalSdf, gUv).rg;
               float countrySdf = (gRG.r - 0.5) * 4.0;
               float coreFallbackSdf = (gRG.g - 0.5) * 2.4;
 
-              // Combine verified 3D-country envelope with real 500 m NASA Black Marble urban silhouette (zero fake ovals!)
+              // Combine verified 3D-country envelope with dilated 500 m NASA urban footprint + verified 3D corridors
+              // (so dark-at-night 3D suburbs, parks & alpine valleys aren't falsely marked as 2D!)
               float sdf = coreFallbackSdf;
               if (u_nlParams.z > 0.5) {
-                float urbanSdf = (0.048 - nlDensity) * 0.45;
-                sdf = max(countrySdf, urbanSdf);
+                float urbanSdf = (0.016 - nlDensity) * 0.45;
+                float realUrban3D = max(countrySdf, urbanSdf);
+                sdf = min(realUrban3D, coreFallbackSdf);
               }
 
-              // Override seamlessly with LIVE Google 3D Tiles geometry-classified local SDF (< 18 km -> ~14 m/texel!)
+              // Override seamlessly with LIVE Google 3D Tiles copyright & geometry-classified local SDF (< 22 km!)
               if (u_gzHasLocal > 0.5 && u_gzLocalRect.z > 0.0005 && u_gzLocalRect.w > 0.0005) {
                 float dLon = fract((lonDeg - u_gzLocalRect.x) / 360.0) * 360.0;
                 float lu = dLon / u_gzLocalRect.z;
@@ -507,20 +517,29 @@ export class WorldManager {
                 }
               }
 
-              float fw = max(fwidth(sdf), 1e-6);
-              float pxDist = sdf / fw;
-
-              // At human/small scale: gray fill = 0.0 (ground stays 100% clear!), ONLY crisp dividing light-blue line!
-              float grayFill = smoothstep(-0.5, 0.5, pxDist) * u_gzLocalParams.w;
-              float thinBlueEdge = 1.0 - smoothstep(0.30, 1.15, abs(pxDist));
-
-              vec3 grayTint = vec3(0.45, 0.49, 0.55);
-              vec3 lightBlue = vec3(0.54, 0.88, 1.00);
-
-              if (grayFill > 0.002) {
-                material.diffuse = mix(material.diffuse, grayTint, grayFill);
+              // Water is NEVER a Gray Zone! Sample global high-res land/water mask (white = water, black = land)
+              float landMask = 1.0;
+              if (u_gzHasWaterMask > 0.5) {
+                float waterVal = texture(u_gzWaterMask, vec2(gUv.x, 1.0 - gUv.y)).r;
+                landMask = 1.0 - smoothstep(0.18, 0.45, waterVal);
               }
-              material.diffuse = mix(material.diffuse, lightBlue, thinBlueEdge * 0.94);
+
+              if (landMask > 0.01) {
+                float fw = max(fwidth(sdf), 1e-6);
+                float pxDist = sdf / fw;
+
+                // At human/small scale: gray fill = 0.0 (ground stays 100% clear!), ONLY crisp dividing light-blue line!
+                float grayFill = smoothstep(-0.5, 0.5, pxDist) * u_gzLocalParams.w * landMask;
+                float thinBlueEdge = (1.0 - smoothstep(0.30, 1.15, abs(pxDist))) * landMask;
+
+                vec3 grayTint = vec3(0.45, 0.49, 0.55);
+                vec3 lightBlue = vec3(0.54, 0.88, 1.00);
+
+                if (grayFill > 0.002) {
+                  material.diffuse = mix(material.diffuse, grayTint, grayFill);
+                }
+                material.diffuse = mix(material.diffuse, lightBlue, thinBlueEdge * 0.94);
+              }
             }
           }
         }

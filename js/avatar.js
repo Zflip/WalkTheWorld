@@ -27,6 +27,8 @@ export class HumanAvatar {
     this.hideShins = false;
     this.equippedWeapon = 'fists';
     this.muzzleFlashActive = false;
+    this.showFpvGear = false;
+    this.showCarriedDrone = false;
     this.limbs = {};
     this.weapons = {};
     this.muzzlePrim = null;
@@ -185,9 +187,117 @@ export class HumanAvatar {
       // Jacket collar & inner shirt
       this._cylinder(0.065, 0.082, 0.105, 0, -0.004, 0.515, jacketDark),
       this._cylinder(0.045, 0.068, 0.074, 0, 0.015, 0.525, shirt),
-      // Sleek commuter backpack (adds natural human silhouette from 3rd-person view!)
-      this._ellipsoid(0.138, 0.076, 0.195, 0, -0.145, 0.33, pack),
-      this._ellipsoid(0.115, 0.042, 0.095, 0, -0.205, 0.25, packAccent),
+      // Backpack shoulder strap harness accents across chest
+      this._ellipsoid(0.024, 0.085, 0.155, -0.135, 0.035, 0.36, '#141b24'),
+      this._ellipsoid(0.024, 0.085, 0.155,  0.135, 0.035, 0.36, '#141b24'),
+    ]);
+
+    const box = (sx, sy, sz, tx, ty, tz, col) =>
+      new Cesium.GeometryInstance({
+        geometry: new Cesium.BoxGeometry.fromDimensions({
+          dimensions: new Cesium.Cartesian3(sx, sy, sz),
+          vertexFormat: Cesium.PerInstanceColorAppearance.VERTEX_FORMAT,
+        }),
+        modelMatrix: Cesium.Matrix4.fromTranslation(new Cesium.Cartesian3(tx, ty, tz)),
+        attributes: {
+          color: Cesium.ColorGeometryInstanceAttribute.fromColor(Cesium.Color.fromCssColorString(col)),
+        },
+      });
+
+    // 2b. ARTICULATED DETACHABLE 3D BACKPACK BODY (local center at pack center; +Y faces away from back when worn!)
+    this._createLimb('backpack', [
+      // Main ballistic-nylon outer shell (hollowed look via dark inner mouth at top!)
+      box(0.28, 0.15, 0.36, 0, 0, 0, pack),
+      // Front zipped organizer pocket
+      box(0.22, 0.045, 0.18, 0, -0.085, -0.06, packAccent),
+      // Metallic zipper track & cyan reflective trim stripe
+      box(0.24, 0.018, 0.016, 0, -0.105, 0.025, '#94a3b8'),
+      box(0.20, 0.012, 0.012, 0, -0.108, -0.12, '#38bdf8'),
+      // Side water-bottle mesh pockets
+      box(0.025, 0.09, 0.14, -0.145, -0.01, -0.09, '#253142'),
+      box(0.025, 0.09, 0.14,  0.145, -0.01, -0.09, '#253142'),
+      // Dark padded interior mouth visible when lid swings open!
+      box(0.24, 0.12, 0.04, 0, 0, 0.165, '#070b12'),
+    ]);
+
+    // 2c. HINGED 3D BACKPACK TOP FLAP LID (pivoted along rear-top edge so it swings wide open 0° -> 132°!)
+    this._createLimb('backpackLid', [
+      // Curved padded top lid flap
+      box(0.285, 0.155, 0.042, 0, -0.075, 0.022, '#243042'),
+      // Top nylon carry haul-loop handle
+      box(0.09, 0.024, 0.028, 0, -0.035, 0.052, '#0f172a'),
+      // Bright metallic zipper slider tab on front lip
+      box(0.032, 0.022, 0.028, 0.04, -0.156, 0.008, '#cbd5e1'),
+    ]);
+
+    // 2d. 3D FPV GOGGLES (worn over pilot's eyes whenever flying the FPV drone!)
+    this._createLimb('fpvGoggles', [
+      // Matte black visor chassis right over the eye line (+0.184 m above neck pivot)
+      box(0.175, 0.078, 0.074, 0, 0.108, 0.184, '#111827'),
+      // Glowing cyan-blue dual-optics faceplate
+      box(0.152, 0.016, 0.046, 0, 0.148, 0.184, '#0ea5e9'),
+      // Soft black foam face cushion
+      box(0.168, 0.026, 0.068, 0, 0.072, 0.184, '#1f2937'),
+      // Elastic head strap wrapping cleanly around sides & back of head
+      box(0.188, 0.185, 0.028, 0, 0.004, 0.186, '#0f172a'),
+      // Twin 5.8 GHz FPV antennas (left patch + right red lollipop!)
+      this._cylinder(0.085, 0.007, 0.007, 0.068, 0.118, 0.255, '#334155'),
+      this._ellipsoid(0.017, 0.017, 0.017, 0.068, 0.118, 0.302, '#dc2626'),
+      this._cylinder(0.072, 0.006, 0.006, -0.068, 0.118, 0.248, '#334155'),
+      box(0.034, 0.014, 0.034, -0.068, 0.122, 0.285, '#1e293b'),
+    ]);
+
+    // 2e. 3D FPV RADIO CONTROLLER (held cleanly in both hands while flying the FPV drone!)
+    this._createLimb('fpvController', [
+      // Ergonomic charcoal transmitter body (local +Y forward away from chest, +Z up)
+      box(0.21, 0.125, 0.048, 0, 0, 0, '#1e293b'),
+      // Left & right contoured palm grips
+      box(0.052, 0.115, 0.058, -0.088, -0.008, -0.008, '#0f172a'),
+      box(0.052, 0.115, 0.058,  0.088, -0.008, -0.008, '#0f172a'),
+      // Backlit cyan telemetry LCD display
+      box(0.074, 0.042, 0.010, 0, 0.028, 0.026, '#38bdf8'),
+      // Twin Mode-2 stick gimbal rings + red anodized thumb sticks
+      this._cylinder(0.016, 0.026, 0.026, -0.058, -0.008, 0.028, '#475569'),
+      this._cylinder(0.016, 0.026, 0.026,  0.058, -0.008, 0.028, '#475569'),
+      this._cylinder(0.032, 0.006, 0.005, -0.058, -0.008, 0.046, '#ef4444'),
+      this._cylinder(0.032, 0.006, 0.005,  0.058, -0.008, 0.046, '#ef4444'),
+      // Front-mounted ELRS T-antenna
+      this._cylinder(0.055, 0.006, 0.006, 0, 0.085, 0.005, '#0f172a', Math.PI * 0.5),
+      box(0.115, 0.012, 0.012, 0, 0.115, 0.005, '#0f172a'),
+    ]);
+
+    // 2f. 3D CARRIED 5" CARBON-FIBER FPV QUADCOPTER (lifted out of open backpack & set down on ground!)
+    const rotArm = (ang) => {
+      const m = Cesium.Matrix4.fromRotationTranslation(Cesium.Matrix3.fromRotationZ(ang));
+      return new Cesium.GeometryInstance({
+        geometry: new Cesium.BoxGeometry.fromDimensions({
+          dimensions: new Cesium.Cartesian3(0.032, 0.36, 0.014),
+          vertexFormat: Cesium.PerInstanceColorAppearance.VERTEX_FORMAT,
+        }),
+        modelMatrix: m,
+        attributes: {
+          color: Cesium.ColorGeometryInstanceAttribute.fromColor(Cesium.Color.fromCssColorString('#181c22')),
+        },
+      });
+    };
+    this._createLimb('carriedDrone', [
+      box(0.095, 0.22, 0.022, 0, 0, 0, '#181c22'),
+      rotArm(Math.PI * 0.25),
+      rotArm(-Math.PI * 0.25),
+      // 4 red 2207 motors
+      this._cylinder(0.032, 0.022, 0.022, -0.125,  0.125, 0.018, '#dc2626'),
+      this._cylinder(0.032, 0.022, 0.022,  0.125,  0.125, 0.018, '#dc2626'),
+      this._cylinder(0.032, 0.022, 0.022, -0.125, -0.125, 0.018, '#dc2626'),
+      this._cylinder(0.032, 0.022, 0.022,  0.125, -0.125, 0.018, '#dc2626'),
+      // Yellow 6S LiPo pack + blue FPV nose camera lens
+      box(0.062, 0.125, 0.048, 0, -0.015, 0.046, '#eab308'),
+      box(0.056, 0.042, 0.048, 0, 0.092, 0.044, '#1f2937'),
+      box(0.028, 0.018, 0.028, 0, 0.116, 0.048, '#0ea5e9'),
+      // Stationary folded/ready 5-inch prop blades
+      box(0.18, 0.018, 0.005, -0.125,  0.125, 0.036, '#38bdf8'),
+      box(0.18, 0.018, 0.005,  0.125,  0.125, 0.036, '#38bdf8'),
+      box(0.18, 0.018, 0.005, -0.125, -0.125, 0.036, '#38bdf8'),
+      box(0.18, 0.018, 0.005,  0.125, -0.125, 0.036, '#38bdf8'),
     ]);
 
     // 3. UPPER ARMS (pivot at shoulder z = 0 -> elbow at z = -0.30 m)
@@ -238,18 +348,6 @@ export class HumanAvatar {
     this._createLimb('footR', footParts);
 
     // 8. 3D SCULPTED FIREARMS (attached to right hand when equipped; +Y = barrel forward, +Z = up)
-    const box = (sx, sy, sz, tx, ty, tz, col) =>
-      new Cesium.GeometryInstance({
-        geometry: new Cesium.BoxGeometry.fromDimensions({
-          dimensions: new Cesium.Cartesian3(sx, sy, sz),
-          vertexFormat: Cesium.PerInstanceColorAppearance.VERTEX_FORMAT,
-        }),
-        modelMatrix: Cesium.Matrix4.fromTranslation(new Cesium.Cartesian3(tx, ty, tz)),
-        attributes: {
-          color: Cesium.ColorGeometryInstanceAttribute.fromColor(Cesium.Color.fromCssColorString(col)),
-        },
-      });
-
     const addWeapon = (id, instances) => {
       const safeOrigin = Cesium.Cartesian3.fromDegrees(0, 0, 0);
       const p = new Cesium.Primitive({
@@ -358,7 +456,11 @@ export class HumanAvatar {
   _syncLimbVisibility() {
     for (const [name, p] of Object.entries(this.limbs)) {
       if (!p) continue;
-      if (this.firstPersonMode && name === 'head') {
+      if (name === 'fpvGoggles' || name === 'fpvController') {
+        p.show = this.visible && this.showFpvGear && !(this.firstPersonMode && name === 'fpvGoggles');
+      } else if (name === 'carriedDrone') {
+        p.show = this.visible && this.showCarriedDrone;
+      } else if (this.firstPersonMode && name === 'head') {
         p.show = false;
       } else if (this.hideFeet && (name === 'footL' || name === 'footR')) {
         p.show = false;
@@ -369,9 +471,9 @@ export class HumanAvatar {
       }
     }
     for (const [id, p] of Object.entries(this.weapons)) {
-      if (p) p.show = this.visible && this.equippedWeapon === id;
+      if (p) p.show = this.visible && !this.showFpvGear && !this.showCarriedDrone && this.equippedWeapon === id;
     }
-    if (this.muzzlePrim && (!this.visible || this.equippedWeapon === 'fists')) {
+    if (this.muzzlePrim && (!this.visible || this.equippedWeapon === 'fists' || this.showFpvGear)) {
       this.muzzlePrim.show = false;
     }
   }
@@ -424,7 +526,7 @@ export class HumanAvatar {
    * @param {object|null} swimPose   - Optional { blend: 0..1, phase, moveBlend: 0..1, sprintBlend: 0..1 }
    * @param {object|null} combatPose - Optional { type: 'jabL'|'crossR'|'kick'|'block'|'hit'|'ko', u: 0..1 }
    */
-  update(lonRad, latRad, feetHeight, forwardEcef, upEcef, walkPhase, speedRatio, crouchAmount, scale = 1.0, vaultPose = null, swimPose = null, combatPose = null) {
+  update(lonRad, latRad, feetHeight, forwardEcef, upEcef, walkPhase, speedRatio, crouchAmount, scale = 1.0, vaultPose = null, swimPose = null, combatPose = null, specialPose = null) {
     if (!this.visible) return;
 
     const s = Math.max(1.0, scale);
@@ -453,6 +555,19 @@ export class HumanAvatar {
     wf[4]  = F.x; wf[5]  = F.y; wf[6]  = F.z; wf[7]  = 0;
     wf[8]  = U.x; wf[9]  = U.y; wf[10] = U.z; wf[11] = 0;
     wf[12] = O.x; wf[13] = O.y; wf[14] = O.z; wf[15] = 1;
+
+    // ── Special Cinematic Poses (Backpack Take-Off/Open, Drone Take-Out & Set-Down, FPV Pilot!) ──
+    if (specialPose && specialPose.type) {
+      this._applySpecialPose(wf, specialPose, s);
+      return;
+    }
+
+    // Clear special gear visibility during normal movement
+    if (this.showFpvGear || this.showCarriedDrone) {
+      this.showFpvGear = false;
+      this.showCarriedDrone = false;
+      this._syncLimbVisibility();
+    }
 
     // ── Smooth Parkour Ledge Vault / Pull-Up Animation ──
     if (vaultPose && Number.isFinite(vaultPose.u)) {
@@ -788,8 +903,9 @@ export class HumanAvatar {
       }
     }
 
-    // 1. Torso
+    // 1. Torso & Attached Backpack on Back (during normal walk/run/swim/combat)
     this._setLimbTransform('torso', wf, 0, 0, pelvisZ, torsoLean, torsoTwist, torsoRoll, s);
+    this._attachBackpackToTorso(wf, pelvisZ, torsoLean, torsoTwist, torsoRoll, s, 0);
 
     // 2. Head (attached to top of leaning torso at local offset +0.56 m along torso spine)
     const spineLen = 0.56;
@@ -958,6 +1074,7 @@ export class HumanAvatar {
 
     // 1. Torso & Head
     this._setLimbTransform('torso', wf, 0, 0, pelvisZ, torsoLean, torsoTwist, 0, s);
+    this._attachBackpackToTorso(wf, pelvisZ, torsoLean, torsoTwist, 0, s, 0);
     const spineLen = 0.56;
     const headY = -Math.sin(torsoLean) * spineLen;
     const headZ = pelvisZ + Math.cos(torsoLean) * spineLen;
@@ -996,5 +1113,316 @@ export class HumanAvatar {
     const elbowRY = (shoulderYBase + shTwistY) + Math.sin(armPitchR) * upperArmLen;
     const elbowRZ = shoulderZ - Math.cos(armPitchR) * upperArmLen;
     this._setLimbTransform('forearmR', wf, shoulderX + 0.03, elbowRY, elbowRZ, forearmPitchR, 0, -armFlare * 0.5, s);
+  }
+
+  /**
+   * Position the articulated backpack & closed top lid neatly on the avatar's back following torso lean/twist!
+   */
+  _attachBackpackToTorso(wf, pelvisZ, torsoLean, torsoTwist, torsoRoll, s, lidOpenRad = 0) {
+    const bpLocalY = -0.175;
+    const bpLocalZ = 0.31;
+    const cosL = Math.cos(torsoLean);
+    const sinL = Math.sin(torsoLean);
+    const py = bpLocalY * cosL - bpLocalZ * sinL;
+    const pz = pelvisZ + bpLocalY * sinL + bpLocalZ * cosL;
+    const px = -Math.sin(torsoTwist) * bpLocalY;
+    this._setBackpackAndLid(wf, px, py, pz, torsoLean, torsoTwist, torsoRoll, lidOpenRad, s);
+  }
+
+  /**
+   * Position the 3D backpack body AND its independently hinged top flap lid (swings open 0 -> 2.3 rad!).
+   */
+  _setBackpackAndLid(wf, px, py, pz, pitchX, yawZ, rollY, lidOpenRad, s) {
+    this._setLimbTransform('backpack', wf, px, py, pz, pitchX, yawZ, rollY, s);
+
+    // Compute exact world-space hinge point on rear-top edge of backpack (local 0, +0.075, +0.165)
+    let rot = Cesium.Matrix3.fromRotationX(pitchX);
+    if (yawZ !== 0) rot = Cesium.Matrix3.multiply(Cesium.Matrix3.fromRotationZ(yawZ), rot, new Cesium.Matrix3());
+    if (rollY !== 0) rot = Cesium.Matrix3.multiply(rot, Cesium.Matrix3.fromRotationY(rollY), new Cesium.Matrix3());
+
+    const hingeLocal = Cesium.Matrix3.multiplyByVector(
+      rot,
+      new Cesium.Cartesian3(0, 0.075, 0.165),
+      new Cesium.Cartesian3()
+    );
+    const lidRot = Cesium.Matrix3.multiply(rot, Cesium.Matrix3.fromRotationX(-lidOpenRad), new Cesium.Matrix3());
+    const m = this._scratchLocal;
+    m[0]  = lidRot[0] * s; m[1]  = lidRot[1] * s; m[2]  = lidRot[2] * s; m[3]  = 0;
+    m[4]  = lidRot[3] * s; m[5]  = lidRot[4] * s; m[6]  = lidRot[5] * s; m[7]  = 0;
+    m[8]  = lidRot[6] * s; m[9]  = lidRot[7] * s; m[10] = lidRot[8] * s; m[11] = 0;
+    m[12] = (px + hingeLocal.x) * s;
+    m[13] = (py + hingeLocal.y) * s;
+    m[14] = (pz + hingeLocal.z) * s;
+    m[15] = 1;
+    if (this.limbs.backpackLid) {
+      Cesium.Matrix4.multiply(wf, m, this.limbs.backpackLid.modelMatrix);
+    }
+  }
+
+  /**
+   * Cinematic 3D Articulated Poses for:
+   *   1. 'backpack_open' / 'backpack_close' — Reach back, swing backpack off shoulder into hands, unzip flap wide open!
+   *   2. 'drone_deploy' — Lift 3D FPV quadcopter out of open backpack, crouch & set down on ground, put on FPV Goggles & Radio!
+   *   3. 'fpv_pilot' — Standing fully visible pilot wearing FPV Goggles and holding dual-stick FPV Radio Controller!
+   */
+  _applySpecialPose(wf, sp, s) {
+    const lerp = Cesium.Math.lerp;
+    const smooth = (t) => {
+      const c = Math.max(0, Math.min(1, t));
+      return c * c * (3 - 2 * c);
+    };
+
+    const wantGoggles = sp.type === 'fpv_pilot' || (sp.type === 'drone_deploy' && sp.u >= 0.72);
+    const wantDrone = sp.type === 'drone_deploy';
+    if (this.showFpvGear !== wantGoggles || this.showCarriedDrone !== wantDrone) {
+      this.showFpvGear = wantGoggles;
+      this.showCarriedDrone = wantDrone;
+      this._syncLimbVisibility();
+    }
+
+    const breath = Math.sin(this._idleTime * 2.1) * 0.007;
+    let pelvisZ = 0.92 + breath;
+    let torsoLean = 0;
+    let torsoTwist = 0;
+    let headPitch = 0;
+    let headYaw = 0;
+    let thighPitchL = 0, thighPitchR = 0;
+    let shinPitchL = 0, shinPitchR = 0;
+    let armPitchL = 0.12, armPitchR = 0.12;
+    let armYawL = 0, armYawR = 0;
+    let armRollL = 0.08, armRollR = -0.08;
+    let forearmPitchL = 0.30, forearmPitchR = 0.30;
+    let forearmYawL = 0, forearmYawR = 0;
+
+    // Backpack transform (default worn on back)
+    let bpAttached = true;
+    let bpX = 0, bpY = -0.175, bpZ = 1.23;
+    let bpPitch = 0, bpYaw = 0, bpRoll = 0, lidOpen = 0;
+
+    // Carried 3D drone transform
+    let drX = 0, drY = 0.42, drZ = 1.18, drPitch = 0, drYaw = 0;
+
+    if (sp.type === 'backpack_open' || sp.type === 'backpack_close') {
+      const uRaw = Cesium.Math.clamp(sp.u ?? 0, 0, 1);
+      const u = sp.type === 'backpack_close' ? 1 - uRaw : uRaw;
+      bpAttached = false;
+
+      if (u < 0.40) {
+        // Phase 1: Reach back right hand onto strap, slip backpack off shoulders & swing around right side!
+        const k = smooth(u / 0.40);
+        const arc = Math.sin(k * Math.PI);
+        torsoLean = lerp(0, -0.12, k);
+        torsoTwist = -0.34 * arc;
+        headPitch = lerp(0, -0.22, k);
+        armPitchR = lerp(0.15, 0.78, k) - 0.55 * arc;
+        armYawR = -0.45 * arc;
+        forearmPitchR = lerp(0.35, 1.55, k);
+        armPitchL = lerp(0.15, 0.72, k);
+        forearmPitchL = lerp(0.35, 1.48, k);
+        armRollL = lerp(0.08, -0.20, k);
+        armRollR = lerp(-0.08, 0.20, k);
+
+        // Smooth curved swing of backpack from back (0, -0.18, 1.23) around right hip -> front chest (0, 0.40, 1.18)
+        bpX = arc * 0.34;
+        bpY = lerp(-0.175, 0.40, k);
+        bpZ = lerp(1.23, 1.18, k) - arc * 0.08;
+        bpYaw = lerp(0, Math.PI, k); // Rotates so front/top of backpack faces player cleanly!
+        bpPitch = lerp(0, 0.42, k);
+        lidOpen = 0;
+      } else if (u < 0.78) {
+        // Phase 2: Hold backpack steady with left hand; right hand sweeps across zipper & flips lid wide open!
+        const k = smooth((u - 0.40) / 0.38);
+        const zipSweep = Math.sin(k * Math.PI);
+        torsoLean = -0.14;
+        headPitch = lerp(-0.22, -0.42, k);
+        armPitchL = 0.75;
+        forearmPitchL = 1.54;
+        armRollL = -0.26;
+        // Right hand traces zipper arc across top of bag -> flips flap up!
+        armPitchR = 0.85 + zipSweep * 0.35;
+        armYawR = lerp(-0.25, 0.38, k);
+        forearmPitchR = 1.62 + zipSweep * 0.25;
+        armRollR = 0.22;
+
+        bpX = 0;
+        bpY = lerp(0.40, 0.38, k);
+        bpZ = lerp(1.18, 1.24, k);
+        bpYaw = Math.PI;
+        bpPitch = lerp(0.42, 0.58, k);
+        lidOpen = lerp(0, 2.25, k); // Lid swings 129° wide open!
+      } else {
+        // Phase 3: Bring wide-open backpack smoothly closer to view contents inside!
+        const k = smooth((u - 0.78) / 0.22);
+        torsoLean = -0.16;
+        headPitch = -0.46;
+        armPitchL = lerp(0.75, 0.88, k);
+        forearmPitchL = lerp(1.54, 1.68, k);
+        armRollL = -0.28;
+        armPitchR = lerp(0.85, 0.88, k);
+        forearmPitchR = lerp(1.62, 1.68, k);
+        armRollR = 0.28;
+
+        bpX = 0;
+        bpY = lerp(0.38, 0.34, k);
+        bpZ = lerp(1.24, 1.32, k);
+        bpYaw = Math.PI;
+        bpPitch = lerp(0.58, 0.76, k);
+        lidOpen = 2.25;
+      }
+    } else if (sp.type === 'drone_deploy') {
+      const u = Cesium.Math.clamp(sp.u ?? 0, 0, 1);
+
+      if (u < 0.34) {
+        // Sub-phase A: Both hands reach into the open backpack & lift the real 3D FPV quadcopter straight out!
+        const k = smooth(u / 0.34);
+        bpAttached = false;
+        torsoLean = -0.15;
+        headPitch = lerp(-0.42, -0.22, k);
+        armPitchL = lerp(0.88, 1.05, k);
+        armPitchR = lerp(0.88, 1.05, k);
+        forearmPitchL = lerp(1.65, 1.72, k);
+        forearmPitchR = lerp(1.65, 1.72, k);
+        armRollL = -0.24;
+        armRollR = 0.24;
+
+        bpX = 0; bpY = 0.36; bpZ = 1.18; bpYaw = Math.PI; bpPitch = 0.55; lidOpen = 2.2;
+        // Drone rises smoothly straight out of the dark backpack interior!
+        drX = 0;
+        drY = lerp(0.36, 0.46, k);
+        drZ = lerp(1.16, 1.42, k);
+        drPitch = lerp(-0.35, 0.08, k);
+        drYaw = lerp(0.4, 0, k);
+      } else if (u < 0.76) {
+        // Sub-phase B: Backpack slings smoothly back onto shoulders while player crouches & sets drone gently on the ground!
+        const k = smooth((u - 0.34) / 0.42);
+        const bpK = smooth(Math.min(1, k * 1.6));
+        const bpArc = Math.sin(bpK * Math.PI);
+        bpAttached = false;
+        bpX = bpArc * 0.30;
+        bpY = lerp(0.36, -0.175, bpK);
+        bpZ = lerp(1.18, pelvisZ + 0.31, bpK);
+        bpYaw = lerp(Math.PI, 0, bpK);
+        bpPitch = lerp(0.55, torsoLean, bpK);
+        lidOpen = lerp(2.2, 0, bpK);
+
+        // Deep smooth athletic kneel/crouch to set drone down 1.35 m ahead on the ground!
+        pelvisZ = lerp(0.92, 0.54, k);
+        torsoLean = lerp(-0.15, -0.68, k);
+        headPitch = lerp(-0.22, -0.45, k);
+        thighPitchL = lerp(0, 0.92, k);
+        thighPitchR = lerp(0, 0.76, k);
+        shinPitchL = thighPitchL - lerp(0, 1.65, k);
+        shinPitchR = thighPitchR - lerp(0, 1.48, k);
+
+        armPitchL = lerp(1.05, 0.78, k);
+        armPitchR = lerp(1.05, 0.78, k);
+        forearmPitchL = lerp(1.72, 0.92, k);
+        forearmPitchR = lerp(1.72, 0.92, k);
+        armRollL = -0.16;
+        armRollR = 0.16;
+
+        drX = 0;
+        drY = lerp(0.46, 1.35, k);
+        drZ = lerp(1.42, 0.06, k * k);
+        drPitch = lerp(0.08, 0, k);
+        drYaw = 0;
+      } else {
+        // Sub-phase C: Stand smoothly back up, flip FPV goggles down over eyes & grip FPV controller!
+        const k = smooth((u - 0.76) / 0.24);
+        bpAttached = true;
+        pelvisZ = lerp(0.54, 0.92, k);
+        torsoLean = lerp(-0.68, -0.04, k);
+        headPitch = lerp(-0.45, -0.14, k);
+        thighPitchL = lerp(0.92, 0, k);
+        thighPitchR = lerp(0.76, 0, k);
+        shinPitchL = thighPitchL - lerp(1.65, 0, k);
+        shinPitchR = thighPitchR - lerp(1.48, 0, k);
+
+        armPitchL = lerp(0.78, 0.42, k);
+        armPitchR = lerp(0.78, 0.42, k);
+        forearmPitchL = lerp(0.92, 1.42, k);
+        forearmPitchR = lerp(0.92, 1.42, k);
+        armRollL = lerp(-0.16, -0.26, k);
+        armRollR = lerp(0.16, 0.26, k);
+
+        // Drone rests solidly on the ground 1.35 m ahead, ready for camera dive & takeoff!
+        drX = 0; drY = 1.35; drZ = 0.06; drPitch = 0; drYaw = 0;
+      }
+    } else if (sp.type === 'fpv_pilot') {
+      // Standing fully visible pilot wearing FPV goggles & holding dual-stick FPV radio controller!
+      const st = sp.sticks || { yaw: 0, pitch: 0, roll: 0, throttle: 0.22 };
+      bpAttached = true;
+      torsoLean = -0.04;
+      torsoTwist = (st.yaw || 0) * 0.06;
+      headPitch = -0.12 + (st.pitch || 0) * 0.08;
+      headYaw = -(st.yaw || 0) * 0.10;
+
+      // Natural two-handed FPV transmitter stance at lower chest / waist height
+      armPitchL = 0.40 + ((st.throttle || 0.22) - 0.3) * 0.08;
+      armPitchR = 0.40 + (st.pitch || 0) * 0.06;
+      forearmPitchL = 1.42;
+      forearmPitchR = 1.42;
+      armRollL = -0.28;
+      armRollR = 0.28;
+    }
+
+    // Apply all articulated body limbs
+    this._setLimbTransform('torso', wf, 0, 0, pelvisZ, torsoLean, torsoTwist, 0, s);
+    if (bpAttached) {
+      this._attachBackpackToTorso(wf, pelvisZ, torsoLean, torsoTwist, 0, s, 0);
+    } else {
+      this._setBackpackAndLid(wf, bpX, bpY, bpZ, bpPitch, bpYaw, bpRoll, lidOpen, s);
+    }
+
+    const spineLen = 0.56;
+    const headY = -Math.sin(torsoLean) * spineLen;
+    const headZ = pelvisZ + Math.cos(torsoLean) * spineLen;
+    this._setLimbTransform('head', wf, 0, headY, headZ, headPitch, headYaw - torsoTwist * 0.35, 0, s);
+
+    if (this.showFpvGear) {
+      // Mount FPV Goggles snugly onto the avatar's head!
+      this._setLimbTransform('fpvGoggles', wf, 0, headY, headZ, headPitch, headYaw - torsoTwist * 0.35, 0, s);
+      // Mount FPV Radio Controller squarely between both hands!
+      const ctrlY = 0.34 - Math.sin(torsoLean) * 0.18;
+      const ctrlZ = pelvisZ + 0.26;
+      this._setLimbTransform('fpvController', wf, 0, ctrlY, ctrlZ, 0.22, torsoTwist * 0.5, 0, s);
+    }
+
+    if (this.showCarriedDrone) {
+      this._setLimbTransform('carriedDrone', wf, drX, drY, drZ, drPitch, drYaw, 0, s);
+    }
+
+    // Legs
+    const hipX = 0.098, thighLen = 0.43, shinLen = 0.43;
+    this._setLimbTransform('thighL', wf, -hipX, 0, pelvisZ, thighPitchL, 0, 0, s);
+    const kLY = Math.sin(thighPitchL) * thighLen;
+    const kLZ = pelvisZ - Math.cos(thighPitchL) * thighLen;
+    this._setLimbTransform('shinL', wf, -hipX, kLY, kLZ, shinPitchL, 0, 0, s);
+    this._setLimbTransform('footL', wf, -hipX, kLY + Math.sin(shinPitchL) * shinLen, kLZ - Math.cos(shinPitchL) * shinLen, shinPitchL, 0, 0, s);
+
+    this._setLimbTransform('thighR', wf, hipX, 0, pelvisZ, thighPitchR, 0, 0, s);
+    const kRY = Math.sin(thighPitchR) * thighLen;
+    const kRZ = pelvisZ - Math.cos(thighPitchR) * thighLen;
+    this._setLimbTransform('shinR', wf, hipX, kRY, kRZ, shinPitchR, 0, 0, s);
+    this._setLimbTransform('footR', wf, hipX, kRY + Math.sin(shinPitchR) * shinLen, kRZ - Math.cos(shinPitchR) * shinLen, shinPitchR, 0, 0, s);
+
+    // Arms
+    const shOffZ = 0.47;
+    const shY = -Math.sin(torsoLean) * shOffZ;
+    const shZ = pelvisZ + Math.cos(torsoLean) * shOffZ;
+    const shX = 0.215, uLen = 0.30;
+    const shTwY = Math.sin(torsoTwist) * shX;
+
+    this._setLimbTransform('upperArmL', wf, -shX, shY - shTwY, shZ, armPitchL, armYawL, armRollL, s);
+    const eLX = -shX - Math.sin(armYawL) * Math.sin(armPitchL) * uLen - Math.sin(armRollL) * 0.14;
+    const eLY = (shY - shTwY) + Math.cos(armYawL) * Math.sin(armPitchL) * uLen;
+    const eLZ = shZ - Math.cos(armPitchL) * uLen;
+    this._setLimbTransform('forearmL', wf, eLX - 0.015, eLY, eLZ, forearmPitchL, forearmYawL, armRollL * 0.45, s);
+
+    this._setLimbTransform('upperArmR', wf, shX, shY + shTwY, shZ, armPitchR, armYawR, armRollR, s);
+    const eRX = shX - Math.sin(armYawR) * Math.sin(armPitchR) * uLen - Math.sin(armRollR) * 0.14;
+    const eRY = (shY + shTwY) + Math.cos(armYawR) * Math.sin(armPitchR) * uLen;
+    const eRZ = shZ - Math.cos(armPitchR) * uLen;
+    this._setLimbTransform('forearmR', wf, eRX + 0.015, eRY, eRZ, forearmPitchR, forearmYawR, armRollR * 0.45, s);
   }
 }

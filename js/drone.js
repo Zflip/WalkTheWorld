@@ -246,7 +246,7 @@ export class FpvDroneManager {
     return this.active;
   }
 
-  launch(player) {
+  launch(player, options = {}) {
     if (!player) return;
     this.homeLatRad = player.latRad;
     this.homeLonRad = player.lonRad;
@@ -266,17 +266,20 @@ export class FpvDroneManager {
       Cesium.Cartesian3.dot(player.forwardEcef, north)
     );
 
-    // Spawn hovering 2.2 m directly in front of the pilot at eye level!
-    this.posX = Math.sin(headingRad) * 2.2;
-    this.posY = Math.cos(headingRad) * 2.2;
-    this.posZ = 1.9;
+    const fromGround = Boolean(options.fromGroundSetDown);
+    const fwdDist = Number.isFinite(options.forwardDistM) ? options.forwardDistM : (fromGround ? 1.35 : 2.2);
+
+    // When deployed from backpack: starts right on the ground where you set it down (idle spin ready for takeoff!)
+    this.posX = Math.sin(headingRad) * fwdDist;
+    this.posY = Math.cos(headingRad) * fwdDist;
+    this.posZ = fromGround ? 0.16 : 1.9;
     this.velX = 0;
     this.velY = 0;
     this.velZ = 0;
     this.angVelPitch = 0;
     this.angVelRoll = 0;
     this.angVelYaw = 0;
-    this.throttle01 = 0.22; // Hover equilibrium (~18-20% on 5.5:1 TWR quad)
+    this.throttle01 = fromGround ? 0.10 : 0.22;
     this.batteryV = 25.2;
     this.crashed = false;
     this.crashTimer = 0;
@@ -286,6 +289,8 @@ export class FpvDroneManager {
 
     this.active = true;
     this._syncVisibility();
+    // Immediately render standing visible pilot wearing FPV Goggles & holding FPV Controller!
+    player.updatePilotAvatarForDrone?.(0.016, this.sticks);
     this.audio?.playDroneArmChime();
     this.callbacks.onStateChange?.(true);
   }
@@ -395,10 +400,9 @@ export class FpvDroneManager {
     if (!this.active) return;
     const safeDt = Math.min(dt, 0.04);
 
-    // Keep the standing human pilot avatar visible on the ground where you launched!
+    // Keep the standing human pilot 100% VISIBLE wearing FPV Goggles & holding the FPV Radio Controller!
     if (player) {
-      player.avatar.setFirstPersonMode(false);
-      player.avatar.setVisible(true);
+      player.updatePilotAvatarForDrone?.(safeDt, this.sticks);
     }
 
     // 1. Merge Inputs: Calibrated GamepadManager/FPV Radio > Mobile Dual FPV Sticks > Keyboard+Mouse

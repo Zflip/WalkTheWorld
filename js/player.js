@@ -59,6 +59,9 @@ export class PlayerController {
     // Active ledge vault / pull-up animation state
     this.vaultState = null;
 
+    // Active cinematic Backpack Take-Off / Open / Close / Drone Set-Down animation
+    this.backpackAnim = null;
+
     // Swimming & smooth land <-> water transition state
     this.isSwimming = false;
     this.swimBlend = 0;         // 0 = on land, 1 = full swimming (smoothly eased!)
@@ -561,6 +564,11 @@ export class PlayerController {
 
     if (this.vaultState) {
       this._stepVault(safeDt);
+      return;
+    }
+
+    if (this.backpackAnim) {
+      this._stepBackpackAnim(safeDt);
       return;
     }
 
@@ -1539,6 +1547,208 @@ export class PlayerController {
     Cesium.Cartesian3.normalize(camUp, camUp);
 
     this.viewer.camera.setView(this._viewDestOptions);
+  }
+
+  /**
+   * Launch a smooth 1P & 3P cinematic backpack animation:
+   *   - 'open'         : Take off backpack -> unzip flap wide open -> zoom into bag (1.25 s)
+   *   - 'close'        : Zip flap shut -> sling backpack smoothly back onto shoulders (0.72 s)
+   *   - 'drone_deploy' : Lift 3D FPV quadcopter out -> crouch & set on ground -> put on FPV Goggles & Radio -> camera into drone! (1.95 s)
+   */
+  startBackpackAnimation(type, onComplete = null) {
+    const durations = { open: 1.25, close: 0.72, drone_deploy: 1.95 };
+    this.backpackAnim = {
+      type,
+      elapsed: 0,
+      duration: durations[type] || 1.0,
+      u: 0,
+      zipPlayed: false,
+      tapPlayed: false,
+      onComplete,
+    };
+  }
+
+  cancelBackpackAnimation() {
+    this.backpackAnim = null;
+  }
+
+  /**
+   * Called every frame by FpvDroneManager while flying so the standing pilot stays
+   * 100% VISIBLE (even if launched from 1P!) wearing FPV Goggles & holding the FPV Radio Controller!
+   */
+  updatePilotAvatarForDrone(dt, sticks = null) {
+    this.avatar.setFirstPersonMode(false);
+    this.avatar.setVisible(true);
+    const { up, forward } = this._getSurfaceFrame();
+    this.avatar.update(
+      this.lonRad,
+      this.latRad,
+      this.feetHeight,
+      forward,
+      up,
+      this.walkPhase,
+      0,
+      0,
+      this.scale,
+      null,
+      null,
+      null,
+      { type: 'fpv_pilot', sticks: sticks || { yaw: 0, pitch: 0, roll: 0, throttle: 0.22 } }
+    );
+  }
+
+  _stepBackpackAnim(dt) {
+    const anim = this.backpackAnim;
+    if (!anim) return;
+
+    anim.elapsed += dt;
+    const u = Math.min(1, anim.elapsed / anim.duration);
+    anim.u = u;
+
+    // Trigger authentic foley audio at exact animation key moments
+    if (anim.type === 'open' && !anim.zipPlayed && u >= 0.42) {
+      anim.zipPlayed = true;
+      this.audio?.playZipper(true);
+    } else if (anim.type === 'close' && !anim.zipPlayed && u >= 0.08) {
+      anim.zipPlayed = true;
+      this.audio?.playZipper(false);
+    } else if (anim.type === 'drone_deploy' && !anim.tapPlayed && u >= 0.72) {
+      anim.tapPlayed = true;
+      this.audio?.playLand(1.2);
+    }
+
+    const s = this.scale;
+    const { origin, up, forward, right } = this._getSurfaceFrame();
+    const poseType =
+      anim.type === 'open' ? 'backpack_open' :
+      anim.type === 'close' ? 'backpack_close' :
+      'drone_deploy';
+
+    this.avatar.setFirstPersonMode(this.viewMode === '1p');
+    this.avatar.setVisible(true);
+    this.avatar.update(
+      this.lonRad,
+      this.latRad,
+      this.feetHeight,
+      forward,
+      up,
+      this.walkPhase,
+      0,
+      0,
+      s,
+      null,
+      null,
+      null,
+      { type: poseType, u }
+    );
+
+    // ── Cinematic Camera Choreography (Looks Gorgeous in BOTH 1P AND 3P!) ──
+    const lerp = Cesium.Math.lerp;
+    const smooth = (t) => {
+      const c = Math.max(0, Math.min(1, t));
+      return c * c * (3 - 2 * c);
+    };
+
+    const camPos = this._camPosScratch;
+    const camDir = this._camDirScratch;
+    const camUp = this._camUpScratch;
+
+    const setCameraLocal = (cX, cY, cZ, tX, tY, tZ) => {
+      camPos.x = origin.x + right.x * (cX * s) + forward.x * (cY * s) + up.x * (cZ * s);
+      camPos.y = origin.y + right.y * (cX * s) + forward.y * (cY * s) + up.y * (cZ * s);
+      camPos.z = origin.z + right.z * (cX * s) + forward.z * (cY * s) + up.z * (cZ * s);
+
+      const tx = origin.x + right.x * (tX * s) + forward.x * (tY * s) + up.x * (tZ * s);
+      const ty = origin.y + right.y * (tX * s) + forward.y * (tY * s) + up.y * (tZ * s);
+      const tz = origin.z + right.z * (tX * s) + forward.z * (tY * s) + up.z * (tZ * s);
+
+      camDir.x = tx - camPos.x;
+      camDir.y = ty - camPos.y;
+      camDir.z = tz - camPos.z;
+      Cesium.Cartesian3.normalize(camDir, camDir);
+
+      // Build clean horizon-level orthogonal up vector
+      const side = Cesium.Cartesian3.cross(camDir, up, new Cesium.Cartesian3());
+      if (Cesium.Cartesian3.magnitudeSquared(side) > 1e-6) {
+        Cesium.Cartesian3.normalize(side, side);
+        Cesium.Cartesian3.cross(side, camDir, camUp);
+        Cesium.Cartesian3.normalize(camUp, camUp);
+      } else {
+        Cesium.Cartesian3.clone(up, camUp);
+      }
+      this.viewer.camera.setView(this._viewDestOptions);
+    };
+
+    const is1P = this.viewMode === '1p';
+
+    if (anim.type === 'open' || anim.type === 'close') {
+      const p = anim.type === 'close' ? 1 - u : u;
+      if (is1P) {
+        // 1P: Eyes look smoothly down into your hands as you pull the backpack off & zoom straight into the open mouth!
+        const kLook = smooth(Math.min(1, p / 0.72));
+        const kZoom = smooth(Math.max(0, (p - 0.74) / 0.26));
+        const cY = lerp(0.14, 0.24, kZoom);
+        const cZ = lerp(HUMAN.EYE_HEIGHT, 1.56, kLook) - 0.16 * kZoom;
+        const tY = lerp(2.0, 0.37, kLook);
+        const tZ = lerp(HUMAN.EYE_HEIGHT - 0.1, 1.24, kLook);
+        setCameraLocal(0, cY, cZ, 0, tY, tZ);
+      } else {
+        // 3P: Smoothly swing around right side from behind -> front-right hero angle showing hands unzipping bag -> zoom into open bag!
+        const kOrb = smooth(Math.min(1, p / 0.70));
+        const kZoom = smooth(Math.max(0, (p - 0.74) / 0.26));
+        const ang = lerp(Math.PI, 0.42, kOrb); // PI = directly behind, 0.42 rad = crisp front-right hero angle!
+        const rad = lerp(lerp(HUMAN.THIRD_PERSON_DIST, 1.85, kOrb), 0.36, kZoom);
+        const cX = Math.sin(ang) * rad;
+        const cY = Math.cos(ang) * rad + 0.35 * kZoom;
+        const cZ = lerp(lerp(1.80, 1.62, kOrb), 1.48, kZoom);
+        const tY = lerp(0.0, 0.36, kOrb);
+        const tZ = lerp(1.32, 1.24, kOrb);
+        setCameraLocal(cX, cY, cZ, 0, tY, tZ);
+      }
+    } else if (anim.type === 'drone_deploy') {
+      if (is1P) {
+        // 1P: Watch hands lift drone from bag -> crouch down to ground -> stand up -> glide straight into drone nose FPV lens!
+        if (u < 0.76) {
+          const crouchK = u < 0.34 ? 0 : smooth((u - 0.34) / 0.42);
+          const cZ = lerp(1.64, 1.06, crouchK);
+          const tY = lerp(0.45, 1.35, crouchK);
+          const tZ = lerp(1.32, 0.14, crouchK);
+          setCameraLocal(0, 0.16, cZ, 0, tY, tZ);
+        } else {
+          const diveK = smooth((u - 0.76) / 0.24);
+          const cY = lerp(0.16, 1.45, diveK);
+          const cZ = lerp(1.18, 0.18, diveK);
+          const tY = lerp(1.35, 6.0, diveK);
+          const tZ = lerp(0.14, 1.85, diveK); // Matches 24° FPV uptilt seamlessly!
+          setCameraLocal(0, cY, cZ, 0, tY, tZ);
+        }
+      } else {
+        // 3P: Hero side-front view of taking drone out, crouching to set down, putting on goggles & controller -> fly into drone lens!
+        if (u < 0.76) {
+          const k = smooth(u / 0.76);
+          const cX = lerp(0.95, 1.55, k);
+          const cY = lerp(1.65, 1.25, k);
+          const cZ = lerp(1.58, 1.12, k);
+          const tY = lerp(0.40, 0.88, k);
+          const tZ = lerp(1.22, 0.45, k);
+          setCameraLocal(cX, cY, cZ, 0, tY, tZ);
+        } else {
+          const diveK = smooth((u - 0.76) / 0.24);
+          const cX = lerp(1.55, 0.0, diveK);
+          const cY = lerp(1.25, 1.46, diveK);
+          const cZ = lerp(1.12, 0.18, diveK);
+          const tY = lerp(0.88, 6.0, diveK);
+          const tZ = lerp(0.45, 1.85, diveK);
+          setCameraLocal(cX, cY, cZ, 0, tY, tZ);
+        }
+      }
+    }
+
+    if (u >= 1) {
+      const cb = anim.onComplete;
+      this.backpackAnim = null;
+      cb?.();
+    }
   }
 
   getTelemetry() {

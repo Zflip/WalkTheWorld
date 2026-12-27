@@ -528,4 +528,31 @@ export class SoundEngine {
       this._droneAirGain.gain.setTargetAtTime(0.022 + thr * 0.065 + spd * 0.055 + pw * 0.04, now, 0.04);
     }
   }
+
+  /**
+   * Realistic crisp nylon backpack zipper sweep sound (opening or zipping shut).
+   */
+  playZipper(opening = true) {
+    if (this.muted) return;
+    const ctx = this._ensureCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const steps = 16;
+    const dur = 0.34;
+    for (let i = 0; i < steps; i++) {
+      const t = now + (i / steps) * dur;
+      const frac = opening ? i / steps : 1 - i / steps;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(1600 + frac * 1450 + (i % 2) * 180, t);
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.linearRampToValueAtTime(0.032, t + 0.004);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.018);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.02);
+    }
+  }
 }

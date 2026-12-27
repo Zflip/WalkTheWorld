@@ -10,27 +10,27 @@ import {
   PRESET_LOCATIONS,
   STORAGE_KEYS,
 } from './config.js?v=70';
-import { WorldManager } from './world.js?v=70';
-import { HumanAvatar } from './avatar.js?v=66';
-import { PlayerController } from './player.js?v=71';
-import { InputController } from './controls.js?v=70';
+import { WorldManager } from './world.js?v=72';
+import { HumanAvatar } from './avatar.js?v=72';
+import { PlayerController } from './player.js?v=72';
+import { InputController } from './controls.js?v=72';
 import { GamepadManager } from './gamepad.js?v=70';
 import { GoogleAuthManager } from './auth.js?v=70';
 import { HouseInteriorManager } from './interiors.js?v=71';
 import { WeatherManager } from './weather.js?v=69';
 import { WaterManager } from './water.js?v=66';
-import { MultiplayerManager, PLAYER_COLORS } from './multiplayer.js?v=70';
+import { MultiplayerManager, PLAYER_COLORS } from './multiplayer.js?v=72';
 import { ProximityVoiceManager } from './voice.js?v=69';
 import { CountryBordersManager } from './borders.js?v=59';
 import { VehicleManager } from './vehicles.js?v=65';
 import { BoatManager } from './boats.js?v=59';
 import { CombatManager } from './combat.js?v=69';
-import { PlanetaryOverlaysManager } from './overlays.js?v=68';
-import { SoundEngine } from './audio.js?v=59';
+import { PlanetaryOverlaysManager } from './overlays.js?v=72';
+import { SoundEngine } from './audio.js?v=72';
 import { ARCameraManager } from './ar-camera.js?v=59';
 import { WorldScanManager, SUPABASE_SETUP_SQL } from './scans.js?v=59';
 import { GraffitiManager, GRAFFITI_COLORS } from './graffiti.js?v=59';
-import { FpvDroneManager } from './drone.js?v=68';
+import { FpvDroneManager } from './drone.js?v=72';
 import { KingOfTheHillManager } from './koth.js?v=69';
 
 const Cesium = window.Cesium;
@@ -148,6 +148,7 @@ class WalkTheWorldApp {
       },
       onInteractVehicle: () => this._handleInteractVehicle(),
       onOpenChat: () => this.openChat(),
+      onToggleBackpack: () => this._handleToggleBackpack(),
       onToggleHouseBuilder: () => this._handleToggleHouseBuilder(),
       onToggleGraffiti: () => this._handleToggleGraffiti(),
       onToggleFpvDrone: () => this._handleToggleFpvDrone(),
@@ -260,7 +261,15 @@ class WalkTheWorldApp {
 
     // Top HUD buttons
     this.btnLocation = document.getElementById('btnLocation');
+    this.btnBackpack = document.getElementById('btnBackpack');
     this.btnFpvDrone = document.getElementById('btnFpvDrone');
+
+    // Full-Screen Open Backpack Overlay elements
+    this.elBackpackOverlay = document.getElementById('backpackOverlay');
+    this.btnBackpackClose = document.getElementById('btnBackpackClose');
+    this.btnBpItemDrone = document.getElementById('btnBpItemDrone');
+    this.backpackOpen = false;
+    this.backpackBusy = false;
     this.btnHouseBuilder = document.getElementById('btnHouseBuilder');
     this.btnGraffitiMode = document.getElementById('btnGraffitiMode');
     this.btnGoogleAuth = document.getElementById('btnGoogleAuth');
@@ -452,6 +461,9 @@ class WalkTheWorldApp {
 
     // Events: HUD buttons
     this.btnLocation.addEventListener('click', () => this.openTeleportModal());
+    this.btnBackpack?.addEventListener('click', () => this._handleToggleBackpack());
+    this.btnBackpackClose?.addEventListener('click', () => this._closeBackpack());
+    this.btnBpItemDrone?.addEventListener('click', () => this._deployDroneFromBackpack());
     this.btnFpvDrone?.addEventListener('click', () => this._handleToggleFpvDrone());
     this.btnHouseBuilder?.addEventListener('click', () => this._handleToggleHouseBuilder());
     this.btnGraffitiMode?.addEventListener('click', () => this._handleToggleGraffiti());
@@ -996,9 +1008,13 @@ class WalkTheWorldApp {
       this._handleSnapGround();
     });
 
-    // Allow Escape to close modals & P to open Multiplayer
+    // Allow Escape to close modals/backpack & P to open Multiplayer
     window.addEventListener('keydown', (e) => {
       if (e.code === 'Escape' && this.hasStarted) {
+        if (this.backpackOpen) {
+          this._closeBackpack();
+          return;
+        }
         if (
           !this.elTeleportModal.classList.contains('hidden') ||
           !this.elSetupModal.classList.contains('hidden') ||
@@ -1008,6 +1024,9 @@ class WalkTheWorldApp {
         ) {
           this.closeModals();
         }
+      } else if ((e.code === 'KeyI' || e.code === 'Tab') && this.hasStarted && this.backpackOpen) {
+        e.preventDefault();
+        this._closeBackpack();
       } else if (e.code === 'KeyP' && this.hasStarted) {
         const tag = e.target?.tagName;
         if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') {
@@ -1534,6 +1553,79 @@ class WalkTheWorldApp {
     if (this.hasStarted) {
       this.input.setPaused(false);
     }
+  }
+
+  _handleToggleBackpack() {
+    if (!this.hasStarted || this.backpackBusy) return;
+    if (this.backpackOpen) {
+      this._closeBackpack();
+      return;
+    }
+    if (this.vehicles.isControllingPlayer() || this.boats.isControllingPlayer() || this.drone.isActive()) {
+      return;
+    }
+    if (this.arCamera.isActive()) this.arCamera.stop();
+    if (this.graffiti.isActive()) this.graffiti.setActive(false);
+    if (this.interiors.isBuilderActive()) this.interiors.setBuilderActive(false);
+    this.closeChat();
+    this.closeModals();
+
+    if (document.pointerLockElement) {
+      document.exitPointerLock?.();
+    }
+
+    this.backpackBusy = true;
+    this.btnBackpack?.classList.add('active');
+    this.input.setPaused(true);
+
+    // Play full 3D take-off, swing-to-front, unzip & zoom-into-backpack animation (works in both 1P & 3P!)
+    this.player.startBackpackAnimation('open', () => {
+      this.backpackBusy = false;
+      this.backpackOpen = true;
+      if (this.elBackpackOverlay) {
+        this.elBackpackOverlay.classList.remove('hidden');
+        requestAnimationFrame(() => this.elBackpackOverlay?.classList.add('visible'));
+      }
+    });
+  }
+
+  _closeBackpack() {
+    if (!this.backpackOpen || this.backpackBusy) return;
+    this.backpackOpen = false;
+    this.backpackBusy = true;
+
+    if (this.elBackpackOverlay) {
+      this.elBackpackOverlay.classList.remove('visible');
+      setTimeout(() => this.elBackpackOverlay?.classList.add('hidden'), 260);
+    }
+
+    // Play smooth reverse zip-shut & sling-onto-shoulders animation!
+    this.player.startBackpackAnimation('close', () => {
+      this.backpackBusy = false;
+      this.btnBackpack?.classList.remove('active');
+      this.input.setPaused(false);
+    });
+  }
+
+  _deployDroneFromBackpack() {
+    if (!this.backpackOpen || this.backpackBusy) return;
+    this.backpackOpen = false;
+    this.backpackBusy = true;
+
+    if (this.elBackpackOverlay) {
+      this.elBackpackOverlay.classList.remove('visible');
+      setTimeout(() => this.elBackpackOverlay?.classList.add('hidden'), 240);
+    }
+    this.btnBackpack?.classList.remove('active');
+    this.player.resetToHumanSize();
+
+    // Play full 3D animation: lift 5" FPV drone out of backpack -> crouch & set on ground ->
+    // put on FPV Goggles + grip FPV Radio Controller -> smoothly dive camera into drone FPV lens!
+    this.player.startBackpackAnimation('drone_deploy', () => {
+      this.backpackBusy = false;
+      this.input.setPaused(false);
+      this.drone.launch(this.player, { fromGroundSetDown: true, forwardDistM: 1.35 });
+    });
   }
 
   _handleToggleFpvDrone() {

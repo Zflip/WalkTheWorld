@@ -22,6 +22,14 @@ const NIGHT_LIGHTS_FALLBACK_URLS = [
   'https://unpkg.com/three-globe/example/img/earth-night.jpg',
 ];
 
+const GLOBAL_WATER_MASK_URLS = [
+  'https://cdn.jsdelivr.net/npm/three-globe/example/img/earth-water.png',
+  'https://unpkg.com/three-globe/example/img/earth-water.png',
+];
+
+// Satellite vendor copyrights that Google Photorealistic 3D Tiles tags specifically on 2D-only DEM tiles
+const VENDOR_2D_REGEX = /landsat|copernicus|airbus|maxar|cnes|terrametrics|data sio|gebco|u\.s\. navy|nga|noaa|digitalglobe|vexcel|usgs|spot/i;
+
 /**
  * Verified Google Photorealistic 3D Tiles Country & Macro-Region Envelopes:
  * [latDeg, lonDeg, radiusLatDeg, radiusLonDeg].
@@ -394,10 +402,13 @@ export class PlanetaryOverlaysManager {
     this._sunDirScratch = new Cesium.Cartesian3(1, 0, 0);
 
     // 2. Ultra-Precise Ground-Draped Gray Zones:
-    //    - Global/Regional: 500 m NASA urban footprint inside verified 3D countries
-    //    - Local/Human scale: LIVE Google 3D Tiles triangle/geometry-density classifier (~15 m precision!)
+    //    - Global Land/Water Mask (earth-water.png) so WATER IS NEVER A GRAY ZONE!
+    //    - Live Google 3D Tiles Copyright + Geometry Classifier so real 3D houses are NEVER gray!
     this.grayZonesEnabled = false;
     this._grayGlobalUploaded = false;
+    this._waterMaskStarted = false;
+    this._waterMaskReady = false;
+    this._waterMaskPixels = null;
     this._grayLocalCenterLat = 999;
     this._grayLocalCenterLon = 999;
     this._grayLocalTier = -1;
@@ -744,19 +755,104 @@ export class PlanetaryOverlaysManager {
   }
 
   /**
+   * Load global high-res CORS-enabled land/water mask (`earth-water.png`) so oceans, seas,
+   * bays, and major lakes are NEVER shaded as Gray Zones (both in GPU shader & CPU local SDF!).
+   */
+  _ensureWaterMaskTexture(shader) {
+    if (this._waterMaskStarted || !shader) return;
+    this._waterMaskStarted = true;
+
+    const tryLoad = (idx) => {
+      if (idx >= GLOBAL_WATER_MASK_URLS.length) return;
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = () => {
+        try {
+          const w = this.isMobile ? 1024 : 2048;
+          const h = this.isMobile ? 512 : 1024;
+          const c = document.createElement('canvas');
+          c.width = w;
+          c.height = h;
+          const ctx = c.getContext('2d', { willReadFrequently: true });
+          ctx.drawImage(img, 0, 0, w, h);
+          this._waterMaskPixels = ctx.getImageData(0, 0, w, h);
+          this._waterMaskReady = true;
+          this._observedDirty = true;
+
+          const activeShader = this.world?.tilesetShader;
+          if (activeShader) {
+            const tex = new Cesium.TextureUniform({
+              typedArray: new Uint8Array(this._waterMaskPixels.data.buffer),
+              width: w,
+              height: h,
+              pixelFormat: Cesium.PixelFormat.RGBA,
+              pixelDatatype: Cesium.PixelDatatype.UNSIGNED_BYTE,
+              minificationFilter: Cesium.TextureMinificationFilter.LINEAR,
+              magnificationFilter: Cesium.TextureMagnificationFilter.LINEAR,
+              repeat: false,
+            });
+            activeShader.setUniform('u_gzWaterMask', tex);
+            activeShader.setUniform('u_gzHasWaterMask', 1.0);
+          }
+        } catch {
+          tryLoad(idx + 1);
+        }
+      };
+      img.onerror = () => tryLoad(idx + 1);
+      img.src = GLOBAL_WATER_MASK_URLS[idx];
+    };
+    tryLoad(0);
+  }
+
+  _isGlobalWater(latDeg, lonDeg) {
+    if (!this._waterMaskPixels) return false;
+    const u = (((lonDeg + 180) % 360) + 360) % 360 / 360;
+    const v = Math.max(0, Math.min(1, (90 - latDeg) / 180));
+    const px = Math.min(this._waterMaskPixels.width - 1, Math.floor(u * this._waterMaskPixels.width));
+    const py = Math.min(this._waterMaskPixels.height - 1, Math.floor(v * this._waterMaskPixels.height));
+    const r = this._waterMaskPixels.data[(py * this._waterMaskPixels.width + px) * 4];
+    return r > 85;
+  }
+
+  /**
+   * Extract Google's own per-tile copyright attribution string from loaded glTF/3DTiles content.
+   * Real 3D photogrammetry tiles are credited exclusively to "Google", whereas 2D-only satellite
+   * tiles carry vendor attributions ("Airbus", "Landsat / Copernicus", "Maxar", "Data SIO", etc.)!
+   */
+  _getTileCopyright(tile) {
+    try {
+      const c = tile?.content;
+      if (!c) return '';
+      const m = c._model;
+      const assetCopy =
+        m?._sceneGraph?._components?.asset?.copyright ||
+        m?.gltf?.asset?.copyright ||
+        m?._loader?._gltfJson?.asset?.copyright ||
+        c._gltf?.asset?.copyright ||
+        '';
+      if (assetCopy) return String(assetCopy);
+      // Fallback: check tile credit strings attached by CesiumJS
+      const credits = tile._credits || c._credits;
+      if (Array.isArray(credits) && credits.length > 0) {
+        return credits.map((cr) => cr?.html || cr?.text || '').join(' ');
+      }
+    } catch {}
+    return '';
+  }
+
+  /**
    * Inspect a loaded Google Photorealistic 3D Tile and classify whether Google actually
    * streamed a 3D photogrammetry mesh (houses/buildings/trees) vs a flat 2D satellite DEM tile!
+   * Uses Google's own tile copyright metadata + leaf geometricError + triangle density.
    */
   _classifyGoogleTile(tile) {
     if (!tile || !tile.content || !tile.content.ready) return;
     const sphere = tile.boundingSphere;
     if (!sphere || !sphere.center) return;
     const rM = sphere.radius;
-    if (!Number.isFinite(rM) || rM < 6 || rM > 950) return;
+    if (!Number.isFinite(rM) || rM < 5 || rM > 1400) return;
 
     const tris = tile.content.trianglesLength || 0;
-    if (tris <= 0) return;
-
     const geomBytes = tile.content.geometryByteLength || 0;
     const texBytes = Math.max(1, tile.content.texturesByteLength || 1);
     const areaM2 = Math.PI * rM * rM;
@@ -764,12 +860,23 @@ export class PlanetaryOverlaysManager {
     const geomPerM2 = geomBytes / areaM2;
     const geomToTex = geomBytes / texBytes;
     const ge = Number.isFinite(tile.geometricError) ? tile.geometricError : 99;
-    const isLeaf = !tile.children || tile.children.length === 0 || ge <= 4.0;
+    const isLeaf = !tile.children || tile.children.length === 0 || ge <= 4.5;
 
-    // 3D photogrammetry tiles pack dense vertical building/house/tree geometry (20x-100x higher density than 2D DEM!)
-    const is3D = (rM <= 420) && (triDensity >= 0.052 || geomPerM2 >= 3.0 || (ge <= 2.2 && geomToTex >= 0.24));
-    // Only mark a tile strictly 2D-only when it is a leaf/near-leaf tile with genuinely sparse flat terrain geometry
-    const is2D = !is3D && isLeaf && triDensity < 0.040 && geomPerM2 < 2.2 && (ge > 2.2 || geomToTex < 0.17);
+    // Signal 1: Google's exact per-tile copyright attribution (highest accuracy!)
+    const copyStr = this._getTileCopyright(tile);
+    const has2DVendor = Boolean(copyStr && VENDOR_2D_REGEX.test(copyStr));
+    const isPureGoogle3DCopy = Boolean(copyStr && /google/i.test(copyStr) && !has2DVendor);
+
+    // Signal 2: Real 3D photogrammetry tiles refine to small geometricError (<= 3.0 m) & richer geometry
+    // (lowered density threshold so suburban houses, parks & rural 3D villages are NEVER misclassified as 2D!)
+    const is3D =
+      (!has2DVendor && rM <= 550 && (isPureGoogle3DCopy || ge <= 2.8 || triDensity >= 0.016 || geomPerM2 >= 1.15 || (ge <= 3.6 && geomToTex >= 0.19)));
+
+    // Only mark strictly 2D when Google explicitly attributes a 2D satellite vendor OR a coarse flat leaf tile
+    const is2D =
+      !is3D &&
+      (has2DVendor || (isLeaf && ge >= 4.2 && triDensity < 0.014 && geomPerM2 < 0.95));
+
     if (!is3D && !is2D) return;
 
     const carto = Cesium.Cartographic.fromCartesian(sphere.center, Cesium.Ellipsoid.WGS84, this._tileCartoScratch);
@@ -782,7 +889,8 @@ export class PlanetaryOverlaysManager {
     const qLon = Math.round(lonDeg * 3200);
     const key = `${qLat}_${qLon}`;
     const prev = this._observedTiles.get(key);
-    // Finer smaller-radius tile always overrides coarser parent tile
+    // Real 3D tile always beats coarser 2D tile; finer smaller-radius tile overrides coarser parent tile
+    if (prev && prev.is3D && !is3D && prev.rM < rM) return;
     if (prev && prev.rM < rM * 0.85 && prev.is3D === is3D) return;
 
     this._observedTiles.set(key, {
@@ -794,7 +902,7 @@ export class PlanetaryOverlaysManager {
     });
     this._observedDirty = true;
 
-    if (this._observedTiles.size > 1600) {
+    if (this._observedTiles.size > 2000) {
       const oldestKey = this._observedTiles.keys().next().value;
       this._observedTiles.delete(oldestKey);
     }
@@ -949,30 +1057,39 @@ export class PlanetaryOverlaysManager {
       for (let px = 0; px < sz; px++) {
         let gLon = minLon + ((px + 0.5) / sz) * spanLon;
         if (gLon > 180) gLon -= 360;
+        // Water is NEVER a Gray Zone!
+        if (this._isGlobalWater(gLat, gLon)) {
+          isGrayGrid[rowOff + px] = 0;
+          continue;
+        }
         if (!inCountry) {
           isGrayGrid[rowOff + px] = 1;
           continue;
         }
-        if (this._nightGlobalReady) {
+        const dCore = nearbyCores.length > 0 ? this._signedDistanceDeg(gLat, gLon, nearbyCores) : 1.0;
+        if (dCore <= 0) {
+          isGrayGrid[rowOff + px] = 0;
+        } else if (this._nightGlobalReady) {
           const dens = this._sampleNasaUrbanDensity(gLat, gLon);
-          isGrayGrid[rowOff + px] = dens >= 0.048 ? 0 : 1;
+          isGrayGrid[rowOff + px] = dens >= 0.016 ? 0 : 1;
         } else {
-          const dCore = nearbyCores.length > 0 ? this._signedDistanceDeg(gLat, gLon, nearbyCores) : 1.0;
-          isGrayGrid[rowOff + px] = dCore > 0 ? 1 : 0;
+          isGrayGrid[rowOff + px] = 1;
         }
       }
     }
 
-    // 2. Stamp LIVE observed Google 3D Tiles (sorted coarsest -> finest so exact ~30 m leaf tiles win!)
+    // 2. Stamp LIVE observed Google 3D Tiles:
+    //    Stamp 2D satellite tiles FIRST, then real 3D photogrammetry tiles SECOND (with generous radius)
+    //    so real 3D houses/buildings NEVER get swallowed into a Gray Zone!
     const localObs = [];
     for (const obs of this._observedTiles.values()) {
-      if (Math.abs(obs.lat - latDeg) > halfLat + 0.02) continue;
+      if (Math.abs(obs.lat - latDeg) > halfLat + 0.025) continue;
       let dl = obs.lon - minLon;
       if (dl < 0) dl += 360;
-      if (dl > spanLon + 0.04) continue;
+      if (dl > spanLon + 0.05) continue;
       localObs.push(obs);
     }
-    localObs.sort((a, b) => b.rM - a.rM);
+    localObs.sort((a, b) => (a.is3D === b.is3D ? b.rM - a.rM : a.is3D ? 1 : -1));
 
     for (let i = 0; i < localObs.length; i++) {
       const obs = localObs[i];
@@ -980,7 +1097,8 @@ export class PlanetaryOverlaysManager {
       if (dl < 0) dl += 360;
       const cx = (dl / spanLon) * sz;
       const cy = ((obs.lat - minLat) / spanLat) * sz;
-      const radPx = Math.max(1.5, ((obs.rM * 0.92) / (halfM * 2)) * sz);
+      const radMult = obs.is3D ? 1.18 : 0.92;
+      const radPx = Math.max(1.8, ((obs.rM * radMult) / (halfM * 2)) * sz);
       const r2 = radPx * radPx;
       const x0 = Math.max(0, Math.floor(cx - radPx));
       const x1 = Math.min(sz - 1, Math.ceil(cx + radPx));
@@ -1139,9 +1257,12 @@ export class PlanetaryOverlaysManager {
       }
     }
 
-    // 2. Ultra-Precise Ground-Draped Gray Zones (500 m NASA urban footprints + LIVE Google 3D Tiles geometry!)
-    if (this.grayZonesEnabled && !this._grayGlobalUploaded) {
-      this._uploadGlobalGraySdf(shader);
+    // 2. Ultra-Precise Ground-Draped Gray Zones (Land-Only + Live Google 3D Tiles copyright/geometry classifier!)
+    if (this.grayZonesEnabled) {
+      this._ensureWaterMaskTexture(shader);
+      if (!this._grayGlobalUploaded) {
+        this._uploadGlobalGraySdf(shader);
+      }
     }
     shader.setUniform('u_gzEnabled', this.grayZonesEnabled ? 1.0 : 0.0);
 
