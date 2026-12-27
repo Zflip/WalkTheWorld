@@ -22,6 +22,25 @@ const Cesium = window.Cesium;
 const SLOT_DURATION_MS = 10 * 60 * 1000; // 10 minutes per event
 const CAPTURE_RADIUS_M = 10.0;           // 10 m capture zone radius
 const PEAK_SEARCH_RADIUS_M = 500.0;      // Find highest point within 500 m
+const HOUSE_SEARCH_RADIUS_M = 220.0;     // Search for nearby house roofs around the peak
+
+const OVERPASS_MIRRORS = [
+  'https://overpass-api.de/api/interpreter',
+  'https://overpass.kumi.systems/api/interpreter',
+];
+
+const HOUSE_PRIORITY_TYPES = new Set([
+  'house',
+  'detached',
+  'villa',
+  'bungalow',
+  'semidetached_house',
+  'terrace',
+  'chalet',
+  'cabin',
+  'residential',
+  'farm',
+]);
 
 // Diverse global pool of verified 3D-scanned (non-grayzone!) hilly & scenic regions
 const KOTH_3D_SEEDS = [
@@ -108,12 +127,15 @@ export class KingOfTheHillManager {
     this._settleTimer = 0;
     this._localInside = false;
 
-    // 3D Visuals: Global-Scale Towering Sky Beacon + Local 10 m Capture Ring + Label
+    // 3D Visuals: Global-Scale Towering Sky Beacon + Grounded 10 m Platform Skirt + Capture Zone + Labels
     this.beaconLines = this.viewer.scene.primitives.add(new Cesium.PolylineCollection());
     this.beaconBeamCore = null;
     this.beaconBeamGlow = null;
     this.zoneRingLine = null;
+    this.zoneGroundRing = null;
     this.zoneCylinder = null;
+    this.zoneSkirt = null;
+    this.zoneDeck = null;
     this.labelCollection = this.viewer.scene.primitives.add(
       new Cesium.LabelCollection({ scene: this.viewer.scene })
     );
@@ -144,8 +166,67 @@ export class KingOfTheHillManager {
   }
 
   /**
-   * Pick a deterministic non-grayzone base spot for `slotId`, then query real elevation
-   * across 37 sample points covering a 500 m radius to find the exact HIGHEST POINT!
+   * Deterministically queries OpenStreetMap (Overpass) for nearby houses around the hilltop peak.
+   * Prioritizes actual houses (house/detached/villa/residential/etc.) closest to the peak so every
+   * online player gets the EXACT same house roof!
+   */
+  async _findNearbyHouse(peakLat, peakLon) {
+    const query =
+      `[out:json][timeout:6];(` +
+      `way["building"~"^(house|detached|residential|semidetached_house|terrace|villa|bungalow|cabin|chalet|farm|apartments|yes)$"]` +
+      `(around:${HOUSE_SEARCH_RADIUS_M},${peakLat.toFixed(5)},${peakLon.toFixed(5)});` +
+      `);out center tags 50;`;
+
+    for (const endpoint of OVERPASS_MIRRORS) {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 5500);
+      try {
+        const res = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
+          body: 'data=' + encodeURIComponent(query),
+          signal: ctrl.signal,
+        });
+        clearTimeout(timer);
+        if (!res.ok) continue;
+        const json = await res.json();
+        const elems = Array.isArray(json?.elements) ? json.elements : [];
+        const candidates = [];
+        for (const el of elems) {
+          const cLat = Number(el?.center?.lat);
+          const cLon = Number(el?.center?.lon);
+          if (!Number.isFinite(cLat) || !Number.isFinite(cLon)) continue;
+          const bType = String(el?.tags?.building || 'yes').toLowerCase();
+          if (bType === 'garage' || bType === 'garages' || bType === 'shed' || bType === 'hut' || bType === 'kiosk') {
+            continue;
+          }
+          const isHouse = HOUSE_PRIORITY_TYPES.has(bType);
+          const dist = this._distMeters(peakLat, peakLon, cLat, cLon);
+          candidates.push({
+            id: Number(el.id) || 0,
+            lat: cLat,
+            lon: cLon,
+            bType,
+            tier: isHouse ? 0 : 1,
+            dist,
+          });
+        }
+        if (candidates.length > 0) {
+          // Deterministic sort: real houses first, then closest to the hilltop peak, then OSM ID
+          candidates.sort((a, b) => (a.tier - b.tier) || (a.dist - b.dist) || (a.id - b.id));
+          return candidates[0];
+        }
+        return null;
+      } catch {
+        clearTimeout(timer);
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Pick a deterministic non-grayzone base spot for `slotId`, find the highest point within
+   * 500 m, and if any house is nearby, place the KOTH directly onto that house's roof!
    */
   async _startEventForSlot(slotId) {
     this.slotId = slotId;
@@ -225,20 +306,39 @@ export class KingOfTheHillManager {
     // Abort if slot rolled over while fetching
     if (this.slotId !== slotId) return;
 
+    // Check if there are any houses near the hilltop peak — if so, place KOTH right on a house roof!
+    let onHouseRoof = false;
+    const nearbyHouse = await this._findNearbyHouse(bestLat, bestLon);
+    if (this.slotId !== slotId) return;
+    if (nearbyHouse) {
+      bestLat = nearbyHouse.lat;
+      bestLon = nearbyHouse.lon;
+      onHouseRoof = true;
+    }
+
     this.hill = {
-      name: seed.name,
+      name: onHouseRoof ? `${seed.name} (House Roof)` : seed.name,
+      baseName: seed.name,
       lat: bestLat,
       lon: bestLon,
-      height: bestElev + 1.0,
+      height: bestElev + (onHouseRoof ? 8.0 : 1.0),
+      skirtBottomHeight: bestElev - 24.0,
+      perimeterHeights: null,
       baseLat,
       baseLon,
+      onHouseRoof,
+      settleBand: 0, // 0=unsettled, 1=<2500m, 2=<600m, 3=<180m, 4=<60m
       settled3D: false,
       settledNear3D: false,
     };
     this.status = 'active';
     this._buildVisuals();
     this.audio?.playTeleport();
-    this.callbacks.onEventAnnounce?.(`👑 King of the Hill LIVE at ${seed.name}! Hold the 10 m peak to win 1 🪙 Sheckle!`);
+    this.callbacks.onEventAnnounce?.(
+      onHouseRoof
+        ? `👑 King of the Hill LIVE on a house roof in ${seed.name}! Hold the 10 m roof zone to win 1 🪙 Sheckle!`
+        : `👑 King of the Hill LIVE at ${seed.name}! Hold the 10 m peak to win 1 🪙 Sheckle!`
+    );
   }
 
   _clearVisuals() {
@@ -246,10 +346,19 @@ export class KingOfTheHillManager {
     this.beaconBeamCore = null;
     this.beaconBeamGlow = null;
     this.zoneRingLine = null;
+    this.zoneGroundRing = null;
     if (this.zoneCylinder && !this.zoneCylinder.isDestroyed()) {
       this.viewer.scene.primitives.remove(this.zoneCylinder);
     }
     this.zoneCylinder = null;
+    if (this.zoneSkirt && !this.zoneSkirt.isDestroyed()) {
+      this.viewer.scene.primitives.remove(this.zoneSkirt);
+    }
+    this.zoneSkirt = null;
+    if (this.zoneDeck && !this.zoneDeck.isDestroyed()) {
+      this.viewer.scene.primitives.remove(this.zoneDeck);
+    }
+    this.zoneDeck = null;
     if (this.beaconLabel) {
       this.labelCollection.remove(this.beaconLabel);
       this.beaconLabel = null;
@@ -261,10 +370,61 @@ export class KingOfTheHillManager {
     this._lastRingColorKey = '';
   }
 
+  /**
+   * Builds a solid grounded circular platform skirt extending from `hill.height` straight DOWNWARDS
+   * all the way into the terrain/house below so edges NEVER float in mid-air on steep hills or roofs!
+   */
+  _createGroundedSkirtPrimitive(lat, lon, topH, bottomH, beamCol) {
+    const skirtHeight = Math.max(8.0, Math.min(52.0, topH - bottomH));
+    const midH = topH - skirtHeight * 0.5;
+    const skirtMatrix = Cesium.Transforms.eastNorthUpToFixedFrame(
+      Cesium.Cartesian3.fromDegrees(lon, lat, midH)
+    );
+
+    // Solid dark architectural pedestal wall tinted slightly with team/capture status color
+    const wallCol = Cesium.Color.lerp(
+      Cesium.Color.fromCssColorString('#141b29'),
+      beamCol,
+      0.24,
+      new Cesium.Color()
+    ).withAlpha(0.92);
+
+    return this.viewer.scene.primitives.add(
+      new Cesium.Primitive({
+        geometryInstances: new Cesium.GeometryInstance({
+          geometry: new Cesium.CylinderGeometry({
+            length: skirtHeight,
+            topRadius: CAPTURE_RADIUS_M,
+            bottomRadius: CAPTURE_RADIUS_M + 0.55, // Subtle sturdy outward batter down into the ground
+            slices: 40,
+            vertexFormat: Cesium.PerInstanceColorAppearance.VERTEX_FORMAT,
+          }),
+          attributes: {
+            color: Cesium.ColorGeometryInstanceAttribute.fromColor(wallCol),
+          },
+        }),
+        appearance: new Cesium.PerInstanceColorAppearance({
+          translucent: true,
+          closed: false,
+          renderState: {
+            depthTest: { enabled: true },
+            depthMask: true,
+          },
+        }),
+        modelMatrix: skirtMatrix,
+        allowPicking: false,
+        asynchronous: false,
+      })
+    );
+  }
+
   _buildVisuals(colorCss = '#facc15') {
     if (!this.hill) return;
     this._clearVisuals();
     const { lat, lon, height } = this.hill;
+    const skirtBottom = Number.isFinite(this.hill.skirtBottomHeight)
+      ? Math.min(height - 10.0, this.hill.skirtBottomHeight)
+      : height - 26.0;
 
     // 1. Global-Scale Towering Sky Beacon (rises 850 km straight up so you see it from SPACE!)
     const basePos = Cesium.Cartesian3.fromDegrees(lon, lat, Math.max(-50, height));
@@ -288,16 +448,38 @@ export class KingOfTheHillManager {
       }),
     });
 
-    // 2. Crisp 10 m Radius Capture Ring hugging the hilltop
+    // 2. Crisp 10 m Radius Top Capture Ring + Vertical Support Ribs extending straight down into the ground
     const ringPts = [];
-    const segs = 48;
+    const groundRingPts = [];
+    const segs = 40;
     const cosLat = Math.max(0.2, Math.cos((lat * Math.PI) / 180));
+    const pHeights = this.hill.perimeterHeights;
+
     for (let i = 0; i <= segs; i++) {
       const a = (i / segs) * Math.PI * 2;
       const rLat = lat + (Math.cos(a) * CAPTURE_RADIUS_M) / 111320;
       const rLon = lon + (Math.sin(a) * CAPTURE_RADIUS_M) / (111320 * cosLat);
-      ringPts.push(Cesium.Cartesian3.fromDegrees(rLon, rLat, height + 0.35));
+      const topPt = Cesium.Cartesian3.fromDegrees(rLon, rLat, height + 0.14);
+      ringPts.push(topPt);
+
+      const gH = Array.isArray(pHeights) && pHeights.length === segs
+        ? pHeights[i % segs]
+        : skirtBottom;
+      groundRingPts.push(Cesium.Cartesian3.fromDegrees(rLon, rLat, Math.min(height - 0.05, gH + 0.22)));
+
+      // Add 8 glowing vertical edge ribs extending downward from the platform rim straight into the ground
+      if (i < segs && i % 5 === 0) {
+        const botPt = Cesium.Cartesian3.fromDegrees(rLon, rLat, Math.min(height - 2.0, gH - 2.5));
+        this.beaconLines.add({
+          positions: [topPt, botPt],
+          width: 3,
+          material: Cesium.Material.fromType('Color', {
+            color: beamCol.withAlpha(0.72),
+          }),
+        });
+      }
     }
+
     this.zoneRingLine = this.beaconLines.add({
       positions: ringPts,
       width: 6,
@@ -307,22 +489,63 @@ export class KingOfTheHillManager {
       }),
     });
 
-    // 3. Translucent 10 m Radius Capture Cylinder Wall (6 m tall)
+    if (Array.isArray(pHeights) && pHeights.length === segs) {
+      this.zoneGroundRing = this.beaconLines.add({
+        positions: groundRingPts,
+        width: 3,
+        material: Cesium.Material.fromType('Color', {
+          color: beamCol.withAlpha(0.55),
+        }),
+      });
+    }
+
+    // 3a. Solid Downward-Extended Platform Skirt (extends platform edges all the way down into the ground/house!)
+    this.zoneSkirt = this._createGroundedSkirtPrimitive(lat, lon, height, skirtBottom, beamCol);
+
+    // 3b. Subtle Glowing Top Capture Deck flush at hill.height
+    const deckMatrix = Cesium.Transforms.eastNorthUpToFixedFrame(
+      Cesium.Cartesian3.fromDegrees(lon, lat, height + 0.04)
+    );
+    this.zoneDeck = this.viewer.scene.primitives.add(
+      new Cesium.Primitive({
+        geometryInstances: new Cesium.GeometryInstance({
+          geometry: new Cesium.CylinderGeometry({
+            length: 0.14,
+            topRadius: CAPTURE_RADIUS_M,
+            bottomRadius: CAPTURE_RADIUS_M,
+            slices: 40,
+            vertexFormat: Cesium.PerInstanceColorAppearance.VERTEX_FORMAT,
+          }),
+          attributes: {
+            color: Cesium.ColorGeometryInstanceAttribute.fromColor(beamCol.withAlpha(0.22)),
+          },
+        }),
+        appearance: new Cesium.PerInstanceColorAppearance({
+          translucent: true,
+          closed: true,
+        }),
+        modelMatrix: deckMatrix,
+        allowPicking: false,
+        asynchronous: false,
+      })
+    );
+
+    // 3c. Translucent Upper Capture Energy Wall (4.5 m tall above the platform/roof)
     const cylMatrix = Cesium.Transforms.eastNorthUpToFixedFrame(
-      Cesium.Cartesian3.fromDegrees(lon, lat, height + 3.0)
+      Cesium.Cartesian3.fromDegrees(lon, lat, height + 2.25)
     );
     this.zoneCylinder = this.viewer.scene.primitives.add(
       new Cesium.Primitive({
         geometryInstances: new Cesium.GeometryInstance({
           geometry: new Cesium.CylinderGeometry({
-            length: 6.0,
+            length: 4.5,
             topRadius: CAPTURE_RADIUS_M,
             bottomRadius: CAPTURE_RADIUS_M,
-            slices: 36,
+            slices: 40,
             vertexFormat: Cesium.PerInstanceColorAppearance.VERTEX_FORMAT,
           }),
           attributes: {
-            color: Cesium.ColorGeometryInstanceAttribute.fromColor(beamCol.withAlpha(0.18)),
+            color: Cesium.ColorGeometryInstanceAttribute.fromColor(beamCol.withAlpha(0.16)),
           },
         }),
         appearance: new Cesium.PerInstanceColorAppearance({
@@ -336,9 +559,12 @@ export class KingOfTheHillManager {
     );
 
     // 4. Local Street-Level + Global-Scale Crown Beacon Labels
+    const labelTitle = this.hill.onHouseRoof
+      ? `👑 KOTH ROOFTOP · ${this.hill.baseName}`
+      : `👑 KING OF THE HILL · ${this.hill.name}`;
     this.beaconLabel = this.labelCollection.add({
-      position: Cesium.Cartesian3.fromDegrees(lon, lat, height + 14),
-      text: `👑 KING OF THE HILL · ${this.hill.name}`,
+      position: Cesium.Cartesian3.fromDegrees(lon, lat, height + 12),
+      text: labelTitle,
       font: '700 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
       fillColor: Cesium.Color.fromCssColorString('#fef08a'),
       outlineColor: Cesium.Color.BLACK,
@@ -354,7 +580,7 @@ export class KingOfTheHillManager {
     });
     this.beaconGlobalLabel = this.labelCollection.add({
       position: Cesium.Cartesian3.fromDegrees(lon, lat, height + 850000),
-      text: `👑 KOTH · ${this.hill.name}`,
+      text: `👑 KOTH · ${this.hill.baseName || this.hill.name}`,
       font: '800 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
       fillColor: Cesium.Color.fromCssColorString('#fef08a'),
       outlineColor: Cesium.Color.BLACK,
@@ -429,6 +655,94 @@ export class KingOfTheHillManager {
   }
 
   /**
+   * Samples real Google Photorealistic 3D Tiles at the center (5-point roof-ridge max if on a house!)
+   * and around the full 10 m perimeter so:
+   *   1. The KOTH platform locks flush onto the exact roof peak or hilltop (NEVER floats mid-air!)
+   *   2. The platform skirt & vertical ribs extend straight downward past the lowest surrounding ground!
+   */
+  _settleHillTo3DTiles(player, targetBand) {
+    if (!this.hill) return;
+    const { lat, lon, onHouseRoof } = this.hill;
+    const cosLat = Math.max(0.2, Math.cos((lat * Math.PI) / 180));
+    const excl = player.avatar.getExcludedObjects();
+
+    const sampleAt = (sLat, sLon) => {
+      const c = new Cesium.Cartographic(
+        Cesium.Math.toRadians(sLon),
+        Cesium.Math.toRadians(sLat),
+        0
+      );
+      return this.world.sampleGroundHeight(c, excl, null);
+    };
+
+    // Sample center + 4 roof-ridge cross points (2.8 m) so house roofs lock to the true roof peak
+    const centerSamples = [sampleAt(lat, lon)];
+    if (onHouseRoof || targetBand >= 3) {
+      const dLat = 2.8 / 111320;
+      const dLon = 2.8 / (111320 * cosLat);
+      centerSamples.push(
+        sampleAt(lat + dLat, lon),
+        sampleAt(lat - dLat, lon),
+        sampleAt(lat, lon + dLon),
+        sampleAt(lat, lon - dLon)
+      );
+    }
+
+    const validCenter = centerSamples.filter((h) => Number.isFinite(h));
+    if (validCenter.length === 0) return;
+
+    // On a house roof take the highest roof ridge; on open hilltop take center/median-high
+    const newTopH = onHouseRoof
+      ? Math.max(...validCenter)
+      : validCenter[0];
+
+    // Sample 20 perimeter points around the 10 m edge to measure the exact drop to the ground!
+    let minPerimH = newTopH;
+    const segs = 40;
+    const rawPerim = new Array(20);
+    let anyPerim = false;
+    for (let i = 0; i < 20; i++) {
+      const a = (i / 20) * Math.PI * 2;
+      const rLat = lat + (Math.cos(a) * CAPTURE_RADIUS_M) / 111320;
+      const rLon = lon + (Math.sin(a) * CAPTURE_RADIUS_M) / (111320 * cosLat);
+      const h = sampleAt(rLat, rLon);
+      if (Number.isFinite(h)) {
+        rawPerim[i] = h;
+        anyPerim = true;
+        if (h < minPerimH) minPerimH = h;
+      } else {
+        rawPerim[i] = null;
+      }
+    }
+
+    let perimeterHeights = this.hill.perimeterHeights;
+    if (anyPerim) {
+      perimeterHeights = new Array(segs);
+      for (let i = 0; i < 20; i++) {
+        const h0 = Number.isFinite(rawPerim[i]) ? rawPerim[i] : minPerimH;
+        const h1 = Number.isFinite(rawPerim[(i + 1) % 20]) ? rawPerim[(i + 1) % 20] : h0;
+        perimeterHeights[i * 2] = h0;
+        perimeterHeights[i * 2 + 1] = 0.5 * (h0 + h1);
+      }
+    }
+
+    const newBottomH = Math.min(newTopH - 10.0, minPerimH - 4.5);
+    const heightChanged = Math.abs(newTopH - this.hill.height) > 0.35;
+    const bottomChanged = Math.abs(newBottomH - (this.hill.skirtBottomHeight ?? newTopH - 24)) > 0.8;
+    const bandImproved = targetBand > this.hill.settleBand;
+
+    if (bandImproved || heightChanged || bottomChanged) {
+      this.hill.height = newTopH;
+      this.hill.skirtBottomHeight = newBottomH;
+      this.hill.perimeterHeights = perimeterHeights;
+      this.hill.settleBand = Math.max(this.hill.settleBand, targetBand);
+      this.hill.settled3D = true;
+      if (targetBand >= 4) this.hill.settledNear3D = true;
+      this._buildVisuals(this._lastRingColorKey || '#facc15');
+    }
+  }
+
+  /**
    * Called every animation frame from app.js.
    */
   update(dt, player, combatDead = false, inDrone = false) {
@@ -466,41 +780,39 @@ export class KingOfTheHillManager {
 
     if (this.status !== 'active' || !this.hill) return;
 
-    // 1. Refine hilltop height directly onto real Google 3D Tiles once local player comes near!
+    // 1. Progressively lock hilltop / house-roof height & downward perimeter skirt onto real Google 3D Tiles!
     const pLat = Cesium.Math.toDegrees(player.latRad);
     const pLon = Cesium.Math.toDegrees(player.lonRad);
     const distToHill = this._distMeters(pLat, pLon, this.hill.lat, this.hill.lon);
 
-    const needsFarSettle = !this.hill.settled3D && distToHill < 1400;
-    const needsNearSettle = !this.hill.settledNear3D && distToHill < 70;
-    if (needsFarSettle || needsNearSettle) {
+    const targetBand =
+      distToHill < 60 ? 4 :
+      distToHill < 180 ? 3 :
+      distToHill < 600 ? 2 :
+      distToHill < 2500 ? 1 : 0;
+
+    if (targetBand > 0) {
       this._settleTimer += safeDt;
-      if (this._settleTimer >= (needsNearSettle ? 0.35 : 0.7)) {
+      const interval = targetBand > this.hill.settleBand ? 0.3 : 1.6;
+      if (this._settleTimer >= interval) {
         this._settleTimer = 0;
-        const c = new Cesium.Cartographic(
-          Cesium.Math.toRadians(this.hill.lon),
-          Cesium.Math.toRadians(this.hill.lat),
-          0
-        );
-        const sampledH = this.world.sampleGroundHeight(c, player.avatar.getExcludedObjects(), this.hill.height);
-        if (Number.isFinite(sampledH)) {
-          this.hill.height = sampledH;
-          this.hill.settled3D = true;
-          if (needsNearSettle) this.hill.settledNear3D = true;
-          this._buildVisuals(this._lastRingColorKey || '#facc15');
-        }
+        this._settleHillTo3DTiles(player, targetBand);
       }
     }
 
     // 2. Check which players are currently inside the 10 m capture zone!
     const inZone = [];
+    const vertMin = this.hill.settledNear3D ? -3.5 : -14.0;
+    const vertMax = this.hill.settledNear3D ? 8.0 : 14.0;
+    const localDz = player.feetHeight - this.hill.height;
     const localEligible =
       !combatDead &&
       !inDrone &&
       !player.flyMode &&
       player.scale <= 2.5 &&
       distToHill <= CAPTURE_RADIUS_M &&
-      Math.abs(player.feetHeight - this.hill.height) <= 12.0;
+      localDz >= vertMin &&
+      localDz <= vertMax;
 
     if (localEligible) {
       inZone.push({
@@ -517,7 +829,8 @@ export class KingOfTheHillManager {
         const rLat = Cesium.Math.toDegrees(r.latRad);
         const rLon = Cesium.Math.toDegrees(r.lonRad);
         const rDist = this._distMeters(rLat, rLon, this.hill.lat, this.hill.lon);
-        if (rDist <= CAPTURE_RADIUS_M && Math.abs(r.feetHeight - this.hill.height) <= 12.0) {
+        const rDz = r.feetHeight - this.hill.height;
+        if (rDist <= CAPTURE_RADIUS_M && rDz >= vertMin && rDz <= vertMax) {
           inZone.push({ id: r.id, name: r.name, color: r.color, isLocal: false });
         }
       }

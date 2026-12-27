@@ -27,7 +27,7 @@ import { ARCameraManager } from './ar-camera.js?v=59';
 import { WorldScanManager, SUPABASE_SETUP_SQL } from './scans.js?v=59';
 import { GraffitiManager, GRAFFITI_COLORS } from './graffiti.js?v=59';
 import { FpvDroneManager } from './drone.js?v=59';
-import { KingOfTheHillManager } from './koth.js?v=59';
+import { KingOfTheHillManager } from './koth.js?v=63';
 
 const Cesium = window.Cesium;
 
