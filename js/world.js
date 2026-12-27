@@ -339,6 +339,32 @@ export class WorldManager {
           type: Cesium.UniformType.VEC3,
           value: new Cesium.Cartesian3(0.0, 0.0, 1.0),
         },
+        // ── Exact Sub-Millimeter 3D Doorway Cutout (punches ONLY the doorway opening through real 3D house facade!) ──
+        u_doorCutActive: {
+          type: Cesium.UniformType.FLOAT,
+          value: 0.0,
+        },
+        u_doorCutRelCam: {
+          type: Cesium.UniformType.VEC3,
+          value: new Cesium.Cartesian3(0.0, 0.0, 0.0),
+        },
+        u_doorCutRight: {
+          type: Cesium.UniformType.VEC3,
+          value: new Cesium.Cartesian3(1.0, 0.0, 0.0),
+        },
+        u_doorCutFwd: {
+          type: Cesium.UniformType.VEC3,
+          value: new Cesium.Cartesian3(0.0, 1.0, 0.0),
+        },
+        u_doorCutUp: {
+          type: Cesium.UniformType.VEC3,
+          value: new Cesium.Cartesian3(0.0, 0.0, 1.0),
+        },
+        // vec4(halfWidth, height, backDepth, frontDepth)
+        u_doorCutSize: {
+          type: Cesium.UniformType.VEC4,
+          value: new Cesium.Cartesian4(0.51, 2.13, 1.25, 0.48),
+        },
       },
       fragmentShaderText: `
         float gzHash(vec2 p) {
@@ -381,6 +407,23 @@ export class WorldManager {
 
         void fragmentMain(FragmentInput fsInput, inout czm_modelMaterial material) {
           vec3 posEC = fsInput.attributes.positionEC;
+
+          // Punch an exact sub-millimeter doorway opening through the real 3D house facade (never touches 2nd floor or roof!)
+          if (u_doorCutActive > 0.5) {
+            vec3 fragRelCam = (czm_inverseView * vec4(posEC, 0.0)).xyz;
+            vec3 dDoor = fragRelCam - u_doorCutRelCam;
+            float dx = dot(dDoor, u_doorCutRight);
+            float dy = dot(dDoor, u_doorCutFwd);
+            float dz = dot(dDoor, u_doorCutUp);
+            if (
+              abs(dx) < u_doorCutSize.x &&
+              dy > -u_doorCutSize.w && dy < u_doorCutSize.z &&
+              dz > -0.04 && dz < u_doorCutSize.y
+            ) {
+              discard;
+            }
+          }
+
           vec3 n = cross(dFdx(posEC), dFdy(posEC));
           float nLen = length(n);
           vec3 normalEC = (nLen > 1e-6) ? (n / nLen) : vec3(0.0, 0.0, 1.0);

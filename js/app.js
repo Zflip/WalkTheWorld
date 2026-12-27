@@ -10,13 +10,13 @@ import {
   PRESET_LOCATIONS,
   STORAGE_KEYS,
 } from './config.js?v=70';
-import { WorldManager } from './world.js?v=72';
+import { WorldManager } from './world.js?v=74';
 import { HumanAvatar } from './avatar.js?v=72';
 import { PlayerController } from './player.js?v=72';
-import { InputController } from './controls.js?v=72';
-import { GamepadManager } from './gamepad.js?v=70';
+import { InputController } from './controls.js?v=74';
+import { GamepadManager } from './gamepad.js?v=74';
 import { GoogleAuthManager } from './auth.js?v=70';
-import { HouseInteriorManager } from './interiors.js?v=71';
+import { HouseInteriorManager } from './interiors.js?v=74';
 import { WeatherManager } from './weather.js?v=69';
 import { WaterManager } from './water.js?v=66';
 import { MultiplayerManager, PLAYER_COLORS } from './multiplayer.js?v=72';
@@ -308,9 +308,15 @@ class WalkTheWorldApp {
     this.btnSettingsGoogleAction = document.getElementById('btnSettingsGoogleAction');
     this.btnArMode = document.getElementById('btnArMode');
 
+    // Mandatory Location Gate Overlay
+    this.elDoxGateOverlay = document.getElementById('doxGateOverlay');
+    this.btnDoxRetry = document.getElementById('btnDoxRetry');
+    this.btnDoxRetry?.addEventListener('click', () => {
+      this._retryMandatoryLocation();
+    });
+
     // FPV Drone Betaflight OSD HUD elements
     this.elFpvOsd = document.getElementById('fpvOsd');
-    this.elFpvHorizon = document.getElementById('fpvHorizon');
     this.elFpvModeTag = document.getElementById('fpvModeTag');
     this.elFpvGamepadTag = document.getElementById('fpvGamepadTag');
     this.elFpvRssiTag = document.getElementById('fpvRssiTag');
@@ -1175,51 +1181,62 @@ class WalkTheWorldApp {
   }
 
   /**
-   * Prompt browser for user's real-world GPS location on page open.
-   * Resolves to a location object if allowed quickly, or null on deny/timeout;
-   * if the user grants permission slightly after fallback spawn, calls onLateLocation().
+   * Prompt browser for user's real-world GPS location on EVERY page open.
+   * Resolves to a location object when granted, or { refused: true } when denied/unavailable!
    */
-  _requestInitialLocation(onLateLocation) {
+  _requestMandatoryLocation() {
     if (!navigator.geolocation) {
-      return Promise.resolve(null);
+      return Promise.resolve({ refused: true });
     }
 
     return new Promise((resolve) => {
       let settled = false;
-      const timer = setTimeout(() => {
-        if (!settled) {
-          settled = true;
-          resolve(null);
-        }
-      }, 6500);
+      const done = (val) => {
+        if (settled) return;
+        settled = true;
+        resolve(val);
+      };
 
       navigator.geolocation.getCurrentPosition(
         (pos) => {
-          clearTimeout(timer);
-          const loc = {
-            name: 'My Location',
-            lat: pos.coords.latitude,
-            lon: pos.coords.longitude,
-            headingDeg: 0,
-            approxHeight: Number.isFinite(pos.coords.altitude) ? pos.coords.altitude : 20,
-          };
-          if (!settled) {
-            settled = true;
-            resolve(loc);
-          } else {
-            onLateLocation?.(loc);
-          }
+          done({
+            refused: false,
+            loc: {
+              name: 'My Location',
+              lat: pos.coords.latitude,
+              lon: pos.coords.longitude,
+              headingDeg: 0,
+              approxHeight: Number.isFinite(pos.coords.altitude) ? pos.coords.altitude : 20,
+            },
+          });
         },
         () => {
-          clearTimeout(timer);
-          if (!settled) {
-            settled = true;
-            resolve(null);
-          }
+          done({ refused: true });
         },
-        { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 }
+        { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }
       );
     });
+  }
+
+  _showDoxGate(show) {
+    this.elDoxGateOverlay?.classList.toggle('hidden', !show);
+    if (show) {
+      this._setStatusToast(null);
+      this.input?.setPaused(true);
+    }
+  }
+
+  async _retryMandatoryLocation() {
+    if (this.hasStarted) return;
+    this._showDoxGate(false);
+    this._setStatusToast('📍 Requesting your location...', false);
+    const res = await this._requestMandatoryLocation();
+    if (res.refused || !res.loc) {
+      this._showDoxGate(true);
+      return;
+    }
+    this._enterWorld(res.loc, '3D World');
+    this._resolvePlaceLabel(res.loc.lat, res.loc.lon);
   }
 
   /**
@@ -1264,20 +1281,10 @@ class WalkTheWorldApp {
 
   async _launchGoogleWorld() {
     this._showSetupError('');
-    this._setStatusToast('Allow location to spawn at your spot...', false);
+    this._setStatusToast('📍 Allow location access to spawn at your real location...', false);
 
-    // Ask for the user's location immediately in parallel with loading 3D world tiles
-    const locationPromise = this._requestInitialLocation((lateLoc) => {
-      if (this.hasStarted && !this.userManuallyTeleported && this.world.mode !== 'demo') {
-        this.currentPlaceName = lateLoc.name;
-        this.elPlaceName.textContent = lateLoc.name;
-        this.player.teleport(lateLoc.lat, lateLoc.lon, 0, lateLoc.approxHeight);
-        this.weather.maybeUpdateForLocation(lateLoc.lat, lateLoc.lon, lateLoc.approxHeight, true);
-        this.water.maybeUpdateForLocation(lateLoc.lat, lateLoc.lon, lateLoc.approxHeight, true);
-        this.vehicles.maybeSpawnNear(lateLoc.lat, lateLoc.lon, lateLoc.approxHeight, true);
-        this._resolvePlaceLabel(lateLoc.lat, lateLoc.lon);
-      }
-    });
+    // Ask for the user's real location EVERY time WalkTheWorld opens (in parallel with 3D tileset init)
+    const locationPromise = this._requestMandatoryLocation();
 
     try {
       if (this.activeTab === 'google' && this._resolvedGoogleKey) {
@@ -1290,15 +1297,24 @@ class WalkTheWorldApp {
         localStorage.setItem(STORAGE_KEYS.CESIUM_ION_TOKEN, token);
       }
 
-      const userLoc = await locationPromise;
-      const startLoc = userLoc || PRESET_LOCATIONS[0];
-      this._enterWorld(startLoc, '3D World');
-      if (userLoc) {
-        this._resolvePlaceLabel(userLoc.lat, userLoc.lon);
+      const locRes = await locationPromise;
+      if (locRes.refused || !locRes.loc) {
+        // User refused location -> do NOT spawn player; show mandatory full-screen gate!
+        this._showDoxGate(true);
+        return;
       }
+
+      this._showDoxGate(false);
+      this._enterWorld(locRes.loc, '3D World');
+      this._resolvePlaceLabel(locRes.loc.lat, locRes.loc.lon);
     } catch (err) {
       console.error(err);
       this._setStatusToast(null);
+      const locRes = await locationPromise;
+      if (locRes.refused || !locRes.loc) {
+        this._showDoxGate(true);
+        return;
+      }
       await this._launchDemoWorld();
     }
   }
@@ -2315,13 +2331,9 @@ class WalkTheWorldApp {
         this.elCombatHpFill.classList.toggle('low', cHud.hp <= 35);
       }
 
-      // Live Betaflight FPV Drone OSD & Artificial Horizon
+      // Live Betaflight FPV Drone OSD (Aviohorizon removed!)
       if (inDrone) {
         const dtel = this.drone.getTelemetry();
-        if (this.elFpvHorizon) {
-          const pitchPx = Math.max(-72, Math.min(72, dtel.pitchDeg * 1.4));
-          this.elFpvHorizon.style.transform = `translateY(${pitchPx.toFixed(1)}px) rotate(${(-dtel.rollDeg).toFixed(1)}deg)`;
-        }
         if (this.elFpvSpeedVal) this.elFpvSpeedVal.textContent = String(dtel.speedKmh);
         if (this.elFpvAltVal) this.elFpvAltVal.textContent = String(dtel.altRelM);
         if (this.elFpvThrVal) this.elFpvThrVal.textContent = `${dtel.throttlePct}%`;

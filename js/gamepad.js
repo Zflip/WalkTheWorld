@@ -555,6 +555,8 @@ export class GamepadManager {
       toggleDronePressed: !paused && pressed(9),   // Start / Menu
       sprintHeld: !paused && isDown(10),           // L3
       toggleViewPressed: !paused && pressed(11),   // R3
+      dpadUpPressed: !paused && pressed(12),       // D-Pad Up (Drone Cam Tilt +5°)
+      dpadDownPressed: !paused && pressed(13),     // D-Pad Down (Drone Cam Tilt -5°)
       weaponCycleDelta: !paused ? (pressed(15) ? 1 : pressed(14) ? -1 : 0) : 0, // D-Pad Right / Left
       scaleFactor: 1.0,
       fpvThrottle: radioMode

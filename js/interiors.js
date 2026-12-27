@@ -24,6 +24,93 @@ const Cesium = window.Cesium;
 const DOOR_WIDTH = 1.04;
 const DOOR_HEIGHT = 2.14;
 const FRAME_DEPTH = 0.22;
+const INTERIOR_WALL_INSET_M = 0.36;
+const DEFAULT_CEILING_H = 2.68;
+
+// Ear-clipping triangulation for any simple CCW 2D polygon [{ x, y }] -> flat array of triangle indices
+function triangulateCCW2D(poly) {
+  const n = poly.length;
+  if (n < 3) return [];
+  const idx = [];
+  for (let i = 0; i < n; i++) idx.push(i);
+  const tris = [];
+
+  const cross = (a, b, c) => (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+  const ptInTri = (p, a, b, c) => {
+    const c1 = cross(a, b, p);
+    const c2 = cross(b, c, p);
+    const c3 = cross(c, a, p);
+    return c1 >= -1e-6 && c2 >= -1e-6 && c3 >= -1e-6;
+  };
+
+  let guard = n * n + 8;
+  while (idx.length > 3 && guard-- > 0) {
+    let clipped = false;
+    const m = idx.length;
+    for (let i = 0; i < m; i++) {
+      const i0 = idx[(i - 1 + m) % m];
+      const i1 = idx[i];
+      const i2 = idx[(i + 1) % m];
+      const a = poly[i0], b = poly[i1], c = poly[i2];
+      if (cross(a, b, c) <= 1e-6) continue;
+      let hasInside = false;
+      for (let k = 0; k < m; k++) {
+        const ik = idx[k];
+        if (ik === i0 || ik === i1 || ik === i2) continue;
+        if (ptInTri(poly[ik], a, b, c)) {
+          hasInside = true;
+          break;
+        }
+      }
+      if (!hasInside) {
+        tris.push(i0, i1, i2);
+        idx.splice(i, 1);
+        clipped = true;
+        break;
+      }
+    }
+    if (!clipped) break;
+  }
+  if (idx.length === 3) tris.push(idx[0], idx[1], idx[2]);
+  return tris;
+}
+
+/**
+ * Build a single-sided GeometryInstance from triangle vertex positions + normals (in house-local space).
+ * Rendered with CullFace.BACK so strictly inward-facing walls & ceiling are 100% solid inside
+ * and 100% INVISIBLE from outside the real Google 3D house!
+ */
+function makeOneSidedMeshInst(posArr, normArr, indArr, colorCss) {
+  if (posArr.length === 0 || indArr.length === 0) return null;
+  const positions = new Float64Array(posArr);
+  const normals = new Float32Array(normArr);
+  const indices = indArr.length > 65535 ? new Uint32Array(indArr) : new Uint16Array(indArr);
+  const geom = new Cesium.Geometry({
+    attributes: {
+      position: new Cesium.GeometryAttribute({
+        componentDatatype: Cesium.ComponentDatatype.DOUBLE,
+        componentsPerAttribute: 3,
+        values: positions,
+      }),
+      normal: new Cesium.GeometryAttribute({
+        componentDatatype: Cesium.ComponentDatatype.FLOAT,
+        componentsPerAttribute: 3,
+        values: normals,
+      }),
+    },
+    indices,
+    primitiveType: Cesium.PrimitiveType.TRIANGLES,
+    boundingSphere: Cesium.BoundingSphere.fromVertices(positions),
+  });
+  return new Cesium.GeometryInstance({
+    geometry: geom,
+    attributes: {
+      color: Cesium.ColorGeometryInstanceAttribute.fromColor(
+        Cesium.Color.fromCssColorString(colorCss)
+      ),
+    },
+  });
+}
 
 const OVERPASS_MIRRORS = [
   'https://overpass-api.de/api/interpreter',
@@ -139,6 +226,12 @@ export class HouseInteriorManager {
 
     this._scratchPt = new Cesium.Cartesian3();
     this._scratchLocal = new Cesium.Cartesian3();
+    this._doorOriginScratch = new Cesium.Cartesian3();
+    this._doorRelCamScratch = new Cesium.Cartesian3();
+    this._doorRightScratch = new Cesium.Cartesian3();
+    this._doorFwdScratch = new Cesium.Cartesian3();
+    this._doorUpScratch = new Cesium.Cartesian3();
+    this._doorCutWasActive = false;
 
     this._loadPersistedHouses();
   }
@@ -205,7 +298,8 @@ export class HouseInteriorManager {
       if (h.framePrim) out.push(h.framePrim);
       if (h.doorPrim) out.push(h.doorPrim);
       if (h.floorPrim) out.push(h.floorPrim);
-      if (h.floorBorderLine) out.push(h.floorBorderLine);
+      if (h.interiorShellPrim) out.push(h.interiorShellPrim);
+      if (h.vestibulePrim) out.push(h.vestibulePrim);
     }
     return out;
   }
@@ -670,15 +764,21 @@ export class HouseInteriorManager {
     house.modelMatrix = Cesium.Matrix4.multiply(enu, rot4, new Cesium.Matrix4());
     house.invModelMatrix = Cesium.Matrix4.inverseTransformation(house.modelMatrix, new Cesium.Matrix4());
 
-    // Precompute local 2D floor polygon & bounding box for ultra-fast collision & ground lookups
+    // Precompute normalized CCW local 2D floor & strictly-inset interior wall polygon!
     if (Array.isArray(house.floorPolyLatLon) && house.floorPolyLatLon.length >= 3) {
-      const rawLocal = house.floorPolyLatLon.map(([la, lo]) => {
+      let rawLocal = house.floorPolyLatLon.map(([la, lo]) => {
         const w = Cesium.Cartesian3.fromDegrees(lo, la, house.floorH);
         const l = Cesium.Matrix4.multiplyByPoint(house.invModelMatrix, w, new Cesium.Cartesian3());
         return { x: l.x, y: l.y };
       });
+      // Guarantee strictly counter-clockwise (CCW) orientation so inward normals are always exact!
+      if (signedArea2D(rawLocal) < 0) {
+        rawLocal = rawLocal.reverse();
+      }
       house.floorPolyLocal = rawLocal;
-      house.floorPolyInsetLocal = insetPolygon2D(rawLocal, 0.12);
+      // Generous 36 cm inward inset keeps interior walls, floor & ceiling STRICTLY inside the real house!
+      const insetPoly = insetPolygon2D(rawLocal, INTERIOR_WALL_INSET_M);
+      house.floorPolyInsetLocal = signedArea2D(insetPoly) > 4.0 ? insetPoly : insetPolygon2D(rawLocal, 0.14);
       house.floorAreaM2 = Math.abs(signedArea2D(rawLocal));
 
       let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
@@ -720,7 +820,9 @@ export class HouseInteriorManager {
       framePrim: null,
       doorPrim: null,
       floorPrim: null,
-      floorBorderLine: null,
+      interiorShellPrim: null,
+      vestibulePrim: null,
+      ceilingH: DEFAULT_CEILING_H,
       doorAngle: raw.isOpen ? 1.78 : 0,
     };
 
@@ -760,9 +862,11 @@ export class HouseInteriorManager {
   _removeFloorPrimitives(h) {
     const scene = this.viewer.scene;
     if (h.floorPrim && !h.floorPrim.isDestroyed()) scene.primitives.remove(h.floorPrim);
-    if (h.floorBorderLine && !h.floorBorderLine.isDestroyed()) scene.primitives.remove(h.floorBorderLine);
+    if (h.interiorShellPrim && !h.interiorShellPrim.isDestroyed()) scene.primitives.remove(h.interiorShellPrim);
+    if (h.vestibulePrim && !h.vestibulePrim.isDestroyed()) scene.primitives.remove(h.vestibulePrim);
     h.floorPrim = null;
-    h.floorBorderLine = null;
+    h.interiorShellPrim = null;
+    h.vestibulePrim = null;
   }
 
   /**
@@ -841,56 +945,210 @@ export class HouseInteriorManager {
   }
 
   /**
-   * Build the full-house walkable oak hardwood floor covering the ENTIRE detected real house polygon!
+   * Build the complete STRICTLY-INSIDE House Interior:
+   *   1. Walkable warm oak hardwood floor across the entire inset real house polygon
+   *   2. One-sided INWARD-FACING interior drywall walls, dark walnut baseboards & crown molding
+   *      along EVERY edge of the house polygon (sliced cleanly around the openable doorway!)
+   *   3. One-sided DOWNWARD-FACING matte white ceiling + warm glowing ceiling light panels
+   *   4. Clean walnut doorway vestibule tunnel bridging the exterior door frame to the interior wall
+   *
+   * Because walls & ceiling use back-face culling facing STRICTLY INWARD and sit inset inside the
+   * real building footprint, the house's OUTSIDE appearance is 100% UNCHANGED!
    */
   _rebuildFloorPrimitives(house) {
     this._removeFloorPrimitives(house);
-    const polyLocal = house.floorPolyInsetLocal || house.floorPolyLocal;
-    if (!Array.isArray(polyLocal) || polyLocal.length < 3) return;
+    const poly = house.floorPolyInsetLocal || house.floorPolyLocal;
+    if (!Array.isArray(poly) || poly.length < 3) return;
 
-    const positions = polyLocal.map((p) => this._houseLocalToWorld(house, p.x, p.y, 0));
-    if (positions.length < 3) return;
+    const H = clamp(house.ceilingH || DEFAULT_CEILING_H, 2.38, 2.85);
+    const floorTopZ = 0.04;
+    const baseH = 0.16;
+    const crownBot = H - 0.10;
+
+    // 1. Walkable Oak Hardwood Floor (one-sided upward-facing surface strictly inside the house!)
+    const tris = triangulateCCW2D(poly);
+    if (tris.length < 3) return;
+
+    const floorPos = [], floorNorm = [], floorInd = [];
+    const ceilPos = [], ceilNorm = [], ceilInd = [];
+    for (let i = 0; i < poly.length; i++) {
+      floorPos.push(poly[i].x, poly[i].y, floorTopZ);
+      floorNorm.push(0, 0, 1);
+      ceilPos.push(poly[i].x, poly[i].y, H);
+      ceilNorm.push(0, 0, -1);
+    }
+    for (let i = 0; i < tris.length; i += 3) {
+      // Floor: CCW (+Z upward normal -> visible from inside looking down!)
+      floorInd.push(tris[i], tris[i + 1], tris[i + 2]);
+      // Ceiling: Reversed CW (-Z downward normal -> visible from inside looking up, CULLED from outside!)
+      ceilInd.push(tris[i], tris[i + 2], tris[i + 1]);
+    }
+
+    // Also add subtle interior wall buckets with slight natural shading variation per wall orientation
+    const wallLight = { pos: [], norm: [], ind: [] };
+    const wallShade = { pos: [], norm: [], ind: [] };
+    const baseboard = { pos: [], norm: [], ind: [] };
+    const crown = { pos: [], norm: [], ind: [] };
+
+    const pushInwardQuad = (bucket, ax, ay, bx, by, z0, z1) => {
+      const dx = bx - ax, dy = by - ay;
+      const len = Math.hypot(dx, dy);
+      if (len < 0.02 || z1 <= z0 + 0.01) return;
+      // For CCW polygon edge A -> B, inward normal is (-dy, +dx) / len
+      const nx = -dy / len;
+      const ny = dx / len;
+      const base = bucket.pos.length / 3;
+      bucket.pos.push(ax, ay, z0, ax, ay, z1, bx, by, z1, bx, by, z0);
+      bucket.norm.push(nx, ny, 0, nx, ny, 0, nx, ny, 0, nx, ny, 0);
+      bucket.ind.push(base, base + 1, base + 2, base, base + 2, base + 3);
+    };
+
+    // Identify which polygon edge is the doorway edge (closest to door center (0, 0))
+    let doorEdgeIdx = -1;
+    let bestDoorDist = Infinity;
+    let doorEdgeProj = null;
+
+    for (let i = 0; i < poly.length; i++) {
+      const a = poly[i];
+      const b = poly[(i + 1) % poly.length];
+      const ex = b.x - a.x, ey = b.y - a.y;
+      const elen2 = ex * ex + ey * ey;
+      if (elen2 < 0.25) continue;
+      const t = clamp((-a.x * ex + -a.y * ey) / elen2, 0, 1);
+      const px = a.x + ex * t;
+      const py = a.y + ey * t;
+      const d = Math.hypot(px, py);
+      if (d < bestDoorDist) {
+        bestDoorDist = d;
+        doorEdgeIdx = i;
+        doorEdgeProj = { px, py, t, len: Math.sqrt(elen2) };
+      }
+    }
+
+    const halfDW = DOOR_WIDTH * 0.5;
+    let vestDepth = INTERIOR_WALL_INSET_M + 0.06;
+
+    for (let i = 0; i < poly.length; i++) {
+      const a = poly[i];
+      const b = poly[(i + 1) % poly.length];
+      const ex = b.x - a.x, ey = b.y - a.y;
+      const elen = Math.hypot(ex, ey);
+      if (elen < 0.05) continue;
+      const ux = ex / elen, uy = ey / elen;
+      // Subtle natural light/shadow contrast between perpendicular interior walls
+      const nx = -uy, ny = ux;
+      const wallBucket = (nx * 0.6 + ny * 0.8) >= 0 ? wallLight : wallShade;
+
+      const emitSpan = (u0, u1, z0, z1) => {
+        if (u1 - u0 < 0.03) return;
+        const p0x = a.x + ux * u0, p0y = a.y + uy * u0;
+        const p1x = a.x + ux * u1, p1y = a.y + uy * u1;
+        if (z0 <= floorTopZ + 0.01) {
+          pushInwardQuad(baseboard, p0x, p0y, p1x, p1y, floorTopZ, Math.min(baseH, z1));
+        }
+        const midZ0 = Math.max(z0, baseH);
+        const midZ1 = Math.min(z1, crownBot);
+        if (midZ1 > midZ0 + 0.01) {
+          pushInwardQuad(wallBucket, p0x, p0y, p1x, p1y, midZ0, midZ1);
+        }
+        if (z1 >= crownBot + 0.01) {
+          pushInwardQuad(crown, p0x, p0y, p1x, p1y, Math.max(z0, crownBot), z1);
+        }
+      };
+
+      // Slice a clean physical doorway opening out of the front interior wall!
+      if (i === doorEdgeIdx && doorEdgeProj && bestDoorDist < 2.2) {
+        const uCenter = doorEdgeProj.t * elen;
+        const uD0 = clamp(uCenter - halfDW, 0.04, elen - 0.04);
+        const uD1 = clamp(uCenter + halfDW, uD0 + 0.2, elen - 0.04);
+        vestDepth = clamp(doorEdgeProj.py + 0.06, 0.14, 1.35);
+
+        emitSpan(0, uD0, floorTopZ, H);
+        emitSpan(uD1, elen, floorTopZ, H);
+        // Transom drywall above the doorway (DOOR_HEIGHT .. H)
+        emitSpan(uD0, uD1, DOOR_HEIGHT, H);
+      } else {
+        emitSpan(0, elen, floorTopZ, H);
+      }
+    }
+
+    // Recessed warm ceiling light fixture centered inside the room!
+    let cx = 0, cy = 0;
+    for (const p of poly) { cx += p.x; cy += p.y; }
+    cx /= poly.length;
+    cy /= poly.length;
+    if (!pointInPoly2D(cx, cy, poly)) {
+      cx = 0;
+      cy = Math.min(2.2, vestDepth + 1.2);
+    }
+    const lightPos = [
+      cx - 0.65, cy - 0.45, H - 0.015,
+      cx + 0.65, cy - 0.45, H - 0.015,
+      cx + 0.65, cy + 0.45, H - 0.015,
+      cx - 0.65, cy + 0.45, H - 0.015,
+    ];
+    const lightNorm = [0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1];
+    const lightInd = [0, 2, 1, 0, 3, 2];
+
+    const instances = [
+      makeOneSidedMeshInst(floorPos, floorNorm, floorInd, '#9c6d46'),      // Warm oak hardwood floor
+      makeOneSidedMeshInst(ceilPos, ceilNorm, ceilInd, '#f3f4f6'),         // Clean matte white ceiling
+      makeOneSidedMeshInst(lightPos, lightNorm, lightInd, '#fef9c3'),      // Warm recessed ceiling light
+      makeOneSidedMeshInst(wallLight.pos, wallLight.norm, wallLight.ind, '#efe9df'), // Sunlit warm cream drywall
+      makeOneSidedMeshInst(wallShade.pos, wallShade.norm, wallShade.ind, '#e2dbd0'), // Shaded warm drywall
+      makeOneSidedMeshInst(baseboard.pos, baseboard.norm, baseboard.ind, '#5b3e24'), // Dark walnut baseboards
+      makeOneSidedMeshInst(crown.pos, crown.norm, crown.ind, '#d6cfc4'),             // Ceiling crown molding
+    ].filter(Boolean);
 
     try {
-      house.floorPrim = this.viewer.scene.primitives.add(
+      house.interiorShellPrim = this.viewer.scene.primitives.add(
         new Cesium.Primitive({
-          geometryInstances: new Cesium.GeometryInstance({
-            geometry: new Cesium.PolygonGeometry({
-              polygonHierarchy: new Cesium.PolygonHierarchy(positions),
-              height: house.floorH - 0.06,
-              extrudedHeight: house.floorH + 0.04,
-              vertexFormat: Cesium.PerInstanceColorAppearance.VERTEX_FORMAT,
-            }),
-            attributes: {
-              color: Cesium.ColorGeometryInstanceAttribute.fromColor(
-                Cesium.Color.fromCssColorString('#9b6c46')
-              ),
+          geometryInstances: instances,
+          appearance: new Cesium.PerInstanceColorAppearance({
+            flat: true,
+            translucent: false,
+            closed: false,
+            renderState: {
+              cull: {
+                enabled: true,
+                face: Cesium.CullFace.BACK,
+              },
+              depthTest: { enabled: true },
+              depthMask: true,
             },
           }),
-          appearance: new Cesium.PerInstanceColorAppearance({
-            translucent: false,
-            closed: true,
-          }),
+          modelMatrix: Cesium.Matrix4.clone(house.modelMatrix),
           shadows: Cesium.ShadowMode.DISABLED,
           allowPicking: false,
           asynchronous: false,
         })
       );
 
-      // Subtle warm dark-wood perimeter outline marking the full detected house floor footprint
-      const borderPts = [...positions, positions[0]].map((pt) => {
-        const c = Cesium.Cartographic.fromCartesian(pt);
-        return Cesium.Cartesian3.fromRadians(c.longitude, c.latitude, house.floorH + 0.065);
-      });
-      const lines = this.viewer.scene.primitives.add(new Cesium.PolylineCollection());
-      lines.add({
-        positions: borderPts,
-        width: 3.5,
-        material: Cesium.Material.fromType('Color', {
-          color: Cesium.Color.fromCssColorString('#5c3d24').withAlpha(0.92),
-        }),
-      });
-      house.floorBorderLine = lines;
+      // Doorway vestibule tunnel bridging the exterior door frame cleanly to the inset interior wall!
+      const vLen = Math.max(0.18, vestDepth + 0.10);
+      const vMidY = -0.05 + vLen * 0.5;
+      const vestParts = [
+        // Left & right dark-walnut doorway tunnel liners
+        makeBoxInst(0.05, vLen, DOOR_HEIGHT, -halfDW - 0.02, vMidY, DOOR_HEIGHT * 0.5, '#4c301c'),
+        makeBoxInst(0.05, vLen, DOOR_HEIGHT, halfDW + 0.02, vMidY, DOOR_HEIGHT * 0.5, '#4c301c'),
+        // Top doorway tunnel header liner
+        makeBoxInst(DOOR_WIDTH + 0.08, vLen, 0.06, 0, vMidY, DOOR_HEIGHT + 0.02, '#4c301c'),
+        // Seamless hardwood floor threshold bridge across the doorway opening
+        makeBoxInst(DOOR_WIDTH + 0.04, vLen + 0.12, 0.05, 0, vMidY, 0.018, '#9c6d46'),
+      ];
+      house.vestibulePrim = this.viewer.scene.primitives.add(
+        new Cesium.Primitive({
+          geometryInstances: vestParts,
+          appearance: new Cesium.PerInstanceColorAppearance({
+            translucent: false,
+            closed: true,
+          }),
+          modelMatrix: Cesium.Matrix4.clone(house.modelMatrix),
+          shadows: Cesium.ShadowMode.DISABLED,
+          allowPicking: false,
+          asynchronous: false,
+        })
+      );
     } catch {}
   }
 
@@ -956,11 +1214,12 @@ export class HouseInteriorManager {
         return h.floorH + 0.04;
       }
 
-      // 2. Anywhere inside the entire detected real house floor polygon!
-      if (h.boundsLocal && h.floorPolyLocal) {
+      // 2. Anywhere inside the inset interior floor polygon!
+      const walkPoly = h.floorPolyInsetLocal || h.floorPolyLocal;
+      if (h.boundsLocal && walkPoly) {
         const b = h.boundsLocal;
         if (lx >= b.minX - 0.1 && lx <= b.maxX + 0.1 && ly >= b.minY - 0.1 && ly <= b.maxY + 0.1) {
-          if (pointInPoly2D(lx, ly, h.floorPolyLocal)) {
+          if (pointInPoly2D(lx, ly, walkPoly)) {
             return h.floorH + 0.04;
           }
         }
@@ -995,13 +1254,13 @@ export class HouseInteriorManager {
       const crossedDoorPlane = (a.y + 0.05) * (b.y + 0.05) <= 0 && Math.abs(b.x) <= DOOR_WIDTH * 0.6;
       if (crossedDoorPlane && !doorOpenEnough) return true;
 
-      // If crossing the real house polygon perimeter anywhere OUTSIDE the open door -> block cleanly!
-      if (h.floorPolyLocal && h.floorPolyLocal.length >= 3) {
-        const aIn = pointInPoly2D(a.x, a.y, h.floorPolyLocal);
-        const bIn = pointInPoly2D(b.x, b.y, h.floorPolyLocal);
+      // If crossing the inset interior wall polygon anywhere OUTSIDE the open doorway -> block cleanly!
+      const wallPoly = h.floorPolyInsetLocal || h.floorPolyLocal;
+      if (wallPoly && wallPoly.length >= 3) {
+        const aIn = pointInPoly2D(a.x, a.y, wallPoly);
+        const bIn = pointInPoly2D(b.x, b.y, wallPoly);
         if (aIn !== bIn) {
           if (doorOpenEnough && inDoorGap) continue;
-          // Also check if crossing any polygon edge far from the open doorway
           return true;
         }
       }
@@ -1010,10 +1269,64 @@ export class HouseInteriorManager {
   }
 
   /**
-   * Per-frame animation for swinging doors & nearby door interaction detection.
+   * Sync exact sub-millimeter 3D doorway cutout uniforms into Google 3D Tiles CustomShader
+   * so opening the door punches a clean hollow opening right through the real 3D house facade
+   * (zero Google 3D building geometry inside the doorway, and zero damage to 2nd floor or roof!).
+   */
+  _syncDoorCutoutShader() {
+    const shader = this.world?.tilesetShader;
+    if (!shader) return;
+
+    const camPos = this.viewer.camera.positionWC;
+    if (!camPos || this.houses.size === 0) {
+      if (this._doorCutWasActive) {
+        this._doorCutWasActive = false;
+        shader.setUniform('u_doorCutActive', 0.0);
+      }
+      return;
+    }
+
+    let bestH = null;
+    let bestDist = 45.0;
+    for (const h of this.houses.values()) {
+      const origin = Cesium.Cartesian3.fromDegrees(h.lon, h.lat, h.floorH, undefined, this._doorOriginScratch);
+      const d = Cesium.Cartesian3.distance(camPos, origin);
+      if (d < bestDist) {
+        bestDist = d;
+        bestH = h;
+      }
+    }
+
+    if (!bestH) {
+      if (this._doorCutWasActive) {
+        this._doorCutWasActive = false;
+        shader.setUniform('u_doorCutActive', 0.0);
+      }
+      return;
+    }
+
+    const origin = Cesium.Cartesian3.fromDegrees(bestH.lon, bestH.lat, bestH.floorH, undefined, this._doorOriginScratch);
+    Cesium.Cartesian3.subtract(origin, camPos, this._doorRelCamScratch);
+    const m = bestH.modelMatrix;
+    this._doorRightScratch.x = m[0]; this._doorRightScratch.y = m[1]; this._doorRightScratch.z = m[2];
+    this._doorFwdScratch.x   = m[4]; this._doorFwdScratch.y   = m[5]; this._doorFwdScratch.z   = m[6];
+    this._doorUpScratch.x    = m[8]; this._doorUpScratch.y    = m[9]; this._doorUpScratch.z    = m[10];
+
+    shader.setUniform('u_doorCutActive', 1.0);
+    shader.setUniform('u_doorCutRelCam', this._doorRelCamScratch);
+    shader.setUniform('u_doorCutRight', this._doorRightScratch);
+    shader.setUniform('u_doorCutFwd', this._doorFwdScratch);
+    shader.setUniform('u_doorCutUp', this._doorUpScratch);
+    this._doorCutWasActive = true;
+  }
+
+  /**
+   * Per-frame animation for swinging doors, live doorway cutout & nearby door interaction detection.
    */
   update(dt, player) {
     const safeDt = Math.min(dt, 0.05);
+    this._syncDoorCutoutShader();
+
     if (this.houses.size === 0 || !player) {
       this.nearbyDoor = null;
       return;

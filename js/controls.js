@@ -861,8 +861,8 @@ export class InputController {
       if (this.fpvDroneMode) {
         if (gp.interactPressed) this.callbacks.onToggleView?.();
         if (gp.bPressed) this.callbacks.onResetDrone?.();
-        if (gp.lbPressed) this.callbacks.onDroneTiltStep?.(-5);
-        if (gp.rbPressed) this.callbacks.onDroneTiltStep?.(5);
+        if (gp.lbPressed || gp.dpadDownPressed) this.callbacks.onDroneTiltStep?.(-5);
+        if (gp.rbPressed || gp.dpadUpPressed) this.callbacks.onDroneTiltStep?.(5);
         if (gp.toggleDronePressed) this.callbacks.onToggleFpvDrone?.();
       } else {
         // Right stick analog camera look (on foot, swimming, driving, or boating!)
