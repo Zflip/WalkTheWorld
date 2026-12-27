@@ -1010,7 +1010,9 @@ export class Backpack3DManager {
     Cesium.Matrix4.multiply(this.packMatrix, lidLocal, this.packLidPrim.modelMatrix);
 
     // 3. Step live 3D rigid-body physics inside the hollow backpack!
-    this._stepPhysics(safeDt, packPitch, packRoll);
+    // Use interactive drag tilt (this.tiltY / this.tiltX) for sliding gravity so items stay neatly
+    // distributed across the entire backpack floor until you actively tilt or shake the bag!
+    this._stepPhysics(safeDt, this.tiltY, this.tiltX);
 
     // 4. Sync all 8 3D item transforms & universal hover glow ring!
     let hoveredItem = null;
