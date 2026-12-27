@@ -12,7 +12,7 @@
 
   <!-- CesiumJS 1.128.0 CDN (Official Google Photorealistic 3D Tiles support) -->
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/cesium@1.128.0/Build/Cesium/Widgets/widgets.css" />
-  <link rel="stylesheet" href="./styles.css?v=68" />
+  <link rel="stylesheet" href="./styles.css?v=69" />
 </head>
 <body>
   <!-- Live Phone Rear Camera Feed (shown behind 50% transparent 3D world in AR Mode) -->
@@ -101,6 +101,9 @@
       <button id="btnScanModal" class="hud-icon-btn" type="button" title="Photoscan & Place 3D Interiors on World Map">
         <span>📦</span>
       </button>
+      <button id="btnVoiceChat" class="hud-icon-btn" type="button" title="Toggle Proximity Voice Chat (Mic)">
+        <span id="voiceChatIcon">🎙️</span>
+      </button>
       <button id="btnChat" class="hud-icon-btn hud-chat-btn" type="button" title="Open Global Chat (T)">
         <span>💬</span>
         <span id="hudChatUnread" class="chat-unread-dot hidden"></span>
@@ -124,10 +127,11 @@
     </div>
   </header>
 
-  <!-- Compact FPS Indicator + Sheckles Counter + Expandable Info Toggle -->
+  <!-- Compact FPS Indicator + Sheckles Counter + Voice Chip + Expandable Info Toggle -->
   <div id="hudSubbar" class="hud-subbar hidden">
     <div id="hudFps" class="fps-badge" aria-label="Frames per second">-- FPS</div>
     <div id="hudSheckles" class="sheckles-badge" title="Sheckles won in King of the Hill events">🪙 <span id="hudShecklesVal">0</span></div>
+    <div id="voiceStatusChip" class="voice-chip hidden" aria-live="polite">🎙️ Voice Live</div>
     <button
       id="btnTelemetryToggle"
       class="info-toggle-btn"
@@ -153,6 +157,10 @@
 
   <!-- Expandable Info Box (collapsed by default) -->
   <aside id="telemetryCard" class="telemetry-card hidden" aria-label="Movement and live weather stats">
+    <div class="telemetry-row">
+      <span class="telemetry-label">Player Height</span>
+      <span id="hudPlayerHeight" class="telemetry-value">180 cm</span>
+    </div>
     <div class="telemetry-row">
       <span class="telemetry-label">Speed</span>
       <span id="hudSpeed" class="telemetry-value">0.0 km/h</span>
@@ -746,6 +754,6 @@
   <!-- CesiumJS Global Script -->
   <script src="https://cdn.jsdelivr.net/npm/cesium@1.128.0/Build/Cesium/Cesium.js"></script>
   <!-- App Entry Module -->
-  <script type="module" src="./js/app.js?v=68"></script>
+  <script type="module" src="./js/app.js?v=69"></script>
 </body>
 </html>

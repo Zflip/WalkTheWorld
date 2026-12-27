@@ -2884,3 +2884,45 @@ html, body {
 .gp-controls-legend strong {
   color: #e2e8f0;
 }
+
+/* ============================================================
+   PROXIMITY VOICE CHAT HUD BUTTON & LIVE SPEAKING CHIP
+   ============================================================ */
+#btnVoiceChat.voice-live {
+  background: rgba(6, 78, 59, 0.78);
+  border-color: rgba(52, 211, 153, 0.72);
+  color: #a7f3d0;
+}
+
+#btnVoiceChat.voice-speaking {
+  background: rgba(16, 185, 129, 0.88);
+  border-color: #6ee7b7;
+  box-shadow: 0 0 14px rgba(52, 211, 153, 0.72);
+}
+
+.voice-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: rgba(6, 78, 59, 0.78);
+  border: 1px solid rgba(52, 211, 153, 0.55);
+  color: #a7f3d0;
+  font-size: 11.5px;
+  font-weight: 700;
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  white-space: nowrap;
+  max-width: 210px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.voice-chip.speaking {
+  background: rgba(16, 185, 129, 0.85);
+  border-color: #6ee7b7;
+  color: #ffffff;
+  box-shadow: 0 0 14px rgba(16, 185, 129, 0.5);
+}
