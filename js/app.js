@@ -13,8 +13,8 @@ import {
 import { WorldManager } from './world.js?v=84';
 import { HumanAvatar } from './avatar.js?v=81';
 import { PlayerController } from './player.js?v=79';
-import { Backpack3DManager } from './backpack3d.js?v=80';
-import { InputController } from './controls.js?v=76';
+import { Backpack3DManager } from './backpack3d.js?v=86';
+import { InputController } from './controls.js?v=86';
 import { GamepadManager } from './gamepad.js?v=74';
 import { GoogleAuthManager } from './auth.js?v=76';
 import { HouseInteriorManager } from './interiors.js?v=85';
@@ -52,7 +52,8 @@ class WalkTheWorldApp {
     });
     this.player = new PlayerController(this.world, this.avatar, this.water, this.audio);
     this.backpack3d = new Backpack3DManager(this.world.viewer, this.audio, {
-      onSelectDrone: () => this._deployDroneFromBackpack(),
+      onSelectItem: (itemId) => this._handleBackpackItemSelect(itemId),
+      getItemHint: (itemId) => this._getBackpackItemHint(itemId),
       onHintChange: (txt) => {
         if (this.elBackpack3dHintText) this.elBackpack3dHintText.textContent = txt;
       },
@@ -180,7 +181,7 @@ class WalkTheWorldApp {
         if (lock.locked) {
           const msg =
             lock.reason === 'gun_out'
-              ? '🔒 Holster your weapon (press 1) & wait 10s to change size'
+              ? '🔒 Holster your weapon in your Backpack (I) & wait 10s to change size'
               : `⏳ Size locked for ${lock.remainingSec}s after holstering weapon`;
           this._showCombatFeedback(msg);
           this._setStatusToast(msg, false);
@@ -791,7 +792,7 @@ class WalkTheWorldApp {
     });
     this.btnTelemetryToggle.addEventListener('click', () => this._toggleInfoCard());
     this.btnViewMode.addEventListener('click', () => this._handleToggleView());
-    this.btnFlyMode.addEventListener('click', () => this._handleToggleFly());
+    this.btnFlyMode?.addEventListener('click', () => this._handleToggleFly());
     this.btnAudioMute?.addEventListener('click', () => {
       const muted = this.audio.toggleMute();
       if (this.elAudioMuteLabel) this.elAudioMuteLabel.textContent = muted ? '🔇' : '🔊';
@@ -1919,7 +1920,7 @@ class WalkTheWorldApp {
     });
   }
 
-  _closeBackpack() {
+  _closeBackpack(onAfterClose = null) {
     if (!this.backpackOpen || this.backpackBusy) return;
     this.backpackOpen = false;
     this.backpackBusy = true;
@@ -1932,6 +1933,78 @@ class WalkTheWorldApp {
       this.backpackBusy = false;
       this.btnBackpack?.classList.remove('active');
       this.input.setPaused(false);
+      onAfterClose?.();
+    });
+  }
+
+  _getBackpackItemHint(itemId) {
+    const wepSlotMap = { pistol: 1, smg: 2, rifle: 3, shotgun: 4 };
+    const wepNames = {
+      pistol: '🔫 9mm Pistol',
+      smg: '💨 Full-Auto SMG',
+      rifle: '🎯 Semi-Auto Rifle',
+      shotgun: '💥 Pump Shotgun',
+    };
+    if (itemId === 'drone') {
+      return '🛸 5" Freestyle FPV Drone — Click to lift out, set on ground & fly!';
+    }
+    if (itemId === 'jetpack') {
+      return this.player.flyMode
+        ? '🚀 Fly Jetpack (ON) — Click to turn OFF Fly Mode'
+        : '🚀 Fly Jetpack (OFF) — Click to enable Fly Mode';
+    }
+    if (itemId === 'spraycan') {
+      return '🎨 Graffiti Spray Can — Click to open Freehand Graffiti Mode';
+    }
+    if (itemId === 'door') {
+      return '🚪 Wooden House Door — Click to place Doors & House Interiors';
+    }
+    if (wepSlotMap[itemId]) {
+      const slot = wepSlotMap[itemId];
+      const equipped = this.combat.weaponIndex === slot;
+      return equipped
+        ? `${wepNames[itemId]} (Equipped) — Click to holster back to Fists`
+        : `${wepNames[itemId]} — Click to equip (R to reload)`;
+    }
+    return null;
+  }
+
+  _handleBackpackItemSelect(itemId) {
+    if (!this.backpackOpen || this.backpackBusy) return;
+    if (itemId === 'drone') {
+      this._deployDroneFromBackpack();
+      return;
+    }
+
+    const wepSlotMap = { pistol: 1, smg: 2, rifle: 3, shotgun: 4 };
+    this._closeBackpack(() => {
+      if (itemId === 'jetpack') {
+        this._handleToggleFly();
+      } else if (itemId === 'spraycan') {
+        this._handleToggleGraffiti();
+      } else if (itemId === 'door') {
+        this._handleToggleHouseBuilder();
+      } else if (wepSlotMap[itemId]) {
+        const slot = wepSlotMap[itemId];
+        if (this.combat.weaponIndex === slot) {
+          this.combat.selectWeapon(0); // Holster back to Fists!
+          this._setStatusToast('👊 Weapon holstered back into backpack', false);
+          clearTimeout(this._bpToastTimer);
+          this._bpToastTimer = setTimeout(() => {
+            if (!this.player.landingState) this._setStatusToast(null);
+          }, 2200);
+        } else {
+          this.combat.selectWeapon(slot);
+          const w = this.combat.getActiveWeapon();
+          if (w && w.id !== 'fists') {
+            this._setStatusToast(`${w.icon} Equipped ${w.name} — LMB/Q to fire, R to reload`, false);
+            clearTimeout(this._bpToastTimer);
+            this._bpToastTimer = setTimeout(() => {
+              if (!this.player.landingState) this._setStatusToast(null);
+            }, 2600);
+          }
+        }
+      }
     });
   }
 
@@ -2550,8 +2623,16 @@ class WalkTheWorldApp {
     if (this.vehicles.isDriving() || this.boats.isPiloting()) return;
     const isFly = this.player.toggleFlyMode();
     this.audio.playToggle(isFly);
-    this.elFlyModeLabel.textContent = isFly ? '🛸' : '🚶';
-    this.btnFlyMode.classList.toggle('active', isFly);
+    if (this.elFlyModeLabel) this.elFlyModeLabel.textContent = isFly ? '🛸' : '🚶';
+    this.btnFlyMode?.classList.toggle('active', isFly);
+    this._setStatusToast(
+      isFly ? '🚀 Fly Jetpack ON — Space to rise, C to descend' : '🚶 Fly Jetpack OFF — Walking mode',
+      false
+    );
+    clearTimeout(this._bpToastTimer);
+    this._bpToastTimer = setTimeout(() => {
+      if (!this.player.landingState) this._setStatusToast(null);
+    }, 2400);
   }
 
   _handleSnapGround() {
@@ -2633,17 +2714,21 @@ class WalkTheWorldApp {
         this.audio.updateContinuousVehicleAudio('none');
       }
 
-      // Live combat hit-flash, proximity-gated weapon/fists bar, mobile combat row & health bar
+      // Live combat hit-flash, ammo/reload pill (when gun is out), proximity-gated mobile combat row & health bar
       const cHud = this.combat.getHudState();
-      const combatUiBlocked = inVehicleOrBoat || inDrone || this.arCamera.isActive() || this.graffiti.isActive();
+      const hasGunEquipped = this.combat.weaponIndex > 0;
+      const combatUiBlocked = inVehicleOrBoat || inDrone || inBackpack3d || this.arCamera.isActive() || this.graffiti.isActive();
       if (this.elCombatHitFlash) {
         this.elCombatHitFlash.style.opacity = cHud.hitFlash > 0.01 ? String(cHud.hitFlash.toFixed(2)) : '0';
       }
       if (this.elWeaponBar) {
-        this.elWeaponBar.classList.toggle('hidden', !cHud.showWeapons || combatUiBlocked);
+        this.elWeaponBar.classList.toggle('hidden', !hasGunEquipped || combatUiBlocked);
+        if (hasGunEquipped && this.btnWeaponAmmo && cHud.weapon) {
+          this.btnWeaponAmmo.textContent = `${cHud.weapon.icon} ${cHud.weapon.name} · ${cHud.ammoText} (R)`;
+        }
       }
       if (this.input?.elMobileCombatRow) {
-        this.input.elMobileCombatRow.classList.toggle('hidden', !cHud.showWeapons || combatUiBlocked);
+        this.input.elMobileCombatRow.classList.toggle('hidden', !(hasGunEquipped || cHud.showWeapons) || combatUiBlocked);
       }
       if (this.elCombatHud) {
         this.elCombatHud.classList.toggle('hidden', !cHud.showBar || combatUiBlocked);

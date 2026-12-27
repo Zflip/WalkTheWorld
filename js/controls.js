@@ -259,7 +259,6 @@ export class InputController {
           return;
         }
         if (code === 'Space') this.jumpQueued = true;
-        if (code === 'KeyU' && !this.inVehicle) this.callbacks.onToggleFpvDrone?.();
         if (this.fpvDroneMode) {
           if (code === 'KeyC') this.callbacks.onToggleDroneMode?.();
           if (code === 'KeyV') this.callbacks.onToggleView?.();
@@ -272,27 +271,16 @@ export class InputController {
         }
         if (code === 'KeyQ' && !this.inVehicle) this.punchQueued = true;
         if (code === 'KeyK' && !this.inVehicle) this.kickQueued = true;
-        if (code === 'KeyX' && !this.inVehicle) this.reloadQueued = true;
-        if (!this.inVehicle) {
-          if (code === 'Digit1') this.callbacks.onSelectWeapon?.(0);
-          else if (code === 'Digit2') this.callbacks.onSelectWeapon?.(1);
-          else if (code === 'Digit3') this.callbacks.onSelectWeapon?.(2);
-          else if (code === 'Digit4') this.callbacks.onSelectWeapon?.(3);
-          else if (code === 'Digit5') this.callbacks.onSelectWeapon?.(4);
-        }
+        if (code === 'KeyR' && !this.inVehicle) this.reloadQueued = true;
         if (code === 'KeyE') this.callbacks.onInteractVehicle?.();
         if ((code === 'KeyI' || code === 'Tab') && !this.inVehicle) {
           e.preventDefault();
           this.callbacks.onToggleBackpack?.();
           return;
         }
-        if (code === 'KeyH' && !this.inVehicle) this.callbacks.onToggleHouseBuilder?.();
-        if (code === 'KeyY' && !this.inVehicle) this.callbacks.onToggleGraffiti?.();
         if (code === 'KeyV') this.callbacks.onToggleView?.();
-        if (code === 'KeyF') this.callbacks.onToggleFly?.();
         if (code === 'KeyG') this.callbacks.onSnapGround?.();
         if (code === 'KeyM') this.callbacks.onOpenTeleport?.();
-        if (code === 'KeyR') this.callbacks.onResetSize?.();
       }
 
       // Allow holding or tapping [ / - to shrink and ] / = to grow (on foot only)
