@@ -78,7 +78,7 @@ export class FpvDroneManager {
     this.callbacks = callbacks;
 
     this.active = false;
-    this.flightMode = 'ANGLE';   // 'ANGLE' (self-leveling) | 'ACRO' (full freestyle flips & rolls)
+    this.flightMode = 'ACRO';    // Pure 100% Real ACRO mode — ZERO stabilization or self-leveling!
     this.cameraMode = 'fpv';     // 'fpv' (goggles 1P) | 'chase' (3P behind quadcopter)
     this.camTiltDeg = 24;        // Authentic 24° FPV action-cam uptilt (0°..45°)
 
@@ -212,7 +212,7 @@ export class FpvDroneManager {
         geometryInstances: frameParts,
         appearance: new Cesium.PerInstanceColorAppearance({ translucent: false, closed: true }),
         modelMatrix: Cesium.Transforms.eastNorthUpToFixedFrame(safeOrigin),
-        shadows: !this.world.isMobile ? Cesium.ShadowMode.ENABLED : Cesium.ShadowMode.DISABLED,
+        shadows: Cesium.ShadowMode.DISABLED,
         allowPicking: false,
         asynchronous: false,
         show: false,
@@ -310,9 +310,9 @@ export class FpvDroneManager {
   }
 
   toggleFlightMode() {
-    this.flightMode = this.flightMode === 'ANGLE' ? 'ACRO' : 'ANGLE';
-    this.audio?.playToggle(this.flightMode === 'ACRO');
-    return this.flightMode;
+    // Pure real FPV drone: always full ACRO with zero stabilization!
+    this.flightMode = 'ACRO';
+    return 'ACRO';
   }
 
   toggleCameraMode() {
@@ -420,77 +420,36 @@ export class FpvDroneManager {
       pitchIn = input.fpvPitch;
       rollIn = input.fpvRoll;
     } else {
-      // Desktop Keyboard + Mouse FPV controls:
-      //  - W/S: Throttle up/down (in ANGLE mode: W climbs, S descends, neutral auto-hovers; in ACRO: W/S adjusts throttle smoothly!)
+      // Pure Real ACRO Desktop Controls (ZERO auto-hover / ZERO stabilization):
+      //  - W/S: Direct manual throttle increase/decrease (Space = full 6S punch)
       //  - A/D: Yaw left/right
-      //  - Arrow Up/Down or Mouse Y: Pitch forward/back
-      //  - Arrow Left/Right or Mouse X: Roll left/right
-      const hoverT = 0.195;
-      if (this.flightMode === 'ANGLE') {
-        const thrDelta = (input.forward || 0);
-        if (thrDelta > 0.05) {
-          throttleIn = Cesium.Math.lerp(this.throttle01, 0.78, Math.min(1, safeDt * 6));
-        } else if (thrDelta < -0.05) {
-          throttleIn = Cesium.Math.lerp(this.throttle01, 0.04, Math.min(1, safeDt * 6));
-        } else {
-          // Smooth altitude-hold assist when hands off W/S in beginner-friendly ANGLE mode!
-          const vzCorr = Cesium.Math.clamp(-this.velZ * 0.06, -0.14, 0.22);
-          throttleIn = Cesium.Math.clamp(hoverT + vzCorr, 0.04, 0.55);
-        }
-      } else {
-        // ACRO mode: direct throttle control via W/S (plus Space = full punch!)
-        if (input.jumpHeld) {
-          throttleIn = Cesium.Math.lerp(this.throttle01, 0.96, Math.min(1, safeDt * 9));
-        } else if ((input.forward || 0) !== 0) {
-          throttleIn = Cesium.Math.clamp(this.throttle01 + input.forward * safeDt * 0.85, 0.02, 1.0);
-        }
+      //  - Arrow keys or Mouse: Pitch / Roll angular rates
+      if (input.jumpHeld) {
+        throttleIn = Cesium.Math.lerp(this.throttle01, 0.96, Math.min(1, safeDt * 9));
+      } else if ((input.forward || 0) !== 0) {
+        throttleIn = Cesium.Math.clamp(this.throttle01 + input.forward * safeDt * 0.90, 0.04, 1.0);
       }
       yawIn = input.right || 0;
       pitchIn = Cesium.Math.clamp((input.fpvPitch || 0), -1, 1);
       rollIn = Cesium.Math.clamp((input.fpvRoll || 0), -1, 1);
     }
 
-    this.throttle01 = Cesium.Math.lerp(this.throttle01, Cesium.Math.clamp(throttleIn, 0.02, 1.0), Math.min(1, safeDt * 18));
+    this.throttle01 = Cesium.Math.lerp(this.throttle01, Cesium.Math.clamp(throttleIn, 0.04, 1.0), Math.min(1, safeDt * 22));
     this.sticks.throttle = this.throttle01;
     this.sticks.yaw = yawIn;
     this.sticks.pitch = pitchIn;
     this.sticks.roll = rollIn;
 
-    // 2. Attitude Integration (Quaternion 6-DOF)
+    // 2. Pure 6-DOF ACRO Attitude Integration (NO stabilization, NO self-leveling, full Air Mode!)
     const rotMat = Cesium.Matrix3.fromQuaternion(this.attitude, this._rotMat);
-    // Columns of rotMat = quad's Right (col 0), Forward/Nose (col 1), Thrust Up (col 2) in Home ENU
-    const qRightX = rotMat[0], qRightY = rotMat[1], qRightZ = rotMat[2];
-    const qFwdX   = rotMat[3], qFwdY   = rotMat[4], qFwdZ   = rotMat[5];
-    const qUpX    = rotMat[6], qUpY    = rotMat[7], qUpZ    = rotMat[8];
+    const targetPitchRate = applyBetaflightRates(-pitchIn, 660, 0.44);
+    const targetRollRate  = applyBetaflightRates(rollIn, 660, 0.44);
+    const targetYawRate   = applyBetaflightRates(-yawIn, 520, 0.35);
 
-    if (this.flightMode === 'ACRO') {
-      // Full Betaflight Acro Rates (660°/s Pitch/Roll, 520°/s Yaw — effortless flips, powerloops & rolls!)
-      const targetPitchRate = applyBetaflightRates(-pitchIn, 660, 0.44);
-      const targetRollRate  = applyBetaflightRates(rollIn, 660, 0.44);
-      const targetYawRate   = applyBetaflightRates(-yawIn, 520, 0.35);
-
-      const resp = Math.min(1, safeDt * 18);
-      this.angVelPitch = Cesium.Math.lerp(this.angVelPitch, targetPitchRate, resp);
-      this.angVelRoll  = Cesium.Math.lerp(this.angVelRoll, targetRollRate, resp);
-      this.angVelYaw   = Cesium.Math.lerp(this.angVelYaw, targetYawRate, resp);
-    } else {
-      // Stabilized ANGLE mode: self-levels to ±52° max pitch/roll while preserving crisp snappy banking!
-      const maxTiltRad = Cesium.Math.toRadians(52);
-      const curPitch = Math.asin(Cesium.Math.clamp(qFwdZ, -1, 1));
-      const curRoll  = Math.asin(Cesium.Math.clamp(-qRightZ, -1, 1));
-
-      const targetPitch = -pitchIn * maxTiltRad;
-      const targetRoll  = rollIn * maxTiltRad;
-
-      this.angVelPitch = Cesium.Math.clamp((targetPitch - curPitch) * 7.5, -5.5, 5.5);
-      this.angVelRoll  = Cesium.Math.clamp((targetRoll - curRoll) * 7.5, -5.5, 5.5);
-      this.angVelYaw   = applyBetaflightRates(-yawIn, 320, 0.25);
-
-      // Extra upright recovery if drone was inverted when switching ACRO -> ANGLE
-      if (qUpZ < 0.2) {
-        this.angVelRoll = 6.5;
-      }
-    }
+    const resp = Math.min(1, safeDt * 22);
+    this.angVelPitch = Cesium.Math.lerp(this.angVelPitch, targetPitchRate, resp);
+    this.angVelRoll  = Cesium.Math.lerp(this.angVelRoll, targetRollRate, resp);
+    this.angVelYaw   = Cesium.Math.lerp(this.angVelYaw, targetYawRate, resp);
 
     // Apply incremental local-body rotation (dq = R_yaw * R_pitch * R_roll) directly to attitude quaternion
     const dqP = Cesium.Quaternion.fromAxisAngle(Cesium.Cartesian3.UNIT_X, this.angVelPitch * safeDt);

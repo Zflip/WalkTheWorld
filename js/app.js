@@ -10,15 +10,15 @@ import {
   PRESET_LOCATIONS,
   STORAGE_KEYS,
 } from './config.js?v=59';
-import { WorldManager } from './world.js?v=64';
+import { WorldManager } from './world.js?v=65';
 import { HumanAvatar } from './avatar.js?v=59';
 import { PlayerController } from './player.js?v=59';
-import { InputController } from './controls.js?v=59';
-import { WeatherManager } from './weather.js?v=59';
+import { InputController } from './controls.js?v=65';
+import { WeatherManager } from './weather.js?v=65';
 import { WaterManager } from './water.js?v=59';
 import { MultiplayerManager, PLAYER_COLORS } from './multiplayer.js?v=59';
 import { CountryBordersManager } from './borders.js?v=59';
-import { VehicleManager } from './vehicles.js?v=59';
+import { VehicleManager } from './vehicles.js?v=65';
 import { BoatManager } from './boats.js?v=59';
 import { CombatManager } from './combat.js?v=59';
 import { PlanetaryOverlaysManager } from './overlays.js?v=64';
@@ -26,8 +26,8 @@ import { SoundEngine } from './audio.js?v=59';
 import { ARCameraManager } from './ar-camera.js?v=59';
 import { WorldScanManager, SUPABASE_SETUP_SQL } from './scans.js?v=59';
 import { GraffitiManager, GRAFFITI_COLORS } from './graffiti.js?v=59';
-import { FpvDroneManager } from './drone.js?v=59';
-import { KingOfTheHillManager } from './koth.js?v=64';
+import { FpvDroneManager } from './drone.js?v=65';
+import { KingOfTheHillManager } from './koth.js?v=65';
 
 const Cesium = window.Cesium;
 
@@ -61,7 +61,7 @@ class WalkTheWorldApp {
       onStateChange: (active) => this._handleDroneStateChange(active),
     });
     this.borders = new CountryBordersManager(this.world.viewer, this.world);
-    this.vehicles = new VehicleManager(this.world.viewer, this.world, {
+    this.vehicles = new VehicleManager(this.world.viewer, this.world, this.water, {
       onStateChange: (state, car) => this._handleVehicleStateChange(state, car, false),
     });
     this.boats = new BoatManager(this.world.viewer, this.world, this.water, {
@@ -649,6 +649,11 @@ class WalkTheWorldApp {
       const car = this.vehicles.spawnCarInFrontOfPlayer(this.player);
       if (car) {
         this._setStatusToast(`Spawned ${car.preset.label} ahead — walk up & press E to drive!`, false);
+        setTimeout(() => {
+          if (!this.player.landingState) this._setStatusToast(null);
+        }, 2600);
+      } else {
+        this._setStatusToast('Move onto dry land next to a road to spawn a car!', false);
         setTimeout(() => {
           if (!this.player.landingState) this._setStatusToast(null);
         }, 2600);
@@ -1665,8 +1670,8 @@ class WalkTheWorldApp {
 
           const hasActiveNearEvent =
             ks.onlineCount >= 2 &&
-            (ks.status === 'active' || ks.status === 'ended') &&
-            ks.distMeters <= 2000;
+            ks.distMeters <= 2000 &&
+            (ks.status === 'active' || (ks.status === 'ended' && ks.endedAgeSec <= 12));
 
           const hideKoth =
             inDrone ||
@@ -1714,8 +1719,8 @@ class WalkTheWorldApp {
                 ? `Winner: ${ks.winner.name} (+1 🪙)`
                 : 'No Winner This Round';
               this.elKothMeta.textContent = ks.winner?.id
-                ? `Held ${fmtSec(ks.winner.holdSec)} · Next round in ${ks.timeLeftText}`
-                : `Next 10-min KOTH event in ${ks.timeLeftText}`;
+                ? `Held ${fmtSec(ks.winner.holdSec)} · Match finished`
+                : 'Match finished';
             }
           }
         }

@@ -16,7 +16,10 @@
 
 const Cesium = window.Cesium;
 
-const OVERPASS_URL = 'https://overpass-api.de/api/interpreter';
+const OVERPASS_URLS = [
+  'https://overpass-api.de/api/interpreter',
+  'https://overpass.kumi.systems/api/interpreter',
+];
 
 const BEATER_PRESETS = [
   {
@@ -276,7 +279,7 @@ class DrivableCar {
         closed: true,
       }),
       modelMatrix: Cesium.Transforms.eastNorthUpToFixedFrame(safeOrigin),
-      shadows: !this.isMobile ? Cesium.ShadowMode.ENABLED : Cesium.ShadowMode.DISABLED,
+      shadows: this.world?.quality === 'high' ? Cesium.ShadowMode.ENABLED : Cesium.ShadowMode.DISABLED,
       allowPicking: false,
       asynchronous: false,
       show,
@@ -735,7 +738,7 @@ class DrivableCar {
     const nextFwd = step.nextForward;
 
     this._sampleTick++;
-    const sampleStride = this.isMobile ? 2 : 1;
+    const sampleStride = 2;
     let blocked = false;
 
     if ((Math.abs(dFwd) > 0.0005 || !this.hasGroundLock) && (this._sampleTick >= sampleStride || !this.hasGroundLock)) {
@@ -954,9 +957,10 @@ class DrivableCar {
  * offset by true road width so they sit beside the curb instead of in traffic lanes!).
  */
 export class VehicleManager {
-  constructor(viewer, world, callbacks = {}) {
+  constructor(viewer, world, water = null, callbacks = {}) {
     this.viewer = viewer;
     this.world = world;
+    this.water = water;
     this.callbacks = callbacks;
 
     this.cars = [];
@@ -1077,42 +1081,64 @@ export class VehicleManager {
     this._syncWorldExclusions();
   }
 
+  _isSpotInOrNearWater(latDeg, lonDeg) {
+    if (!this.water || typeof this.water.isPointInWater !== 'function') return false;
+    if (this.water.isPointInWater(latDeg, lonDeg)) return true;
+    // Check a 4.5 m safety perimeter around the car so tires never dip into a river, lake, or ocean!
+    const dLat = 4.5 / 111320;
+    const dLon = 4.5 / (111320 * Math.max(0.2, Math.cos((latDeg * Math.PI) / 180)));
+    return (
+      this.water.isPointInWater(latDeg + dLat, lonDeg) ||
+      this.water.isPointInWater(latDeg - dLat, lonDeg) ||
+      this.water.isPointInWater(latDeg, lonDeg + dLon) ||
+      this.water.isPointInWater(latDeg, lonDeg - dLon)
+    );
+  }
+
   async _fetchRoadSpotsAndSpawn(seq, centerLat, centerLon, groundH) {
-    const maxCars = this.world.isMobile ? 4 : 5;
+    const maxCars = this.world.isMobile ? 3 : 4;
     let spots = null;
 
-    // Fetch road tags (highway + lanes) + geometry so we offset accurately to the roadside edge!
+    // Fetch ONLY ground-level roads (exclude bridges over water, tunnels & fords!)
     const query =
       `[out:json][timeout:7];` +
       `way(around:220,${centerLat.toFixed(5)},${centerLon.toFixed(5)})` +
-      `["highway"~"^(primary|secondary|tertiary|residential|unclassified|living_street|service)$"];` +
-      `out body geom 22;`;
+      `["highway"~"^(primary|secondary|tertiary|residential|unclassified|living_street)$"]` +
+      `[!"bridge"][!"tunnel"][!"ford"];` +
+      `out body geom 24;`;
 
-    try {
-      const res = await fetch(OVERPASS_URL, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
-        body: `data=${encodeURIComponent(query)}`,
-      });
-      if (res.ok) {
-        const data = await res.json();
-        if (seq !== this._spawnSeq) return;
-        spots = this._extractRoadsideSpots(data?.elements || [], centerLat, centerLon, groundH, maxCars);
+    for (const url of OVERPASS_URLS) {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 5500);
+      try {
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
+          body: `data=${encodeURIComponent(query)}`,
+          signal: ctrl.signal,
+        });
+        clearTimeout(timer);
+        if (res.ok) {
+          const data = await res.json();
+          if (seq !== this._spawnSeq) return;
+          spots = this._extractRoadsideSpots(data?.elements || [], centerLat, centerLon, groundH, maxCars);
+          break;
+        }
+      } catch {
+        clearTimeout(timer);
       }
-    } catch {
-      // Fall back cleanly if Overpass is temporarily unreachable
     }
 
     if (seq !== this._spawnSeq) return;
 
-    if (!spots || spots.length === 0) {
-      spots = this._buildFallbackSpots(centerLat, centerLon, maxCars);
-    }
-
     this._clearNonActiveCars();
+    // STRICT ROADSIDE ONLY: if there are no real dry ground-level roads nearby, spawn 0 cars
+    // (NEVER fall back to dumping cars in lakes, oceans, forests, or cliffs!)
+    if (!spots || spots.length === 0) return;
+
     for (const s of spots) {
       if (this.cars.length >= maxCars) break;
-      this._createCarAt(s.lat, s.lon, groundH, s.headingRad);
+      this._createCarAt(s.lat, s.lon, s.groundH ?? groundH, s.headingRad);
     }
     this._syncWorldExclusions();
   }
@@ -1182,13 +1208,14 @@ export class VehicleManager {
 
         let chosenLat = null;
         let chosenLon = null;
+        let chosenH = roadH;
         let chosenHdg = headingRad;
 
         const tryOffsets = [
           { side: 1, off: baseOffset },
           { side: -1, off: baseOffset },
-          { side: 1, off: Math.max(3.4, baseOffset - 1.5) },
-          { side: -1, off: Math.max(3.4, baseOffset - 1.5) },
+          { side: 1, off: Math.max(3.2, baseOffset - 1.5) },
+          { side: -1, off: Math.max(3.2, baseOffset - 1.5) },
         ];
 
         for (const t of tryOffsets) {
@@ -1197,19 +1224,29 @@ export class VehicleManager {
           const cLat = midLat + rightN / 111320;
           const cLon = midLon + rightE / (111320 * cosLat);
 
-          if (Number.isFinite(roadH)) {
-            const sideH = this.world.sampleGroundHeight(
-              new Cesium.Cartographic(Cesium.Math.toRadians(cLon), Cesium.Math.toRadians(cLat), 0),
-              [],
-              roadH
-            );
-            // Reject spot if it landed on top of a building/wall (> 2.0 m above road surface)
-            if (Number.isFinite(sideH) && Math.abs(sideH - roadH) > 2.0) {
-              continue;
-            }
+          // Strictly reject any spot in or within 4.5 m of water (rivers, lakes, oceans, harbors!)
+          if (this._isSpotInOrNearWater(cLat, cLon)) {
+            continue;
           }
+
+          const sideH = this.world.sampleGroundHeight(
+            new Cesium.Cartographic(Cesium.Math.toRadians(cLon), Cesium.Math.toRadians(cLat), 0),
+            [],
+            null
+          );
+
+          // Reject spots with steep height jump (building walls/roofs, cliffs, riverbanks)
+          if (Number.isFinite(roadH) && Number.isFinite(sideH) && Math.abs(sideH - roadH) > 1.35) {
+            continue;
+          }
+          // Reject submerged/sea-level spots
+          if (Number.isFinite(sideH) && sideH < 0.35 && this.water?.waterLevelM !== undefined && sideH <= this.water.waterLevelM + 0.5) {
+            continue;
+          }
+
           chosenLat = cLat;
           chosenLon = cLon;
+          chosenH = Number.isFinite(sideH) ? sideH : roadH;
           chosenHdg = t.side === 1 ? headingRad : headingRad + Math.PI;
           break;
         }
@@ -1222,7 +1259,7 @@ export class VehicleManager {
         );
 
         if (distM >= 8 && distM <= 215) {
-          candidates.push({ lat: chosenLat, lon: chosenLon, headingRad: chosenHdg, distM });
+          candidates.push({ lat: chosenLat, lon: chosenLon, groundH: chosenH, headingRad: chosenHdg, distM });
         }
       }
     }
@@ -1248,21 +1285,6 @@ export class VehicleManager {
     }
 
     return chosen;
-  }
-
-  _buildFallbackSpots(centerLat, centerLon, maxCount) {
-    const cosLat = Math.max(0.15, Math.cos((centerLat * Math.PI) / 180));
-    const offsets = [
-      { e: 7.5, n: 10.0, hdg: 0 },
-      { e: -9.0, n: 26.0, hdg: Math.PI },
-      { e: 19.0, n: -15.0, hdg: Math.PI * 0.5 },
-      { e: -22.0, n: -24.0, hdg: -Math.PI * 0.5 },
-    ];
-    return offsets.slice(0, maxCount).map((o) => ({
-      lat: centerLat + o.n / 111320,
-      lon: centerLon + o.e / (111320 * cosLat),
-      headingRad: o.hdg,
-    }));
   }
 
   _createCarAt(latDeg, lonDeg, approxH, headingRad) {
@@ -1291,6 +1313,12 @@ export class VehicleManager {
     const carto = Cesium.Cartographic.fromCartesian(pos);
     if (!carto) return null;
 
+    const latDeg = Cesium.Math.toDegrees(carto.latitude);
+    const lonDeg = Cesium.Math.toDegrees(carto.longitude);
+    if (this._isSpotInOrNearWater(latDeg, lonDeg) || player.isSwimming) {
+      return null;
+    }
+
     const north = new Cesium.Cartesian3(-up.x * up.z, -up.y * up.z, 1 - up.z * up.z);
     Cesium.Cartesian3.normalize(north, north);
     const east = Cesium.Cartesian3.cross(north, up, new Cesium.Cartesian3());
@@ -1301,8 +1329,8 @@ export class VehicleManager {
     );
 
     const car = this._createCarAt(
-      Cesium.Math.toDegrees(carto.latitude),
-      Cesium.Math.toDegrees(carto.longitude),
+      latDeg,
+      lonDeg,
       player.feetHeight,
       headingRad
     );

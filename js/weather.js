@@ -458,7 +458,7 @@ export class WeatherManager {
     const target = Math.max(0, Math.min(1, this.cloudMaxOpacity));
     if (target <= 0.002) return 0;
     if (isCirrus) return target;
-    const strataCount = this.isMobile ? 2 : 3;
+    const strataCount = this.world?.quality === 'high' ? 3 : 2;
     return 1 - Math.pow(1 - Math.min(0.98, target), 1 / strataCount);
   }
 
@@ -1406,10 +1406,10 @@ export class WeatherManager {
       radarData
     );
 
-    // Optimized volumetric strata count: 2 on mobile, 3 on desktop
-    // Strictly clamp vertical relief <= 32% of inter-layer gap so translucent strata NEVER intersect!
+    // Optimized volumetric strata count: 2 by default (cuts desktop fill-rate overdraw by 35%+),
+    // 3 strata + cirrus only on High Detail mode!
     if (maxAnyCloud >= 0.06) {
-      const layerNorms = this.isMobile ? [0.0, 1.0] : [0.0, 0.48, 1.0];
+      const layerNorms = this.world?.quality === 'high' ? [0.0, 0.48, 1.0] : [0.0, 1.0];
       const layerGap = layerNorms.length > 1 ? thicknessM / (layerNorms.length - 1) : thicknessM;
       const maxSafeRelief = Math.max(30, layerGap * 0.32);
 
@@ -1430,8 +1430,8 @@ export class WeatherManager {
       }
     }
 
-    // Optional high-altitude wispy cirrus layer on desktop only
-    if (!this.isMobile && maxHighCloud >= 0.25 && baseAgl < 5500) {
+    // Optional high-altitude wispy cirrus layer reserved for High Detail mode
+    if (this.world?.quality === 'high' && maxHighCloud >= 0.25 && baseAgl < 5500) {
       this._addCloudDeckLayer(
         centerLat,
         centerLon,

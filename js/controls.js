@@ -729,12 +729,12 @@ export class InputController {
       const endLeft = (e) => {
         if (e.pointerId !== this.fpvLeftPid) return;
         this.fpvLeftPid = null;
+        // Real Mode-2 FPV Radio: Yaw springs back to 0, Throttle holds where you left it (no spring/stabilization!)
         this.fpvYaw = 0;
-        this.fpvThrottle = 0.21;
         this.elFpvLeftBase.classList.remove('active');
         if (this.elFpvLeftKnob) {
-          const yHover = (1 - this.fpvThrottle * 2) * this.fpvLeftOrigin.r;
-          this.elFpvLeftKnob.style.transform = `translate3d(0, ${yHover.toFixed(1)}px, 0)`;
+          const yCur = (1 - this.fpvThrottle * 2) * this.fpvLeftOrigin.r;
+          this.elFpvLeftKnob.style.transform = `translate3d(0, ${yCur.toFixed(1)}px, 0)`;
         }
       };
       this.elFpvLeftZone.addEventListener('pointerup', endLeft);

@@ -121,6 +121,7 @@ export class KingOfTheHillManager {
     this.currentHolderName = '';
     this.isContested = false;
     this.winner = null;      // { id, name, holdSec, reason: 'CLINCH' | 'TIME' }
+    this.endedAtMs = 0;
     this.awardedSlotId = -1;
 
     this._lastBroadcastMs = 0;
@@ -499,38 +500,11 @@ export class KingOfTheHillManager {
       });
     }
 
-    // 3a. Solid Downward-Extended Platform Skirt (extends platform edges all the way down into the ground/house!)
+    // 3a. Solid Downward-Extended Platform Skirt (extends outer edges all the way down into the ground/house!)
+    // Horizontal top plane removed so players stand directly on the real roof/terrain inside the ring!
     this.zoneSkirt = this._createGroundedSkirtPrimitive(lat, lon, height, skirtBottom, beamCol);
 
-    // 3b. Subtle Glowing Top Capture Deck flush at hill.height
-    const deckMatrix = Cesium.Transforms.eastNorthUpToFixedFrame(
-      Cesium.Cartesian3.fromDegrees(lon, lat, height + 0.04)
-    );
-    this.zoneDeck = this.viewer.scene.primitives.add(
-      new Cesium.Primitive({
-        geometryInstances: new Cesium.GeometryInstance({
-          geometry: new Cesium.CylinderGeometry({
-            length: 0.14,
-            topRadius: CAPTURE_RADIUS_M,
-            bottomRadius: CAPTURE_RADIUS_M,
-            slices: 40,
-            vertexFormat: Cesium.PerInstanceColorAppearance.VERTEX_FORMAT,
-          }),
-          attributes: {
-            color: Cesium.ColorGeometryInstanceAttribute.fromColor(beamCol.withAlpha(0.22)),
-          },
-        }),
-        appearance: new Cesium.PerInstanceColorAppearance({
-          translucent: true,
-          closed: true,
-        }),
-        modelMatrix: deckMatrix,
-        allowPicking: false,
-        asynchronous: false,
-      })
-    );
-
-    // 3c. Translucent Upper Capture Energy Wall (4.5 m tall above the platform/roof)
+    // 3b. Translucent Upper Capture Energy Wall (4.5 m tall above the roof/hilltop)
     const cylMatrix = Cesium.Transforms.eastNorthUpToFixedFrame(
       Cesium.Cartesian3.fromDegrees(lon, lat, height + 2.25)
     );
@@ -622,6 +596,7 @@ export class KingOfTheHillManager {
   _finishEvent(winnerObj, reason = 'TIME') {
     if (this.status === 'ended') return;
     this.status = 'ended';
+    this.endedAtMs = Date.now();
     this.winner = {
       id: winnerObj?.id || null,
       name: winnerObj?.name || 'No Winner',
@@ -939,9 +914,15 @@ export class KingOfTheHillManager {
       distText = distMeters < 1000 ? `${Math.round(distMeters)} m` : `${(distMeters / 1000).toFixed(1)} km`;
     }
 
+    const endedAgeSec = this.status === 'ended' && this.endedAtMs > 0
+      ? (nowMs - this.endedAtMs) / 1000
+      : 0;
+
     return {
       status: this.status,
-      timeLeftText: `${mm}:${ss}`,
+      // Freeze timer cleanly once KOTH finishes (never keep ticking down after the match is over!)
+      timeLeftText: this.status === 'ended' ? 'DONE' : `${mm}:${ss}`,
+      endedAgeSec,
       onlineCount,
       hill: this.hill,
       distMeters,

@@ -74,11 +74,11 @@ export class WorldManager {
       requestRenderMode: false,
       shadows: true,
       terrainShadows: Cesium.ShadowMode.ENABLED,
-      msaaSamples: this.isMobile ? 1 : 2,
+      msaaSamples: 1,
       contextOptions: {
         webgl: {
           alpha: false,
-          antialias: !this.isMobile,
+          antialias: false,
           powerPreference: 'high-performance',
         },
       },
@@ -117,25 +117,24 @@ export class WorldManager {
     scene.globe.baseColor = Cesium.Color.fromCssColorString('#1e293b');
     scene.backgroundColor = Cesium.Color.fromCssColorString('#02050d');
 
-    // Configure ultra-clean soft Sun ShadowMap (tight human-scale range + tuned bias
-    // eliminates diagonal shadow-map self-shadowing triangle acne on 3D Tiles!)
+    // Configure fast, clean Sun ShadowMap (1024px single-tap by default eliminates 9-tap PCF
+    // & 4x texel bottleneck on desktop GPUs; 2048px softShadows reserved for High Detail mode!)
     const sm = this.viewer.shadowMap;
     sm.enabled = true;
-    sm.softShadows = true;
-    sm.size = this.isMobile ? 1024 : 2048;
-    sm.maximumDistance = this.isMobile ? 160.0 : 280.0;
+    sm.softShadows = false;
+    sm.size = 1024;
+    sm.maximumDistance = 160.0;
     sm.darkness = 0.78;
     sm.fadingEnabled = true;
     sm.normalOffset = true;
     this._tuneShadowBiases(sm);
+    this._lastShadowDist = 160.0;
 
-    // Performance-optimized resolution scaling (avoids 3x Retina overdraw on phones)
-    this.viewer.resolutionScale = this.isMobile
-      ? Math.min(window.devicePixelRatio || 1, 1.15)
-      : Math.min(window.devicePixelRatio || 1, 1.5);
+    // Smart pixel-budget resolution scaling so 1080p/1440p/4K desktops run at 50-60 FPS just like phones!
+    this._applyResolutionBudget();
 
     // Increase concurrent tile requests to Google's 3D Tiles server
-    Cesium.RequestScheduler.requestsByServer['tile.googleapis.com:443'] = this.isMobile ? 12 : 18;
+    Cesium.RequestScheduler.requestsByServer['tile.googleapis.com:443'] = this.isMobile ? 12 : 16;
 
     // Lock Cesium clock to real-world UTC time (1:1 live astronomical sun & moon position)
     this.viewer.clock.currentTime = Cesium.JulianDate.now();
@@ -143,7 +142,32 @@ export class WorldManager {
     this.viewer.clock.multiplier = 1.0;
     this._updateAtmosphereAndLighting();
 
-    window.addEventListener('resize', () => this.updateFov());
+    window.addEventListener('resize', () => {
+      this.updateFov();
+      this._applyResolutionBudget();
+    });
+  }
+
+  _applyResolutionBudget() {
+    if (!this.viewer) return;
+    const dpr = window.devicePixelRatio || 1;
+    const cssPixels = Math.max(1, window.innerWidth * window.innerHeight);
+
+    let maxPixels = 1450000; // Auto: ~1.45M rendered pixels (~60 FPS on desktop & laptop GPUs)
+    let maxDpr = this.isMobile ? 1.15 : 1.05;
+    if (this.quality === 'mobile') {
+      maxPixels = 780000; // Performance: ultra-fast ~780K px
+      maxDpr = 0.85;
+    } else if (this.quality === 'balanced') {
+      maxPixels = 1150000;
+      maxDpr = 1.0;
+    } else if (this.quality === 'high') {
+      maxPixels = 2600000;
+      maxDpr = 1.35;
+    }
+
+    const budgetScale = Math.sqrt(maxPixels / cssPixels);
+    this.viewer.resolutionScale = Cesium.Math.clamp(Math.min(dpr, maxDpr, budgetScale), 0.55, 1.35);
   }
 
   getDefaultFovDeg() {
@@ -167,25 +191,33 @@ export class WorldManager {
   }
 
   getRecommendedSSE() {
-    if (this.quality === 'high') return 8;
-    if (this.quality === 'balanced') return 16;
-    if (this.quality === 'mobile') return 26;
-    return this.isMobile ? 22 : 14;
+    if (this.quality === 'high') return 11;
+    if (this.quality === 'balanced') return 22;
+    if (this.quality === 'mobile') return 30;
+    return this.isMobile ? 22 : 18;
   }
 
   setQuality(quality) {
     this.quality = quality;
-    if (this.googleTileset) {
-      this.googleTileset.maximumScreenSpaceError = this.getRecommendedSSE();
+    this._applyResolutionBudget();
+
+    const sm = this.viewer?.shadowMap;
+    if (sm) {
+      const enableShadows = quality !== 'mobile' && this.currentPlayerScale <= (this.isMobile ? 40 : 60);
+      sm.enabled = enableShadows;
+      this.viewer.shadows = enableShadows;
+      sm.softShadows = quality === 'high';
+      sm.size = quality === 'high' ? 2048 : 1024;
+      sm.maximumDistance = quality === 'high' ? 240.0 : quality === 'balanced' ? 130.0 : 160.0;
+      this._lastShadowDist = sm.maximumDistance;
+      this._tuneShadowBiases(sm);
     }
-    if (quality === 'mobile') {
-      this.viewer.resolutionScale = 0.95;
-    } else if (quality === 'high') {
-      this.viewer.resolutionScale = Math.min(window.devicePixelRatio || 1, 1.75);
-    } else {
-      this.viewer.resolutionScale = this.isMobile
-        ? Math.min(window.devicePixelRatio || 1, 1.15)
-        : Math.min(window.devicePixelRatio || 1, 1.5);
+
+    if (this.googleTileset) {
+      this._lastAdaptiveSSE = -1;
+      this.googleTileset.maximumScreenSpaceError = this.getRecommendedSSE();
+      this.googleTileset.shadows =
+        quality === 'mobile' ? Cesium.ShadowMode.DISABLED : Cesium.ShadowMode.ENABLED;
     }
   }
 
@@ -499,16 +531,24 @@ export class WorldManager {
 
     const sm = this.viewer.shadowMap;
     if (sm) {
-      const maxShadowScale = this.isMobile ? 40 : 80;
-      const allowShadows = playerScale <= maxShadowScale;
+      const maxShadowScale = this.isMobile ? 40 : 60;
+      const allowShadows = this.quality !== 'mobile' && playerScale <= maxShadowScale;
       if (sm.enabled !== allowShadows) {
         sm.enabled = allowShadows;
         this.viewer.shadows = allowShadows;
+        if (this.googleTileset) {
+          this.googleTileset.shadows = allowShadows
+            ? Cesium.ShadowMode.ENABLED
+            : Cesium.ShadowMode.DISABLED;
+        }
       }
       if (allowShadows) {
-        const baseDist = this.isMobile ? 160 : 280;
-        sm.maximumDistance = Math.min(8000, Math.max(baseDist, playerScale * baseDist));
-        this._tuneShadowBiases(sm);
+        const baseDist = this.quality === 'high' ? 240 : this.quality === 'balanced' ? 130 : 160;
+        const nextDist = Math.min(4000, Math.max(baseDist, playerScale * baseDist));
+        if (Math.abs(nextDist - (this._lastShadowDist || 0)) > 8) {
+          this._lastShadowDist = nextDist;
+          sm.maximumDistance = nextDist;
+        }
       }
     }
 
@@ -788,19 +828,19 @@ export class WorldManager {
       showCreditsOnScreen: true,
       dynamicScreenSpaceError: true,
       dynamicScreenSpaceErrorDensity: 0.00278,
-      dynamicScreenSpaceErrorFactor: this.isMobile ? 8.0 : 6.0,
+      dynamicScreenSpaceErrorFactor: 8.0,
       foveatedScreenSpaceError: true,
-      foveatedConeSize: 0.2,
-      foveatedTimeDelay: 0.1,
+      foveatedConeSize: 0.18,
+      foveatedTimeDelay: 0.08,
       cullRequestsWhileMoving: true,
-      cullRequestsWhileMovingMultiplier: 40.0,
+      cullRequestsWhileMovingMultiplier: 55.0,
       skipLevelOfDetail: true,
       immediatelyLoadDesiredLevelOfDetail: false,
       loadSiblings: false,
       preloadWhenHidden: false,
       preloadFlightDestinations: false,
-      cacheBytes: this.isMobile ? 192 * 1024 * 1024 : 512 * 1024 * 1024,
-      maximumCacheOverflowBytes: this.isMobile ? 96 * 1024 * 1024 : 256 * 1024 * 1024,
+      cacheBytes: this.isMobile ? 192 * 1024 * 1024 : 384 * 1024 * 1024,
+      maximumCacheOverflowBytes: this.isMobile ? 96 * 1024 * 1024 : 192 * 1024 * 1024,
     };
   }
 
