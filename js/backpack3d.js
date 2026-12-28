@@ -561,18 +561,28 @@ export class Backpack3DManager {
   }
 
   _bindPointerEvents() {
-    const canvas = this.viewer.scene.canvas;
-    if (!canvas) return;
+    const isUiTarget = (el) =>
+      Boolean(
+        el &&
+        el.closest &&
+        el.closest(
+          'button, input, select, textarea, a, .modal-card, .modal-backdrop, .bp3d-bar, .top-hud, .hud-subbar, .telemetry-card, .house-builder-bar, .graffiti-bar, .chat-container'
+        )
+      );
 
-    canvas.addEventListener('pointerdown', (e) => {
+    window.addEventListener('pointerdown', (e) => {
       if (!this.active) return;
+      if (e.button !== undefined && e.button !== 0 && e.pointerType === 'mouse') return;
+      if (isUiTarget(e.target)) return;
+      if (e.pointerType === 'touch') e.preventDefault();
       this._dragging = true;
       this._dragMoved = false;
       this._downX = e.clientX;
       this._downY = e.clientY;
       this._lastX = e.clientX;
       this._lastY = e.clientY;
-    });
+      this._updateHoverFromPointer(e.clientX, e.clientY);
+    }, { passive: false });
 
     window.addEventListener('pointermove', (e) => {
       if (!this.active) return;
@@ -581,19 +591,22 @@ export class Backpack3DManager {
         const dy = e.clientY - this._lastY;
         this._lastX = e.clientX;
         this._lastY = e.clientY;
-        if (Math.hypot(e.clientX - this._downX, e.clientY - this._downY) > 7) {
+        if (!this._dragMoved && Math.hypot(e.clientX - this._downX, e.clientY - this._downY) > 16) {
           this._dragMoved = true;
         }
-        // Physically tilt & shake the open 3D backpack so all 8 items slide & collide inside!
-        this.targetTiltX = Cesium.Math.clamp(this.targetTiltX + dx * 0.0045, -0.44, 0.44);
-        this.targetTiltY = Cesium.Math.clamp(this.targetTiltY + dy * 0.0045, -0.34, 0.34);
-        const impX = Cesium.Math.clamp(-dx * 0.012, -0.35, 0.35);
-        const impY = Cesium.Math.clamp(dy * 0.012, -0.35, 0.35);
-        for (const it of this.items) {
-          it.vel.x += impX;
-          it.vel.y += impY;
+        // Only tilt & shake the backpack once the user has clearly started dragging (> 16 px),
+        // so normal clicks/taps NEVER jostle items out from under the cursor before pointerup!
+        if (this._dragMoved) {
+          this.targetTiltX = Cesium.Math.clamp(this.targetTiltX + dx * 0.0045, -0.44, 0.44);
+          this.targetTiltY = Cesium.Math.clamp(this.targetTiltY + dy * 0.0045, -0.34, 0.34);
+          const impX = Cesium.Math.clamp(-dx * 0.012, -0.35, 0.35);
+          const impY = Cesium.Math.clamp(dy * 0.012, -0.35, 0.35);
+          for (const it of this.items) {
+            it.vel.x += impX;
+            it.vel.y += impY;
+          }
         }
-      } else {
+      } else if (!isUiTarget(e.target)) {
         this._updateHoverFromPointer(e.clientX, e.clientY);
       }
     });
@@ -601,16 +614,23 @@ export class Backpack3DManager {
     window.addEventListener('pointerup', (e) => {
       if (!this.active || !this._dragging) return;
       const wasClick = !this._dragMoved;
+      const downX = this._downX;
+      const downY = this._downY;
       this._dragging = false;
+      this._dragMoved = false;
       this.targetTiltX = 0;
       this.targetTiltY = 0;
       if (wasClick) {
-        this._handleClickPick(e.clientX, e.clientY);
+        // Check exact release spot first, falling back to pointerdown spot so micro-drift never misses!
+        if (!this._handleClickPick(e.clientX, e.clientY)) {
+          this._handleClickPick(downX, downY);
+        }
       }
     });
 
     window.addEventListener('pointercancel', () => {
       this._dragging = false;
+      this._dragMoved = false;
       this.targetTiltX = 0;
       this.targetTiltY = 0;
     });
@@ -730,33 +750,62 @@ export class Backpack3DManager {
     const canvas = this.viewer.scene.canvas;
     if (!canvas) return null;
     const rect = canvas.getBoundingClientRect();
-    const winPos = new Cesium.Cartesian2(clientX - rect.left, clientY - rect.top);
+    const lx = clientX - rect.left;
+    const ly = clientY - rect.top;
+    if (lx < 0 || ly < 0 || lx > rect.width || ly > rect.height) return null;
+
+    // Stage 1: Exact 3D raycast in backpack-local space (uses TRUE Matrix4.inverse so it works at ANY player scale!)
+    const winPos = new Cesium.Cartesian2(lx, ly);
     const ray = this.viewer.camera.getPickRay(winPos);
-    if (!ray) return null;
-
-    // Transform 3D ray cleanly into backpack-local coordinates!
-    const ro = Cesium.Matrix4.multiplyByPoint(this.invPackMatrix, ray.origin, this._scratchPos);
-    const rotInv = Cesium.Matrix4.getMatrix3(this.invPackMatrix, new Cesium.Matrix3());
-    const rd = Cesium.Matrix3.multiplyByVector(rotInv, ray.direction, this._scratchDir);
-    Cesium.Cartesian3.normalize(rd, rd);
-
     let bestItem = null;
     let bestT = Infinity;
 
+    if (ray) {
+      const ro = Cesium.Matrix4.multiplyByPoint(this.invPackMatrix, ray.origin, this._scratchPos);
+      const rotInv = Cesium.Matrix4.getMatrix3(this.invPackMatrix, new Cesium.Matrix3());
+      const rd = Cesium.Matrix3.multiplyByVector(rotInv, ray.direction, this._scratchDir);
+      const rdLen = Cesium.Cartesian3.magnitude(rd);
+      if (rdLen > 1e-8) {
+        Cesium.Cartesian3.divideByScalar(rd, rdLen, rd);
+        for (const it of this.items) {
+          if (it.carried === false) continue;
+          const rPick = it.pickRadius * 1.25;
+          const ocx = ro.x - it.pos.x;
+          const ocy = ro.y - it.pos.y;
+          const ocz = ro.z - it.pos.z;
+          const b = ocx * rd.x + ocy * rd.y + ocz * rd.z;
+          const c = ocx * ocx + ocy * ocy + ocz * ocz - rPick * rPick;
+          const disc = b * b - c;
+          if (disc >= 0) {
+            const tHit = -b - Math.sqrt(disc);
+            if (tHit > 0.005 && tHit < bestT) {
+              bestT = tHit;
+              bestItem = it;
+            }
+          }
+        }
+      }
+    }
+
+    if (bestItem) return bestItem;
+
+    // Stage 2: Exact screen-space projection fallback (immune to elongated gun barrels, DPR, FOV, or mobile finger taps!)
+    const maxPx = Math.max(46, Math.min(80, Math.min(rect.width, rect.height) * 0.095));
+    let bestPx = maxPx;
+    const worldPt = new Cesium.Cartesian3();
     for (const it of this.items) {
       if (it.carried === false) continue;
-      const ocx = ro.x - it.pos.x;
-      const ocy = ro.y - it.pos.y;
-      const ocz = ro.z - it.pos.z;
-      const b = ocx * rd.x + ocy * rd.y + ocz * rd.z;
-      const c = ocx * ocx + ocy * ocy + ocz * ocz - it.pickRadius * it.pickRadius;
-      const disc = b * b - c;
-      if (disc >= 0) {
-        const tHit = -b - Math.sqrt(disc);
-        if (tHit > 0.01 && tHit < bestT) {
-          bestT = tHit;
-          bestItem = it;
-        }
+      Cesium.Matrix4.multiplyByPoint(
+        this.packMatrix,
+        new Cesium.Cartesian3(it.pos.x, it.pos.y, it.pos.z),
+        worldPt
+      );
+      const win = Cesium.SceneTransforms.worldToWindowCoordinates(this.viewer.scene, worldPt);
+      if (!win) continue;
+      const dPx = Math.hypot(win.x - lx, win.y - ly);
+      if (dPx < bestPx) {
+        bestPx = dPx;
+        bestItem = it;
       }
     }
     return bestItem;
@@ -786,7 +835,7 @@ export class Backpack3DManager {
 
   _handleClickPick(clientX, clientY) {
     const hit = this._raycastItems(clientX, clientY);
-    if (!hit || !hit.clickable) return;
+    if (!hit || !hit.clickable) return false;
 
     this.audio?.playToggle(true);
     if (this.callbacks.onSelectItem) {
@@ -794,6 +843,7 @@ export class Backpack3DManager {
     } else if (hit.id === 'drone') {
       this.callbacks.onSelectDrone?.(hit);
     }
+    return true;
   }
 
   _playSoftThud(intensity = 0.35) {
@@ -1027,7 +1077,8 @@ export class Backpack3DManager {
     m[12] = bpX;            m[13] = bpY;            m[14] = bpZ;            m[15] = 1;
 
     Cesium.Matrix4.multiply(wf, m, this.packMatrix);
-    Cesium.Matrix4.inverseTransformation(this.packMatrix, this.invPackMatrix);
+    // MUST use full Matrix4.inverse (NOT inverseTransformation) because packMatrix includes player scale `s`!
+    Cesium.Matrix4.inverse(this.packMatrix, this.invPackMatrix);
     Cesium.Matrix4.clone(this.packMatrix, this.packShellPrim.modelMatrix);
 
     // Hinged open lid along back-top edge (+Y = +CAVITY_HALF_Y, +Z = +CAVITY_TOP_Z), folded wide open!

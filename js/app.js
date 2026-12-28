@@ -13,7 +13,7 @@ import {
 import { WorldManager } from './world.js?v=89';
 import { HumanAvatar } from './avatar.js?v=81';
 import { PlayerController } from './player.js?v=89';
-import { Backpack3DManager } from './backpack3d.js?v=89';
+import { Backpack3DManager } from './backpack3d.js?v=90';
 import { InputController } from './controls.js?v=86';
 import { GamepadManager } from './gamepad.js?v=74';
 import { GoogleAuthManager } from './auth.js?v=76';
@@ -2105,6 +2105,12 @@ class WalkTheWorldApp {
           this._bpToastTimer = setTimeout(() => {
             if (!this.player.landingState) this._setStatusToast(null);
           }, 2200);
+        } else if (!this.combat.isHumanScale()) {
+          this._setStatusToast('📏 Shrink to 180 cm (human scale) to equip weapons', false);
+          clearTimeout(this._bpToastTimer);
+          this._bpToastTimer = setTimeout(() => {
+            if (!this.player.landingState) this._setStatusToast(null);
+          }, 2600);
         } else {
           this.combat.selectWeapon(slot);
           const w = this.combat.getActiveWeapon();
