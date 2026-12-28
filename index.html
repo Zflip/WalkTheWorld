@@ -12,7 +12,7 @@
 
   <!-- CesiumJS 1.128.0 CDN (Official Google Photorealistic 3D Tiles support) -->
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/cesium@1.128.0/Build/Cesium/Widgets/widgets.css" />
-  <link rel="stylesheet" href="./styles.css?v=87" />
+  <link rel="stylesheet" href="./styles.css?v=89" />
 </head>
 <body>
   <!-- Mandatory Location Gate (prompt for browser popup + full-screen refusal screen) -->
@@ -298,21 +298,24 @@
     </div>
   </div>
 
-  <!-- House Door & Full-House Interior Builder Toolbar -->
-  <div id="houseBuilderBar" class="house-builder-bar hidden" aria-label="House door and interior builder">
+  <!-- House Door, See-Through Windows, Respawn Bed & Storage Shelf Builder Toolbar -->
+  <div id="houseBuilderBar" class="house-builder-bar hidden" aria-label="House door, windows and furniture builder">
     <div class="graf-row">
-      <span class="graf-badge">🚪 HOUSE DOOR &amp; INTERIOR</span>
-      <span class="graf-hint">Aim at any house wall to place a flush door — hollow doorway + inside-only floor, walls &amp; ceiling!</span>
+      <span class="graf-badge">🚪 HOUSE BUILDER</span>
+      <span class="graf-hint">Place door &amp; interior, aim at walls to cut working windows, or place a Respawn Bed &amp; Storage Shelf inside!</span>
       <button id="btnHouseBuilderDone" class="ar-mini-btn ar-exit-btn" type="button">✕ Done</button>
     </div>
     <div class="graf-row graf-tools-row">
       <button id="btnPlaceDoor" class="ar-mini-btn house-primary-btn" type="button">🚪 Place Door</button>
-      <button id="btnFitHouseFloor" class="ar-mini-btn house-win-btn" type="button" title="Re-measure real house & rebuild inside floor, walls & ceiling">🪵 Fit Interior</button>
+      <button id="btnFitHouseFloor" class="ar-mini-btn house-win-btn" type="button" title="Re-measure real house &amp; rebuild inside floor, walls &amp; ceiling">🪵 Fit Interior</button>
+      <button id="btnAddWindow" class="ar-mini-btn house-win-btn" type="button" title="Cut a working see-through window through the wall you are looking at">🪟 Add Window</button>
+      <button id="btnPlaceBed" class="ar-mini-btn house-win-btn" type="button" title="Place a Respawn Bed inside your house">🛏️ Place Bed</button>
+      <button id="btnPlaceShelf" class="ar-mini-btn house-win-btn" type="button" title="Place a Wooden Storage Shelf inside your house to store backpack items">🗄️ Place Shelf</button>
       <button id="btnDoorRotL" class="ar-mini-btn" type="button" title="Rotate door -3°">↺ -3°</button>
       <button id="btnDoorRotR" class="ar-mini-btn" type="button" title="Rotate door +3°">↻ +3°</button>
-      <button id="btnDoorDown" class="ar-mini-btn" type="button" title="Lower door & floor">▼</button>
-      <button id="btnDoorUp" class="ar-mini-btn" type="button" title="Raise door & floor">▲</button>
-      <button id="btnDeleteHouse" class="ar-mini-btn" type="button" title="Remove nearby door & floor">🗑️</button>
+      <button id="btnDoorDown" class="ar-mini-btn" type="button" title="Lower door &amp; floor">▼</button>
+      <button id="btnDoorUp" class="ar-mini-btn" type="button" title="Raise door &amp; floor">▲</button>
+      <button id="btnDeleteHouse" class="ar-mini-btn" type="button" title="Remove nearby door, interior &amp; return shelf items">🗑️</button>
     </div>
   </div>
 
@@ -849,6 +852,30 @@
     </div>
   </div>
 
+  <!-- Storage Shelf Modal (Move items cleanly between your 3D Backpack & Wooden House Shelf!) -->
+  <div id="shelfModal" class="modal-backdrop hidden">
+    <div class="modal-card shelf-card" role="dialog" aria-modal="true" aria-labelledby="shelfModalTitle">
+      <div class="modal-header">
+        <div>
+          <span class="brand-badge">HOUSE STORAGE</span>
+          <h2 id="shelfModalTitle">🗄️ Wooden Storage Shelf</h2>
+          <p class="modal-subtitle">Store items from your 3D backpack onto your shelf — stored items appear right on the 3D shelf in your house!</p>
+        </div>
+        <button id="btnCloseShelf" class="modal-close" type="button" aria-label="Close">✕</button>
+      </div>
+      <div class="shelf-grid">
+        <div class="shelf-col">
+          <h3 class="section-title">🎒 In Your Backpack (<span id="shelfBpCount">0</span>)</h3>
+          <div id="shelfBackpackList" class="shelf-item-list"></div>
+        </div>
+        <div class="shelf-col">
+          <h3 class="section-title">🗄️ On This Shelf (<span id="shelfStoredCount">0</span>/9)</h3>
+          <div id="shelfStoredList" class="shelf-item-list"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Real 3D Open Backpack Minimal Floating Hint Bar (NO 2D inventory UI!) -->
   <div id="backpack3dBar" class="bp3d-bar hidden" role="status" aria-live="polite">
     <span id="backpack3dHintText" class="bp3d-hint-text">🎒 Click any 3D item: Drone · Jetpack · Spray Can · Door · Pistol · SMG · Rifle · Shotgun · Drag to shake</span>
@@ -858,6 +885,6 @@
   <!-- CesiumJS Global Script -->
   <script src="https://cdn.jsdelivr.net/npm/cesium@1.128.0/Build/Cesium/Cesium.js"></script>
   <!-- App Entry Module -->
-  <script type="module" src="./js/app.js?v=88"></script>
+  <script type="module" src="./js/app.js?v=89"></script>
 </body>
 </html>
