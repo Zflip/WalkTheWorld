@@ -586,7 +586,8 @@ export class CombatManager {
   _completeRespawn() {
     if (this._respawning) return;
     this._respawning = true;
-    const spot = this._pickRandomWaterfront3DRespawn();
+    const bedSpot = this.callbacks.getRespawnBedSpot?.() || null;
+    const spot = bedSpot || this._pickRandomWaterfront3DRespawn();
 
     this.hp = this.maxHp;
     this.isDead = false;

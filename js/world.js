@@ -379,6 +379,21 @@ export class WorldManager {
           type: Cesium.UniformType.VEC4,
           value: new Cesium.Cartesian4(0.0, -0.15, 2.65, 0.0),
         },
+        // ── Real See-Through 3D Window Cutouts (up to 6 windows per house punching cleanly through real 3D facade!) ──
+        // winA = vec4(cx, cy, czCenter, halfWidth), winB = vec4(tx, ty, halfHeight, cutDepth)
+        u_winCount: { type: Cesium.UniformType.FLOAT, value: 0.0 },
+        u_win0A: { type: Cesium.UniformType.VEC4, value: new Cesium.Cartesian4(0, 0, 0, 0) },
+        u_win0B: { type: Cesium.UniformType.VEC4, value: new Cesium.Cartesian4(1, 0, 0, 0) },
+        u_win1A: { type: Cesium.UniformType.VEC4, value: new Cesium.Cartesian4(0, 0, 0, 0) },
+        u_win1B: { type: Cesium.UniformType.VEC4, value: new Cesium.Cartesian4(1, 0, 0, 0) },
+        u_win2A: { type: Cesium.UniformType.VEC4, value: new Cesium.Cartesian4(0, 0, 0, 0) },
+        u_win2B: { type: Cesium.UniformType.VEC4, value: new Cesium.Cartesian4(1, 0, 0, 0) },
+        u_win3A: { type: Cesium.UniformType.VEC4, value: new Cesium.Cartesian4(0, 0, 0, 0) },
+        u_win3B: { type: Cesium.UniformType.VEC4, value: new Cesium.Cartesian4(1, 0, 0, 0) },
+        u_win4A: { type: Cesium.UniformType.VEC4, value: new Cesium.Cartesian4(0, 0, 0, 0) },
+        u_win4B: { type: Cesium.UniformType.VEC4, value: new Cesium.Cartesian4(1, 0, 0, 0) },
+        u_win5A: { type: Cesium.UniformType.VEC4, value: new Cesium.Cartesian4(0, 0, 0, 0) },
+        u_win5B: { type: Cesium.UniformType.VEC4, value: new Cesium.Cartesian4(1, 0, 0, 0) },
       },
       fragmentShaderText: `
         float gzHash(vec2 p) {
@@ -418,10 +433,19 @@ export class WorldManager {
           return (core + glow) * litGate;
         }
 
+        bool inWinCut(vec3 p, vec4 a, vec4 b) {
+          float wx = p.x - a.x;
+          float wy = p.y - a.y;
+          float wz = p.z - a.z;
+          float along = wx * b.x + wy * b.y;
+          float perp  = wx * b.y - wy * b.x;
+          return abs(along) < a.w && abs(wz) < b.z && abs(perp) < b.w;
+        }
+
         void fragmentMain(FragmentInput fsInput, inout czm_modelMaterial material) {
           vec3 posEC = fsInput.attributes.positionEC;
 
-          // Punch an exact sub-millimeter doorway opening through the real 3D house facade (never touches 2nd floor or roof!)
+          // Punch an exact sub-millimeter doorway + up to 6 working see-through window openings through real 3D house facade!
           if (u_doorCutActive > 0.5) {
             vec3 fragRelCam = (czm_inverseView * vec4(posEC, 0.0)).xyz;
             vec3 dDoor = fragRelCam - u_doorCutRelCam;
@@ -434,6 +458,15 @@ export class WorldManager {
               dz > -0.04 && dz < u_doorCutSize.y
             ) {
               discard;
+            }
+            if (u_winCount > 0.5) {
+              vec3 lp = vec3(dx, dy, dz);
+              if (inWinCut(lp, u_win0A, u_win0B)) discard;
+              if (u_winCount > 1.5 && inWinCut(lp, u_win1A, u_win1B)) discard;
+              if (u_winCount > 2.5 && inWinCut(lp, u_win2A, u_win2B)) discard;
+              if (u_winCount > 3.5 && inWinCut(lp, u_win3A, u_win3B)) discard;
+              if (u_winCount > 4.5 && inWinCut(lp, u_win4A, u_win4B)) discard;
+              if (u_winCount > 5.5 && inWinCut(lp, u_win5A, u_win5B)) discard;
             }
             if (
               u_roomCutZ.x > 0.5 &&

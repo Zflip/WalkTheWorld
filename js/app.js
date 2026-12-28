@@ -10,14 +10,14 @@ import {
   PRESET_LOCATIONS,
   STORAGE_KEYS,
 } from './config.js?v=70';
-import { WorldManager } from './world.js?v=84';
+import { WorldManager } from './world.js?v=89';
 import { HumanAvatar } from './avatar.js?v=81';
-import { PlayerController } from './player.js?v=79';
-import { Backpack3DManager } from './backpack3d.js?v=87';
+import { PlayerController } from './player.js?v=89';
+import { Backpack3DManager } from './backpack3d.js?v=89';
 import { InputController } from './controls.js?v=86';
 import { GamepadManager } from './gamepad.js?v=74';
 import { GoogleAuthManager } from './auth.js?v=76';
-import { HouseInteriorManager } from './interiors.js?v=85';
+import { HouseInteriorManager, STORABLE_ITEMS_META } from './interiors.js?v=89';
 import { WeatherManager } from './weather.js?v=69';
 import { WaterManager } from './water.js?v=83';
 import { MultiplayerManager, PLAYER_COLORS } from './multiplayer.js?v=81';
@@ -25,7 +25,7 @@ import { ProximityVoiceManager } from './voice.js?v=69';
 import { CountryBordersManager } from './borders.js?v=59';
 import { VehicleManager } from './vehicles.js?v=65';
 import { BoatManager } from './boats.js?v=59';
-import { CombatManager } from './combat.js?v=69';
+import { CombatManager } from './combat.js?v=89';
 import { PlanetaryOverlaysManager } from './overlays.js?v=88';
 import { SoundEngine } from './audio.js?v=73';
 import { ARCameraManager } from './ar-camera.js?v=59';
@@ -80,8 +80,10 @@ class WalkTheWorldApp {
         }, 3200);
       },
       onBroadcastHouse: (payload) => this.multiplayer?.broadcastHouseUpdate(payload),
+      onStorageChange: (storedSet) => this._syncBackpackStorage(storedSet),
     });
     this.world.interiors = this.interiors;
+    this.backpack3d.setStoredItems(this.interiors.getAllStoredItemIds());
     this.auth = new GoogleAuthManager({
       onAuthChange: (user) => this._syncAuthUI(user),
       onError: (msg) => this._showAuthFeedback(msg),
@@ -137,6 +139,7 @@ class WalkTheWorldApp {
       onKnockoutStart: (killer) => this._handleKnockoutStart(killer),
       onRespawnAtWaterfront: (spot) => this._handleRespawnAtWaterfront(spot),
       onWeaponChange: (wep, ammoText) => this._syncWeaponUI(wep, ammoText),
+      getRespawnBedSpot: () => this.interiors?.getRespawnBedSpot() || null,
     });
     this._combatFeedbackTimer = null;
     this.activeTab = 'google'; // 'google' | 'ion'
@@ -284,16 +287,28 @@ class WalkTheWorldApp {
     this.btnGoogleAuth = document.getElementById('btnGoogleAuth');
     this.elGoogleAuthBtnInner = document.getElementById('googleAuthBtnInner');
 
-    // House Door & Full-House Floor toolbar elements
+    // House Door, See-Through Windows, Respawn Bed & Storage Shelf toolbar elements
     this.elHouseBuilderBar = document.getElementById('houseBuilderBar');
     this.btnHouseBuilderDone = document.getElementById('btnHouseBuilderDone');
     this.btnPlaceDoor = document.getElementById('btnPlaceDoor');
     this.btnFitHouseFloor = document.getElementById('btnFitHouseFloor');
+    this.btnAddWindow = document.getElementById('btnAddWindow');
+    this.btnPlaceBed = document.getElementById('btnPlaceBed');
+    this.btnPlaceShelf = document.getElementById('btnPlaceShelf');
     this.btnDoorRotL = document.getElementById('btnDoorRotL');
     this.btnDoorRotR = document.getElementById('btnDoorRotR');
     this.btnDoorDown = document.getElementById('btnDoorDown');
     this.btnDoorUp = document.getElementById('btnDoorUp');
     this.btnDeleteHouse = document.getElementById('btnDeleteHouse');
+
+    // House Wooden Storage Shelf modal
+    this.elShelfModal = document.getElementById('shelfModal');
+    this.btnCloseShelf = document.getElementById('btnCloseShelf');
+    this.elShelfBackpackList = document.getElementById('shelfBackpackList');
+    this.elShelfStoredList = document.getElementById('shelfStoredList');
+    this.elShelfBpCount = document.getElementById('shelfBpCount');
+    this.elShelfStoredCount = document.getElementById('shelfStoredCount');
+    this._activeShelfRef = null; // { houseId, shelfId }
 
     // Google Sign-In modal & Settings quick card
     this.elAuthModal = document.getElementById('authModal');
@@ -508,6 +523,19 @@ class WalkTheWorldApp {
       e.stopPropagation();
       this.interiors.rebuildNearbyHouseFloor(this.player);
     });
+    this.btnAddWindow?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.interiors.placeWindowOnWall(this.player);
+    });
+    this.btnPlaceBed?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.interiors.placeBedInHouse(this.player);
+    });
+    this.btnPlaceShelf?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.interiors.placeShelfInHouse(this.player);
+    });
+    this.btnCloseShelf?.addEventListener('click', () => this.closeModals());
     this.btnDoorRotL?.addEventListener('click', (e) => {
       e.stopPropagation();
       this.interiors.nudgeNearbyDoor(this.player, { dHeadingDeg: -3 });
@@ -1109,7 +1137,8 @@ class WalkTheWorldApp {
           !this.elSetupModal.classList.contains('hidden') ||
           !this.elMpModal.classList.contains('hidden') ||
           !this.elScanModal?.classList.contains('hidden') ||
-          !this.elAuthModal?.classList.contains('hidden')
+          !this.elAuthModal?.classList.contains('hidden') ||
+          !this.elShelfModal?.classList.contains('hidden')
         ) {
           this.closeModals();
         }
@@ -1877,8 +1906,96 @@ class WalkTheWorldApp {
     this.elMpModal.classList.add('hidden');
     this.elScanModal?.classList.add('hidden');
     this.elAuthModal?.classList.add('hidden');
+    this.elShelfModal?.classList.add('hidden');
+    this._activeShelfRef = null;
     if (this.hasStarted) {
       this.input.setPaused(false);
+    }
+  }
+
+  _syncBackpackStorage(storedSet) {
+    this.backpack3d.setStoredItems(storedSet);
+    // If the currently equipped gun was stored onto a shelf, automatically holster back to Fists!
+    const wep = this.combat?.getActiveWeapon();
+    if (wep && wep.id !== 'fists' && storedSet.has(wep.id)) {
+      this.combat.selectWeapon(0);
+    }
+    if (this._activeShelfRef && this.elShelfModal && !this.elShelfModal.classList.contains('hidden')) {
+      this._renderShelfModal();
+    }
+  }
+
+  openShelfModal(house, shelf) {
+    if (!this.hasStarted || !this.elShelfModal || !house || !shelf) return;
+    this.closeChat();
+    this.elSetupModal.classList.add('hidden');
+    this.elTeleportModal.classList.add('hidden');
+    this.elMpModal.classList.add('hidden');
+    this.elScanModal?.classList.add('hidden');
+    this.elAuthModal?.classList.add('hidden');
+    this._activeShelfRef = { houseId: house.id, shelfId: shelf.id };
+    this._renderShelfModal();
+    this.elShelfModal.classList.remove('hidden');
+    this.input.setPaused(true);
+  }
+
+  _renderShelfModal() {
+    if (!this._activeShelfRef || !this.elShelfBackpackList || !this.elShelfStoredList) return;
+    const found = this.interiors.getShelfByIds(this._activeShelfRef.houseId, this._activeShelfRef.shelfId);
+    if (!found) {
+      this.closeModals();
+      return;
+    }
+    const { house, shelf } = found;
+    const allStored = this.interiors.getAllStoredItemIds();
+    const carried = STORABLE_ITEMS_META.filter((m) => !allStored.has(m.id));
+    const onShelf = (shelf.items || [])
+      .map((id) => STORABLE_ITEMS_META.find((m) => m.id === id))
+      .filter(Boolean);
+
+    if (this.elShelfBpCount) this.elShelfBpCount.textContent = String(carried.length);
+    if (this.elShelfStoredCount) this.elShelfStoredCount.textContent = String(onShelf.length);
+
+    this.elShelfBackpackList.innerHTML = '';
+    if (carried.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'mp-empty-note';
+      empty.textContent = 'Backpack is empty — take items back from your shelf!';
+      this.elShelfBackpackList.appendChild(empty);
+    } else {
+      for (const item of carried) {
+        const row = document.createElement('div');
+        row.className = 'shelf-item-row';
+        row.innerHTML = `
+          <span class="shelf-item-label"><span>${item.icon}</span><span>${this._escapeHtml(item.name)}</span></span>
+          <button class="shelf-action-btn" type="button">→ Store</button>
+        `;
+        row.querySelector('.shelf-action-btn').addEventListener('click', () => {
+          this.interiors.storeItemOnShelf(house.id, shelf.id, item.id);
+        });
+        this.elShelfBackpackList.appendChild(row);
+      }
+    }
+
+    this.elShelfStoredList.innerHTML = '';
+    if (onShelf.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'mp-empty-note';
+      empty.textContent = 'No items on this shelf yet — click Store on any backpack item!';
+      this.elShelfStoredList.appendChild(empty);
+    } else {
+      for (const item of onShelf) {
+        const row = document.createElement('div');
+        row.className = 'shelf-item-row';
+        row.innerHTML = `
+          <span class="shelf-item-label"><span>${item.icon}</span><span>${this._escapeHtml(item.name)}</span></span>
+          <button class="shelf-action-btn take-btn" type="button">← Take</button>
+        `;
+        row.querySelector('.shelf-action-btn').addEventListener('click', () => {
+          this.interiors.takeItemFromShelf(house.id, shelf.id, item.id);
+        });
+        this.elShelfStoredList.appendChild(row);
+      }
     }
   }
 
@@ -2504,6 +2621,14 @@ class WalkTheWorldApp {
       this.vehicles.toggleEnterExit(this.player);
       return;
     }
+    if (this.interiors?.nearbyShelf) {
+      this.openShelfModal(this.interiors.nearbyShelf.house, this.interiors.nearbyShelf.shelf);
+      return;
+    }
+    if (this.interiors?.nearbyBed) {
+      this.interiors.setActiveRespawnBed(this.interiors.nearbyBed.house.id);
+      return;
+    }
     if (this.interiors?.nearbyDoor) {
       this.interiors.toggleNearbyDoor();
       return;
@@ -2571,13 +2696,26 @@ class WalkTheWorldApp {
 
   _handleKnockoutStart(killerName) {
     if (this.elKoOverlay && this.elKoSubtitle) {
-      this.elKoSubtitle.textContent = `Knocked out by ${killerName} — respawning on land next to water in a 3D zone...`;
+      const hasBed = Boolean(this.interiors?.getRespawnBedSpot());
+      this.elKoSubtitle.textContent = hasBed
+        ? `Knocked out by ${killerName} — respawning at your bed...`
+        : `Knocked out by ${killerName} — respawning on land next to water in a 3D zone...`;
       this.elKoOverlay.classList.remove('hidden');
     }
   }
 
   _handleRespawnAtWaterfront(spot) {
     this.elKoOverlay?.classList.add('hidden');
+    if (spot?.isBed) {
+      this.player.teleport(spot.lat, spot.lon, spot.headingDeg || 0, spot.approxHeight ?? 20, { exactFloor: true });
+      this.audio.playTeleport();
+      this._showCombatFeedback('🛏️ Respawned at your bed!');
+      this._setStatusToast('🛏️ Respawned at your bed inside your house!', false);
+      setTimeout(() => {
+        if (!this.player.landingState) this._setStatusToast(null);
+      }, 3500);
+      return;
+    }
     if (this.world.mode === 'demo') {
       this.player.teleport(DEMO_ORIGIN.lat, DEMO_ORIGIN.lon, 0, 2);
       this._showCombatFeedback('🌊 Respawned with 100 HP');
@@ -2877,6 +3015,21 @@ class WalkTheWorldApp {
           this.elDriveGearBadge.textContent = driveTel.gear;
           this.elDriveRpmFill.style.width = `${Math.round(10 + driveTel.rpmFrac * 90)}%`;
           this.elDriveDriftBadge.classList.toggle('hidden', !driveTel.isDrifting);
+        } else if (this.interiors.nearbyShelf) {
+          const isTouch = this.input.shouldShowTouchUI();
+          const cnt = (this.interiors.nearbyShelf.shelf.items || []).length;
+          if (this.elVehiclePromptIcon) this.elVehiclePromptIcon.textContent = '🗄️';
+          this.elVehiclePromptText.textContent = isTouch
+            ? `Tap to Open Storage Shelf (${cnt})`
+            : `Press E to Open Storage Shelf (${cnt})`;
+          this.btnVehiclePrompt.classList.remove('hidden');
+        } else if (this.interiors.nearbyBed) {
+          const isTouch = this.input.shouldShowTouchUI();
+          if (this.elVehiclePromptIcon) this.elVehiclePromptIcon.textContent = '🛏️';
+          this.elVehiclePromptText.textContent = isTouch
+            ? 'Tap to Set Respawn Bed'
+            : 'Press E to Set Respawn Bed';
+          this.btnVehiclePrompt.classList.remove('hidden');
         } else if (this.interiors.nearbyDoor) {
           const isTouch = this.input.shouldShowTouchUI();
           const verb = this.interiors.nearbyDoor.house.isOpen ? 'Close' : 'Open';

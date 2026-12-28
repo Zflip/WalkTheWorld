@@ -182,7 +182,7 @@ export class PlayerController {
    * continuously tracks refining street height during descent, and keeps clamping for
    * several seconds after touchdown so you never end up underground as detail loads in.
    */
-  teleport(latDeg, lonDeg, headingDeg = 0, approxHeight = 15, { preserveForward = false } = {}) {
+  teleport(latDeg, lonDeg, headingDeg = 0, approxHeight = 15, { preserveForward = false, exactFloor = false } = {}) {
     this._teleportToken++;
     const token = this._teleportToken;
 
@@ -207,7 +207,7 @@ export class PlayerController {
     this.targetScale = 1.0;
     this.onScaleChange?.(this.getHeightMeters(), this.scale);
 
-    if (this.world.mode === 'demo') {
+    if (this.world.mode === 'demo' || exactFloor) {
       this.feetHeight = approxHeight;
       this.targetGroundHeight = approxHeight;
       this.isGrounded = true;

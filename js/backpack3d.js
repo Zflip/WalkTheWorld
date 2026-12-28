@@ -127,9 +127,24 @@ export class Backpack3DManager {
     this.packLidPrim = null;
     this.hoverGlowPrim = null;
     this.items = []; // All 8 clickable rigid-body 3D items inside the open backpack
+    this.storedIds = new Set(); // Items currently stored on a house storage shelf (hidden from backpack!)
 
     this._buildPrimitives();
     this._bindPointerEvents();
+  }
+
+  setStoredItems(idsIterable) {
+    this.storedIds = new Set(idsIterable || []);
+    for (const it of this.items) {
+      it.carried = !this.storedIds.has(it.id);
+      if (this.active && it.prim) {
+        it.prim.show = it.carried;
+      }
+    }
+  }
+
+  getCarriedItemIds() {
+    return this.items.filter((it) => !this.storedIds.has(it.id)).map((it) => it.id);
   }
 
   _addPrim(instances, translucent = false) {
@@ -626,8 +641,11 @@ export class Backpack3DManager {
     this._savedNearPlane = this.viewer.camera.frustum.near;
     this.viewer.camera.frustum.near = Math.max(0.025, 0.025 * Math.max(1.0, player.scale || 1.0));
 
-    // Drop all 8 real 3D items neatly into the cavity with a gentle lively settle bounce!
+    // Drop all carried 3D items neatly into the cavity with a gentle lively settle bounce!
+    let carriedCount = 0;
     for (const it of this.items) {
+      it.carried = !this.storedIds.has(it.id);
+      if (it.carried) carriedCount++;
       it.pos.x = it.init.x;
       it.pos.y = it.init.y;
       it.pos.z = it.init.z;
@@ -642,12 +660,18 @@ export class Backpack3DManager {
       it.angVel.z = (Math.random() - 0.5) * 0.9;
     }
 
-    for (const p of this.primitives) p.show = true;
+    if (this.packShellPrim) this.packShellPrim.show = true;
+    if (this.packLidPrim) this.packLidPrim.show = true;
     if (this.hoverGlowPrim) this.hoverGlowPrim.show = false;
+    for (const it of this.items) {
+      if (it.prim) it.prim.show = Boolean(it.carried);
+    }
 
     this.update(0.016, player);
     this.callbacks.onHintChange?.(
-      '🎒 Click any 3D item: Drone · Jetpack · Spray Can · Door · Pistol · SMG · Rifle · Shotgun · Drag to shake'
+      carriedCount > 0
+        ? '🎒 Click any 3D item inside your backpack · Drag to tilt & shake'
+        : '🎒 Your backpack is empty — take items back from your Storage Shelf!'
     );
   }
 
@@ -720,6 +744,7 @@ export class Backpack3DManager {
     let bestT = Infinity;
 
     for (const it of this.items) {
+      if (it.carried === false) continue;
       const ocx = ro.x - it.pos.x;
       const ocy = ro.y - it.pos.y;
       const ocz = ro.z - it.pos.z;
@@ -804,6 +829,7 @@ export class Backpack3DManager {
       // 1. Integrate linear & angular motion
       for (let i = 0; i < items.length; i++) {
         const it = items[i];
+        if (it.carried === false) continue;
         it.vel.x += gx * h;
         it.vel.y += gy * h;
         it.vel.z += gz * h;
@@ -883,8 +909,10 @@ export class Backpack3DManager {
       // 3. Pairwise 3D item-vs-item rigid-body collisions!
       for (let i = 0; i < items.length; i++) {
         const a = items[i];
+        if (a.carried === false) continue;
         for (let j = i + 1; j < items.length; j++) {
           const b = items[j];
+          if (b.carried === false) continue;
           const dx = b.pos.x - a.pos.x;
           const dy = b.pos.y - a.pos.y;
           const dz = b.pos.z - a.pos.z;
@@ -1014,9 +1042,10 @@ export class Backpack3DManager {
     // distributed across the entire backpack floor until you actively tilt or shake the bag!
     this._stepPhysics(safeDt, this.tiltY, this.tiltX);
 
-    // 4. Sync all 8 3D item transforms & universal hover glow ring!
+    // 4. Sync all carried 3D item transforms & universal hover glow ring!
     let hoveredItem = null;
     for (const it of this.items) {
+      if (it.carried === false) continue;
       let r = Cesium.Matrix3.fromRotationZ(it.rot.z);
       if (it.rot.x !== 0) r = Cesium.Matrix3.multiply(r, Cesium.Matrix3.fromRotationX(it.rot.x), new Cesium.Matrix3());
       if (it.rot.y !== 0) r = Cesium.Matrix3.multiply(r, Cesium.Matrix3.fromRotationY(it.rot.y), new Cesium.Matrix3());

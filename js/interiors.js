@@ -29,6 +29,22 @@ const DEFAULT_CEILING_H = 3.00;
 const MIN_CEILING_H = 2.40;
 const MAX_CEILING_H = 28.0;
 const ROOF_SAFETY_MARGIN_M = 0.65;
+const MAX_WINDOWS_PER_HOUSE = 6;
+const DEFAULT_WIN_W = 1.38;
+const DEFAULT_WIN_H = 1.22;
+const DEFAULT_WIN_SILL_Z = 0.94;
+const RESPAWN_BED_STORAGE_KEY = 'wtw_respawn_bed_house_v1';
+
+export const STORABLE_ITEMS_META = [
+  { id: 'drone',    icon: '🛸', name: '5" FPV Drone' },
+  { id: 'jetpack',  icon: '🚀', name: 'Fly Jetpack' },
+  { id: 'spraycan', icon: '🎨', name: 'Graffiti Spray Can' },
+  { id: 'door',     icon: '🚪', name: 'Wooden House Door' },
+  { id: 'pistol',   icon: '🔫', name: '9mm Pistol' },
+  { id: 'smg',      icon: '💨', name: 'Full-Auto SMG' },
+  { id: 'rifle',    icon: '🎯', name: 'Semi-Auto Rifle' },
+  { id: 'shotgun',  icon: '💥', name: 'Pump Shotgun' },
+];
 
 // Ear-clipping triangulation for any simple CCW 2D polygon [{ x, y }] -> flat array of triangle indices
 function triangulateCCW2D(poly) {
@@ -120,8 +136,12 @@ const OVERPASS_MIRRORS = [
   'https://overpass.kumi.systems/api/interpreter',
 ];
 
-function makeBoxInst(sx, sy, sz, cx, cy, cz, colorCss, alpha = 1.0) {
+function makeBoxInst(sx, sy, sz, cx, cy, cz, colorCss, alpha = 1.0, rotZ = 0) {
   const col = Cesium.Color.fromCssColorString(colorCss).withAlpha(alpha);
+  const pos = new Cesium.Cartesian3(cx, cy, cz);
+  const mm = rotZ !== 0
+    ? Cesium.Matrix4.fromRotationTranslation(Cesium.Matrix3.fromRotationZ(rotZ), pos)
+    : Cesium.Matrix4.fromTranslation(pos);
   return new Cesium.GeometryInstance({
     geometry: Cesium.BoxGeometry.fromDimensions({
       dimensions: new Cesium.Cartesian3(
@@ -131,11 +151,82 @@ function makeBoxInst(sx, sy, sz, cx, cy, cz, colorCss, alpha = 1.0) {
       ),
       vertexFormat: Cesium.PerInstanceColorAppearance.VERTEX_FORMAT,
     }),
-    modelMatrix: Cesium.Matrix4.fromTranslation(new Cesium.Cartesian3(cx, cy, cz)),
+    modelMatrix: mm,
     attributes: {
       color: Cesium.ColorGeometryInstanceAttribute.fromColor(col),
     },
   });
+}
+
+// Place a sub-box defined in a furniture/window piece's local frame (ox, oy, oz) rotated by yaw around (bx, by, bz)
+function makePlacedBox(bx, by, bz, yaw, sx, sy, sz, ox, oy, oz, colorCss, alpha = 1.0, extraRotZ = 0) {
+  const c = Math.cos(yaw);
+  const s = Math.sin(yaw);
+  const wx = bx + ox * c - oy * s;
+  const wy = by + ox * s + oy * c;
+  const wz = bz + oz;
+  return makeBoxInst(sx, sy, sz, wx, wy, wz, colorCss, alpha, yaw + extraRotZ);
+}
+
+// Build recognizable miniature 3D models of stored backpack items sitting on a wooden storage shelf!
+function appendShelfStoredItemParts(parts, itemId, bx, by, bz, yaw, slotX, slotY, slotZ) {
+  const put = (sx, sy, sz, dx, dy, dz, col, extraRot = 0) => {
+    parts.push(makePlacedBox(bx, by, bz, yaw, sx, sy, sz, slotX + dx, slotY + dy, slotZ + dz, col, 1.0, extraRot));
+  };
+  if (itemId === 'drone') {
+    put(0.24, 0.032, 0.015, 0, 0, 0.025, '#1e293b', Math.PI * 0.25);
+    put(0.24, 0.032, 0.015, 0, 0, 0.025, '#1e293b', -Math.PI * 0.25);
+    put(0.08, 0.11, 0.035, 0, 0, 0.04, '#0f172a');
+    put(0.06, 0.09, 0.035, 0, 0, 0.068, '#eab308');
+    const m = 0.085;
+    put(0.09, 0.022, 0.015, -m,  m, 0.045, '#38bdf8');
+    put(0.09, 0.022, 0.015,  m,  m, 0.045, '#38bdf8');
+    put(0.09, 0.022, 0.015, -m, -m, 0.045, '#38bdf8');
+    put(0.09, 0.022, 0.015,  m, -m, 0.045, '#38bdf8');
+    put(0.028, 0.028, 0.025, -m,  m, 0.034, '#dc2626');
+    put(0.028, 0.028, 0.025,  m,  m, 0.034, '#dc2626');
+    put(0.028, 0.028, 0.025, -m, -m, 0.034, '#dc2626');
+    put(0.028, 0.028, 0.025,  m, -m, 0.034, '#dc2626');
+  } else if (itemId === 'jetpack') {
+    put(0.16, 0.06, 0.20, 0, 0, 0.11, '#1e293b');
+    put(0.06, 0.07, 0.22, -0.055, 0.02, 0.12, '#cbd5e1');
+    put(0.06, 0.07, 0.22,  0.055, 0.02, 0.12, '#cbd5e1');
+    put(0.066, 0.076, 0.035, -0.055, 0.02, 0.15, '#f59e0b');
+    put(0.066, 0.076, 0.035,  0.055, 0.02, 0.15, '#f59e0b');
+    put(0.05, 0.05, 0.03, -0.055, 0.02, 0.23, '#38bdf8');
+    put(0.05, 0.05, 0.03,  0.055, 0.02, 0.23, '#38bdf8');
+  } else if (itemId === 'spraycan') {
+    put(0.075, 0.075, 0.20, 0, 0, 0.10, '#ec4899');
+    put(0.078, 0.078, 0.04, 0, 0, 0.13, '#22d3ee');
+    put(0.078, 0.078, 0.028, 0, 0, 0.06, '#facc15');
+    put(0.06, 0.06, 0.035, 0, 0, 0.215, '#cbd5e1');
+    put(0.032, 0.032, 0.032, 0, 0, 0.245, '#f8fafc');
+  } else if (itemId === 'door') {
+    put(0.16, 0.04, 0.25, 0, 0, 0.13, '#3e2723');
+    put(0.13, 0.046, 0.22, 0, 0, 0.13, '#8d5524');
+    put(0.025, 0.06, 0.025, 0.045, 0, 0.12, '#facc15');
+  } else if (itemId === 'pistol') {
+    put(0.22, 0.04, 0.055, 0.02, 0, 0.095, '#334155');
+    put(0.20, 0.036, 0.035, 0.01, 0, 0.06, '#0f172a');
+    put(0.055, 0.036, 0.10, -0.06, 0, 0.045, '#1e293b');
+  } else if (itemId === 'smg') {
+    put(0.26, 0.05, 0.07, 0, 0, 0.11, '#1e293b');
+    put(0.10, 0.03, 0.03, 0.16, 0, 0.115, '#475569');
+    put(0.04, 0.035, 0.12, 0.04, 0, 0.05, '#0f172a');
+    put(0.045, 0.04, 0.022, 0.04, 0, 0.015, '#f97316');
+    put(0.045, 0.035, 0.08, -0.08, 0, 0.05, '#111827');
+  } else if (itemId === 'rifle') {
+    put(0.36, 0.045, 0.06, 0.02, 0, 0.095, '#334155');
+    put(0.16, 0.025, 0.025, 0.24, 0, 0.10, '#1e293b');
+    put(0.14, 0.03, 0.035, 0.01, 0, 0.145, '#0f172a');
+    put(0.045, 0.035, 0.095, 0.04, 0, 0.045, '#1e293b');
+    put(0.14, 0.04, 0.07, -0.18, 0, 0.085, '#0f172a');
+  } else if (itemId === 'shotgun') {
+    put(0.38, 0.04, 0.05, 0.04, 0, 0.09, '#334155');
+    put(0.14, 0.05, 0.05, 0.10, 0, 0.065, '#92400e');
+    put(0.18, 0.045, 0.065, -0.16, 0, 0.075, '#78350f');
+    put(0.07, 0.05, 0.03, -0.02, 0, 0.09, '#dc2626');
+  }
 }
 
 function clamp(v, lo, hi) {
@@ -283,6 +374,12 @@ export class HouseInteriorManager {
     this.builderActive = false;
     this.selectedHouseId = null;
     this.nearbyDoor = null; // { house, distM }
+    this.nearbyShelf = null; // { house, shelf, distM }
+    this.nearbyBed = null;   // { house, distM }
+    this.activeRespawnBedHouseId = null;
+    try {
+      this.activeRespawnBedHouseId = localStorage.getItem(RESPAWN_BED_STORAGE_KEY) || null;
+    } catch {}
 
     this._scratchPt = new Cesium.Cartesian3();
     this._scratchLocal = new Cesium.Cartesian3();
@@ -293,6 +390,8 @@ export class HouseInteriorManager {
     this._doorUpScratch = new Cesium.Cartesian3();
     this._roomMaskRectScratch = new Cesium.Cartesian4(0, 0, 1, 1);
     this._roomCutZScratch = new Cesium.Cartesian4(0, -0.15, 2.65, 0);
+    this._winAScratch = Array.from({ length: MAX_WINDOWS_PER_HOUSE }, () => new Cesium.Cartesian4(0, 0, 0, 0));
+    this._winBScratch = Array.from({ length: MAX_WINDOWS_PER_HOUSE }, () => new Cesium.Cartesian4(1, 0, 0, 0));
     this._boundRoomMaskHouseId = null;
     this._doorCutWasActive = false;
 
@@ -342,6 +441,32 @@ export class HouseInteriorManager {
       floorPolyLatLon: Array.isArray(h.floorPolyLatLon)
         ? h.floorPolyLatLon.map((p) => [Number(p[0].toFixed(7)), Number(p[1].toFixed(7))])
         : null,
+      windows: Array.isArray(h.windows)
+        ? h.windows.slice(0, MAX_WINDOWS_PER_HOUSE).map((w) => ({
+            id: w.id,
+            edgeIdx: w.edgeIdx,
+            u: Number(w.u.toFixed(3)),
+            w: Number(w.w.toFixed(2)),
+            h: Number(w.h.toFixed(2)),
+            sillZ: Number(w.sillZ.toFixed(2)),
+          }))
+        : [],
+      bed: h.bed
+        ? {
+            x: Number(h.bed.x.toFixed(3)),
+            y: Number(h.bed.y.toFixed(3)),
+            yaw: Number(h.bed.yaw.toFixed(4)),
+          }
+        : null,
+      shelves: Array.isArray(h.shelves)
+        ? h.shelves.slice(0, 8).map((s) => ({
+            id: s.id,
+            x: Number(s.x.toFixed(3)),
+            y: Number(s.y.toFixed(3)),
+            yaw: Number(s.yaw.toFixed(4)),
+            items: Array.isArray(s.items) ? s.items.slice(0, 12) : [],
+          }))
+        : [],
     };
   }
 
@@ -367,6 +492,9 @@ export class HouseInteriorManager {
       if (h.floorPrim) out.push(h.floorPrim);
       if (h.interiorShellPrim) out.push(h.interiorShellPrim);
       if (h.vestibulePrim) out.push(h.vestibulePrim);
+      if (h.windowFramesPrim) out.push(h.windowFramesPrim);
+      if (h.windowGlassPrim) out.push(h.windowGlassPrim);
+      if (h.furniturePrim) out.push(h.furniturePrim);
     }
     return out;
   }
@@ -1040,12 +1168,453 @@ export class HouseInteriorManager {
       return false;
     }
     const id = house.id;
+    const hadStored = Array.isArray(house.shelves) && house.shelves.some((s) => s.items && s.items.length > 0);
     this._destroyHouse(id);
+    if (this.activeRespawnBedHouseId === id) {
+      this._setActiveBedHouseId(null);
+    }
     this._savePersistedHouses();
     this.callbacks.onBroadcastHouse?.({ op: 'delete', id });
+    if (hadStored) this.callbacks.onStorageChange?.(this.getAllStoredItemIds());
     this.audio?.playToggle(false);
-    this.callbacks.onFeedback?.('🗑 Removed door and house floor.');
+    this.callbacks.onFeedback?.(
+      hadStored
+        ? '🗑 Removed house — all items stored on its shelves were returned to your backpack!'
+        : '🗑 Removed door and house interior.'
+    );
     return true;
+  }
+
+  _setActiveBedHouseId(houseId) {
+    this.activeRespawnBedHouseId = houseId || null;
+    try {
+      if (this.activeRespawnBedHouseId) {
+        localStorage.setItem(RESPAWN_BED_STORAGE_KEY, this.activeRespawnBedHouseId);
+      } else {
+        localStorage.removeItem(RESPAWN_BED_STORAGE_KEY);
+      }
+    } catch {}
+  }
+
+  /**
+   * Place a WORKING SEE-THROUGH WINDOW on whichever wall of the nearby house you are looking at!
+   * Cuts cleanly through BOTH the interior drywall AND the real Google 3D facade so you can look straight through!
+   */
+  placeWindowOnWall(player) {
+    if (!player) return null;
+    const house = this._findBestHouseForPlayer(player, 26);
+    if (!house || !Array.isArray(house.floorPolyInsetLocal) || house.floorPolyInsetLocal.length < 3) {
+      this.callbacks.onFeedback?.('🚪 Place a door & fit the house interior first before adding windows!');
+      return null;
+    }
+    if (!Array.isArray(house.windows)) house.windows = [];
+    if (house.windows.length >= MAX_WINDOWS_PER_HOUSE) {
+      this.callbacks.onFeedback?.(`🪟 Maximum ${MAX_WINDOWS_PER_HOUSE} working windows per house reached!`);
+      return null;
+    }
+
+    const poly = house.floorPolyInsetLocal;
+    const perimZs = Array.isArray(house.perimCeilZs) && house.perimCeilZs.length === poly.length
+      ? house.perimCeilZs
+      : poly.map(() => house.ceilingH || DEFAULT_CEILING_H);
+
+    // Raycast camera view ray in house-local space against EVERY interior wall segment!
+    const camPosW = this.viewer.camera.positionWC;
+    const camDirW = this.viewer.camera.directionWC;
+    const ro = this._worldToHouseLocal(house, camPosW);
+    const pFarW = new Cesium.Cartesian3(
+      camPosW.x + camDirW.x * 10.0,
+      camPosW.y + camDirW.y * 10.0,
+      camPosW.z + camDirW.z * 10.0
+    );
+    const rFar = this._worldToHouseLocal(house, pFarW);
+    const rdx = rFar.x - ro.x;
+    const rdy = rFar.y - ro.y;
+    const rdz = rFar.z - ro.z;
+    const rLen = Math.hypot(rdx, rdy, rdz) || 1;
+    const dx = rdx / rLen, dy = rdy / rLen, dz = rdz / rLen;
+
+    let bestHit = null;
+    let bestT = 24.0;
+
+    for (let i = 0; i < poly.length; i++) {
+      const a = poly[i];
+      const b = poly[(i + 1) % poly.length];
+      const ex = b.x - a.x;
+      const ey = b.y - a.y;
+      const elen = Math.hypot(ex, ey);
+      if (elen < 0.85) continue;
+
+      // Solve ro.xy + t * d.xy = a.xy + s * (ex, ey), with t > 0.25 and s in [0, 1]
+      const denom = dx * ey - dy * ex;
+      if (Math.abs(denom) < 1e-5) continue;
+      const qx = a.x - ro.x;
+      const qy = a.y - ro.y;
+      const t = (qx * ey - qy * ex) / denom;
+      const s = (qx * dy - qy * dx) / denom;
+      if (t > 0.25 && t < bestT && s >= 0.04 && s <= 0.96) {
+        const hitZ = ro.z + dz * t;
+        const wallTop = perimZs[i] + (perimZs[(i + 1) % poly.length] - perimZs[i]) * s;
+        if (hitZ > 0.15 && hitZ < wallTop + 1.2) {
+          bestT = t;
+          bestHit = { edgeIdx: i, u: s * elen, elen, hitZ, wallTop };
+        }
+      }
+    }
+
+    if (!bestHit) {
+      this.callbacks.onFeedback?.('🪟 Look directly at any wall of your house and tap Add Window!');
+      return null;
+    }
+
+    // Fit window cleanly on that wall without overlapping corners, doorway, or existing windows!
+    const winW = clamp(Math.min(DEFAULT_WIN_W, bestHit.elen - 0.56), 0.72, DEFAULT_WIN_W);
+    const halfW = winW * 0.5;
+    let u = clamp(bestHit.u, halfW + 0.24, bestHit.elen - halfW - 0.24);
+
+    // Check doorway clearance on the front doorway edge
+    const doorEdge = this._findDoorEdgeInfo(poly);
+    if (doorEdge && doorEdge.edgeIdx === bestHit.edgeIdx && doorEdge.dist < 2.2) {
+      const uDoor = doorEdge.t * bestHit.elen;
+      const minGap = halfW + DOOR_WIDTH * 0.5 + 0.22;
+      if (Math.abs(u - uDoor) < minGap) {
+        // Shift smoothly to the wider side of the doorway!
+        const tryRight = uDoor + minGap;
+        const tryLeft = uDoor - minGap;
+        if (tryRight + halfW + 0.20 <= bestHit.elen) u = tryRight;
+        else if (tryLeft - halfW - 0.20 >= 0) u = tryLeft;
+        else {
+          this.callbacks.onFeedback?.('🪟 Not enough wall space beside the doorway — aim at another wall!');
+          return null;
+        }
+      }
+    }
+
+    // Check overlap with existing windows on this same wall
+    for (const ew of house.windows) {
+      if (ew.edgeIdx === bestHit.edgeIdx) {
+        const minSep = (winW + ew.w) * 0.5 + 0.20;
+        if (Math.abs(u - ew.u) < minSep) {
+          this.callbacks.onFeedback?.('🪟 A window is already there — aim a little further along the wall!');
+          return null;
+        }
+      }
+    }
+
+    const winH = clamp(Math.min(DEFAULT_WIN_H, bestHit.wallTop - 1.05), 0.75, DEFAULT_WIN_H);
+    const desiredSill = Number.isFinite(bestHit.hitZ) ? bestHit.hitZ - winH * 0.5 : DEFAULT_WIN_SILL_Z;
+    const sillZ = clamp(desiredSill, 0.82, Math.max(0.84, bestHit.wallTop - winH - 0.16));
+
+    const winRec = {
+      id: `win_${Date.now().toString(36)}_${Math.floor(Math.random() * 999)}`,
+      edgeIdx: bestHit.edgeIdx,
+      u,
+      w: winW,
+      h: winH,
+      sillZ,
+    };
+    house.windows.push(winRec);
+    this._rebuildFloorPrimitives(house);
+    this._savePersistedHouses();
+    this.callbacks.onBroadcastHouse?.({ op: 'upsert', house: this._serializeHouse(house) });
+    this.audio?.playToggle(true);
+    this.callbacks.onFeedback?.(
+      `🪟 See-through window cut cleanly through wall! (${house.windows.length}/${MAX_WINDOWS_PER_HOUSE})`
+    );
+    return winRec;
+  }
+
+  /**
+   * Place a cozy 3D Respawn Bed inside the nearby house where you will respawn whenever knocked out!
+   */
+  placeBedInHouse(player) {
+    if (!player) return null;
+    const house = this._findBestHouseForPlayer(player, 26);
+    if (!house || !Array.isArray(house.floorPolyInsetLocal) || house.floorPolyInsetLocal.length < 3) {
+      this.callbacks.onFeedback?.('🚪 Place a door & fit a house interior first, then step inside to place a bed!');
+      return null;
+    }
+
+    const spot = this._computeInteriorPlacementSpot(house, player, 1.55, 0.95);
+    if (!spot) {
+      this.callbacks.onFeedback?.('🛏️ Walk inside your house to place your Respawn Bed!');
+      return null;
+    }
+
+    house.bed = { x: spot.x, y: spot.y, yaw: spot.yaw };
+    this._setActiveBedHouseId(house.id);
+    this._rebuildFurniturePrimitives(house);
+    this._savePersistedHouses();
+    this.callbacks.onBroadcastHouse?.({ op: 'upsert', house: this._serializeHouse(house) });
+    this.audio?.playToggle(true);
+    this.callbacks.onFeedback?.('🛏️ Respawn Bed placed! You will now respawn right here if knocked out.');
+    return house.bed;
+  }
+
+  setActiveRespawnBed(houseId) {
+    const h = this.houses.get(houseId);
+    if (!h || !h.bed) return false;
+    this._setActiveBedHouseId(h.id);
+    this._rebuildFurniturePrimitives(h);
+    this.audio?.playToggle(true);
+    this.callbacks.onFeedback?.('🛏️ Active respawn point set to this bed!');
+    return true;
+  }
+
+  /**
+   * Returns exact respawn coordinates right beside the player's active placed bed (or null if none placed).
+   */
+  getRespawnBedSpot() {
+    let target = this.activeRespawnBedHouseId ? this.houses.get(this.activeRespawnBedHouseId) : null;
+    if (!target || !target.bed) {
+      target = null;
+      for (const h of this.houses.values()) {
+        if (h.bed) {
+          target = h;
+          this._setActiveBedHouseId(h.id);
+          break;
+        }
+      }
+    }
+    if (!target || !target.bed) return null;
+
+    // Stand cleanly right beside/in front of the bed inside the house!
+    const bed = target.bed;
+    const worldPt = this._houseLocalToWorld(target, bed.x, bed.y, 0.06);
+    const carto = Cesium.Cartographic.fromCartesian(worldPt);
+    if (!carto) return null;
+    return {
+      name: '🏠 Your Bed',
+      lat: Cesium.Math.toDegrees(carto.latitude),
+      lon: Cesium.Math.toDegrees(carto.longitude),
+      headingDeg: Cesium.Math.toDegrees(target.headingRad) % 360,
+      approxHeight: target.floorH + 0.06,
+      isBed: true,
+      houseId: target.id,
+    };
+  }
+
+  /**
+   * Place a 3D Wooden Storage Shelf inside the nearby house for storing items from your backpack!
+   * Automatically snaps neatly against the closest interior wall when placed near a wall!
+   */
+  placeShelfInHouse(player) {
+    if (!player) return null;
+    const house = this._findBestHouseForPlayer(player, 26);
+    if (!house || !Array.isArray(house.floorPolyInsetLocal) || house.floorPolyInsetLocal.length < 3) {
+      this.callbacks.onFeedback?.('🚪 Place a door & fit a house interior first, then step inside to place a shelf!');
+      return null;
+    }
+    if (!Array.isArray(house.shelves)) house.shelves = [];
+    if (house.shelves.length >= 6) {
+      this.callbacks.onFeedback?.('🗄️ Maximum 6 storage shelves per house reached!');
+      return null;
+    }
+
+    const spot = this._computeInteriorPlacementSpot(house, player, 1.45, 0.45, true);
+    if (!spot) {
+      this.callbacks.onFeedback?.('🗄️ Walk inside your house to place a Storage Shelf!');
+      return null;
+    }
+
+    const shelf = {
+      id: `shelf_${Date.now().toString(36)}_${Math.floor(Math.random() * 999)}`,
+      x: spot.x,
+      y: spot.y,
+      yaw: spot.yaw,
+      items: [],
+    };
+    house.shelves.push(shelf);
+    this._rebuildFurniturePrimitives(house);
+    this._savePersistedHouses();
+    this.callbacks.onBroadcastHouse?.({ op: 'upsert', house: this._serializeHouse(house) });
+    this.audio?.playToggle(true);
+    this.callbacks.onFeedback?.('🗄️ Storage Shelf placed! Walk up & press E to store items from your backpack.');
+    return shelf;
+  }
+
+  /**
+   * Compute a clean inside-the-house placement position & orientation for a bed or shelf.
+   * When `snapToWall` is true, snaps neatly flush against the nearest interior wall if within 1.85 m!
+   */
+  _computeInteriorPlacementSpot(house, player, forwardDistM = 1.45, minWallMarginM = 0.55, snapToWall = false) {
+    const poly = house.floorPolyInsetLocal || house.floorPolyLocal;
+    if (!poly || poly.length < 3) return null;
+
+    const pWorld = Cesium.Cartesian3.fromRadians(player.lonRad, player.latRad, house.floorH);
+    const pLoc = this._worldToHouseLocal(house, pWorld);
+    const fWorld = new Cesium.Cartesian3(
+      pWorld.x + player.forwardEcef.x * 2.0,
+      pWorld.y + player.forwardEcef.y * 2.0,
+      pWorld.z + player.forwardEcef.z * 2.0
+    );
+    const fLoc = this._worldToHouseLocal(house, fWorld);
+    const dirX = fLoc.x - pLoc.x;
+    const dirY = fLoc.y - pLoc.y;
+    const dLen = Math.hypot(dirX, dirY) || 1;
+    const ux = dirX / dLen;
+    const uy = dirY / dLen;
+
+    // Try candidate distances in front of player (or right at player / room center if standing right in doorway)
+    let tx = pLoc.x + ux * forwardDistM;
+    let ty = pLoc.y + uy * forwardDistM;
+    if (!pointInPoly2D(tx, ty, poly)) {
+      tx = pLoc.x + ux * 0.7;
+      ty = pLoc.y + uy * 0.7;
+    }
+    if (!pointInPoly2D(tx, ty, poly)) {
+      if (pointInPoly2D(pLoc.x, pLoc.y, poly)) {
+        tx = pLoc.x;
+        ty = pLoc.y;
+      } else {
+        // Fallback: safe interior point behind doorway or polygon centroid
+        let cx = 0, cy = 0;
+        for (const p of poly) { cx += p.x; cy += p.y; }
+        cx /= poly.length;
+        cy /= poly.length;
+        if (pointInPoly2D(cx, cy, poly)) {
+          tx = cx;
+          ty = cy;
+        } else {
+          return null;
+        }
+      }
+    }
+
+    // Default orientation: face back toward the player (local +Y = front of shelf/foot of bed)
+    let yaw = Math.atan2(ux, -uy);
+
+    // Optional snap flush against nearest interior wall (super crisp for Storage Shelves!)
+    let bestEdge = null;
+    let bestEdgeDist = Infinity;
+    for (let i = 0; i < poly.length; i++) {
+      const a = poly[i];
+      const b = poly[(i + 1) % poly.length];
+      const ex = b.x - a.x, ey = b.y - a.y;
+      const elen = Math.hypot(ex, ey);
+      if (elen < 0.7) continue;
+      const t = clamp(((tx - a.x) * ex + (ty - a.y) * ey) / (elen * elen), 0.12, 0.88);
+      const px = a.x + ex * t;
+      const py = a.y + ey * t;
+      const d = Math.hypot(tx - px, ty - py);
+      if (d < bestEdgeDist) {
+        bestEdgeDist = d;
+        // Inward unit normal of CCW edge a -> b is (-ey/elen, ex/elen)
+        bestEdge = { px, py, nx: -ey / elen, ny: ex / elen, ex: ex / elen, ey: ey / elen };
+      }
+    }
+
+    if (bestEdge) {
+      if (snapToWall && bestEdgeDist < 1.85) {
+        // Seat shelf neatly 0.26 m off the interior wall, facing straight INTO the room!
+        const sx = bestEdge.px + bestEdge.nx * 0.26;
+        const sy = bestEdge.py + bestEdge.ny * 0.26;
+        if (pointInPoly2D(sx, sy, poly)) {
+          tx = sx;
+          ty = sy;
+          // Local +Y faces inward normal (nx, ny) -> local +X along wall (-ny, nx)
+          yaw = Math.atan2(-bestEdge.nx, bestEdge.ny);
+        }
+      } else if (bestEdgeDist < minWallMarginM) {
+        // Nudge bed slightly inward away from wall so headboard/frame never clips wall!
+        const push = minWallMarginM - bestEdgeDist;
+        const sx = tx + bestEdge.nx * push;
+        const sy = ty + bestEdge.ny * push;
+        if (pointInPoly2D(sx, sy, poly)) {
+          tx = sx;
+          ty = sy;
+        }
+      }
+    }
+
+    return { x: tx, y: ty, yaw };
+  }
+
+  /**
+   * Returns a Set of all item IDs currently stored on ANY placed shelf across all houses.
+   */
+  getAllStoredItemIds() {
+    const out = new Set();
+    for (const h of this.houses.values()) {
+      if (!Array.isArray(h.shelves)) continue;
+      for (const s of h.shelves) {
+        if (!Array.isArray(s.items)) continue;
+        for (const id of s.items) out.add(id);
+      }
+    }
+    return out;
+  }
+
+  getShelfByIds(houseId, shelfId) {
+    const h = this.houses.get(houseId);
+    if (!h || !Array.isArray(h.shelves)) return null;
+    const shelf = h.shelves.find((s) => s.id === shelfId);
+    return shelf ? { house: h, shelf } : null;
+  }
+
+  storeItemOnShelf(houseId, shelfId, itemId) {
+    const found = this.getShelfByIds(houseId, shelfId);
+    if (!found) return false;
+    const { house, shelf } = found;
+    if (!Array.isArray(shelf.items)) shelf.items = [];
+    if (shelf.items.includes(itemId)) return false;
+    if (shelf.items.length >= 9) {
+      this.callbacks.onFeedback?.('🗄️ This shelf is full (9 items max) — place another shelf!');
+      return false;
+    }
+    // Ensure item isn't duplicated on another shelf
+    for (const h of this.houses.values()) {
+      for (const s of h.shelves || []) {
+        const idx = (s.items || []).indexOf(itemId);
+        if (idx >= 0) s.items.splice(idx, 1);
+      }
+    }
+    shelf.items.push(itemId);
+    this._rebuildFurniturePrimitives(house);
+    this._savePersistedHouses();
+    this.callbacks.onBroadcastHouse?.({ op: 'upsert', house: this._serializeHouse(house) });
+    this.callbacks.onStorageChange?.(this.getAllStoredItemIds());
+    this.audio?.playToggle(true);
+    return true;
+  }
+
+  takeItemFromShelf(houseId, shelfId, itemId) {
+    const found = this.getShelfByIds(houseId, shelfId);
+    if (!found) return false;
+    const { house, shelf } = found;
+    if (!Array.isArray(shelf.items)) return false;
+    const idx = shelf.items.indexOf(itemId);
+    if (idx < 0) return false;
+    shelf.items.splice(idx, 1);
+    this._rebuildFurniturePrimitives(house);
+    this._savePersistedHouses();
+    this.callbacks.onBroadcastHouse?.({ op: 'upsert', house: this._serializeHouse(house) });
+    this.callbacks.onStorageChange?.(this.getAllStoredItemIds());
+    this.audio?.playToggle(false);
+    return true;
+  }
+
+  _findDoorEdgeInfo(poly) {
+    let edgeIdx = -1;
+    let dist = Infinity;
+    let proj = null;
+    for (let i = 0; i < poly.length; i++) {
+      const a = poly[i];
+      const b = poly[(i + 1) % poly.length];
+      const ex = b.x - a.x, ey = b.y - a.y;
+      const elen2 = ex * ex + ey * ey;
+      if (elen2 < 0.25) continue;
+      const t = clamp((-a.x * ex + -a.y * ey) / elen2, 0, 1);
+      const px = a.x + ex * t;
+      const py = a.y + ey * t;
+      const d = Math.hypot(px, py);
+      if (d < dist) {
+        dist = d;
+        edgeIdx = i;
+        proj = { edgeIdx: i, px, py, t, dist: d, len: Math.sqrt(elen2) };
+      }
+    }
+    return proj;
   }
 
   toggleNearbyDoor() {
@@ -1278,8 +1847,14 @@ export class HouseInteriorManager {
       floorPrim: null,
       interiorShellPrim: null,
       vestibulePrim: null,
+      windowFramesPrim: null,
+      windowGlassPrim: null,
+      furniturePrim: null,
       ceilingH: DEFAULT_CEILING_H,
       doorAngle: raw.isOpen ? 1.78 : 0,
+      windows: [],
+      bed: null,
+      shelves: [],
     };
 
     house.lat = Number(raw.lat);
@@ -1293,6 +1868,19 @@ export class HouseInteriorManager {
     house.triCeilZs = Array.isArray(raw.triCeilZs) ? raw.triCeilZs.map((z) => clamp(Number(z) || house.ceilingH, MIN_CEILING_H, MAX_CEILING_H)) : null;
     house.floorSource = raw.floorSource || '';
     house.floorPolyLatLon = Array.isArray(raw.floorPolyLatLon) ? raw.floorPolyLatLon : null;
+    house.windows = Array.isArray(raw.windows) ? raw.windows.slice(0, MAX_WINDOWS_PER_HOUSE) : (house.windows || []);
+    house.bed = raw.bed && Number.isFinite(raw.bed.x) && Number.isFinite(raw.bed.y)
+      ? { x: Number(raw.bed.x), y: Number(raw.bed.y), yaw: Number(raw.bed.yaw) || 0 }
+      : null;
+    house.shelves = Array.isArray(raw.shelves)
+      ? raw.shelves.slice(0, 8).map((s) => ({
+          id: s.id || `shelf_${Math.random().toString(36).slice(2, 7)}`,
+          x: Number(s.x) || 0,
+          y: Number(s.y) || 0,
+          yaw: Number(s.yaw) || 0,
+          items: Array.isArray(s.items) ? s.items.slice(0, 12) : [],
+        }))
+      : [];
 
     this._computeHouseMatrices(house);
     this._buildRoomMaskTexture(house);
@@ -1307,9 +1895,12 @@ export class HouseInteriorManager {
     if (!h) return;
     this._removeDoorPrimitives(h);
     this._removeFloorPrimitives(h);
+    this._removeFurniturePrimitives(h);
     this.houses.delete(id);
     if (this.selectedHouseId === id) this.selectedHouseId = null;
     if (this.nearbyDoor?.house?.id === id) this.nearbyDoor = null;
+    if (this.nearbyShelf?.house?.id === id) this.nearbyShelf = null;
+    if (this.nearbyBed?.house?.id === id) this.nearbyBed = null;
   }
 
   _removeDoorPrimitives(h) {
@@ -1325,9 +1916,19 @@ export class HouseInteriorManager {
     if (h.floorPrim && !h.floorPrim.isDestroyed()) scene.primitives.remove(h.floorPrim);
     if (h.interiorShellPrim && !h.interiorShellPrim.isDestroyed()) scene.primitives.remove(h.interiorShellPrim);
     if (h.vestibulePrim && !h.vestibulePrim.isDestroyed()) scene.primitives.remove(h.vestibulePrim);
+    if (h.windowFramesPrim && !h.windowFramesPrim.isDestroyed()) scene.primitives.remove(h.windowFramesPrim);
+    if (h.windowGlassPrim && !h.windowGlassPrim.isDestroyed()) scene.primitives.remove(h.windowGlassPrim);
     h.floorPrim = null;
     h.interiorShellPrim = null;
     h.vestibulePrim = null;
+    h.windowFramesPrim = null;
+    h.windowGlassPrim = null;
+  }
+
+  _removeFurniturePrimitives(h) {
+    const scene = this.viewer.scene;
+    if (h.furniturePrim && !h.furniturePrim.isDestroyed()) scene.primitives.remove(h.furniturePrim);
+    h.furniturePrim = null;
   }
 
   /**
@@ -1533,6 +2134,9 @@ export class HouseInteriorManager {
 
     const halfDW = DOOR_WIDTH * 0.5;
     let vestDepth = INTERIOR_WALL_INSET_M + 0.06;
+    const windowFrameParts = [];
+    const windowGlassParts = [];
+    house._resolvedWindows = []; // Cached shader cutout data for up to MAX_WINDOWS_PER_HOUSE real windows!
 
     for (let i = 0; i < poly.length; i++) {
       const iNext = (i + 1) % poly.length;
@@ -1544,19 +2148,20 @@ export class HouseInteriorManager {
       const elen = Math.hypot(ex, ey);
       if (elen < 0.05) continue;
       const ux = ex / elen, uy = ey / elen;
-      const nx = -uy, ny = ux;
+      const nx = -uy, ny = ux; // Inward normal of CCW wall
       const wallBucket = (nx * 0.6 + ny * 0.8) >= 0 ? wallLight : wallShade;
 
       const topAtU = (u) => zTopStart + (zTopEnd - zTopStart) * clamp(u / elen, 0, 1);
 
-      const emitSpan = (u0, u1, zMin) => {
+      const emitSpan = (u0, u1, zMin, zMaxOverride = null) => {
         if (u1 - u0 < 0.03) return;
         const p0x = a.x + ux * u0, p0y = a.y + uy * u0;
         const p1x = a.x + ux * u1, p1y = a.y + uy * u1;
-        const t0 = topAtU(u0);
-        const t1 = topAtU(u1);
-        const cr0 = t0 - 0.11;
-        const cr1 = t1 - 0.11;
+        const t0 = zMaxOverride !== null ? Math.min(topAtU(u0), zMaxOverride) : topAtU(u0);
+        const t1 = zMaxOverride !== null ? Math.min(topAtU(u1), zMaxOverride) : topAtU(u1);
+        const isFullTop = zMaxOverride === null;
+        const cr0 = isFullTop ? t0 - 0.11 : t0;
+        const cr1 = isFullTop ? t1 - 0.11 : t1;
 
         if (zMin <= floorTopZ + 0.01) {
           pushInwardTrapezoid(baseboard, p0x, p0y, p1x, p1y, floorTopZ, Math.min(baseH, t0), floorTopZ, Math.min(baseH, t1));
@@ -1564,22 +2169,106 @@ export class HouseInteriorManager {
         const m0Bot = Math.max(zMin, baseH);
         const m1Bot = Math.max(zMin, baseH);
         pushInwardTrapezoid(wallBucket, p0x, p0y, p1x, p1y, m0Bot, Math.max(m0Bot, cr0), m1Bot, Math.max(m1Bot, cr1));
-        pushInwardTrapezoid(crown, p0x, p0y, p1x, p1y, Math.max(zMin, cr0), t0, Math.max(zMin, cr1), t1);
+        if (isFullTop) {
+          pushInwardTrapezoid(crown, p0x, p0y, p1x, p1y, Math.max(zMin, cr0), t0, Math.max(zMin, cr1), t1);
+        }
       };
 
-      // Slice a clean physical doorway opening out of the front interior wall!
+      // Collect ALL openings on this wall edge (doorway + any placed see-through windows!)
+      const openings = [];
       if (i === doorEdgeIdx && doorEdgeProj && bestDoorDist < 2.2) {
         const uCenter = doorEdgeProj.t * elen;
         const uD0 = clamp(uCenter - halfDW, 0.04, elen - 0.04);
         const uD1 = clamp(uCenter + halfDW, uD0 + 0.2, elen - 0.04);
         vestDepth = clamp(doorEdgeProj.py + 0.06, 0.14, 1.35);
+        openings.push({ type: 'door', u0: uD0, u1: uD1, z0: floorTopZ, z1: DOOR_HEIGHT });
+      }
 
-        emitSpan(0, uD0, floorTopZ);
-        emitSpan(uD1, elen, floorTopZ);
-        // Tall transom drywall above the doorway rising all the way up to the real roofline!
-        emitSpan(uD0, uD1, DOOR_HEIGHT);
-      } else {
-        emitSpan(0, elen, floorTopZ);
+      if (Array.isArray(house.windows)) {
+        for (const w of house.windows) {
+          if (w.edgeIdx !== i) continue;
+          const halfW = clamp(w.w || DEFAULT_WIN_W, 0.6, Math.max(0.6, elen - 0.3)) * 0.5;
+          const uCenter = clamp(w.u, halfW + 0.12, elen - halfW - 0.12);
+          const uW0 = uCenter - halfW;
+          const uW1 = uCenter + halfW;
+          const localTop = Math.min(topAtU(uW0), topAtU(uW1));
+          const wH = clamp(w.h || DEFAULT_WIN_H, 0.65, Math.max(0.68, localTop - 0.95));
+          const sillZ = clamp(w.sillZ ?? DEFAULT_WIN_SILL_Z, 0.72, Math.max(0.75, localTop - wH - 0.14));
+          openings.push({ type: 'window', u0: uW0, u1: uW1, z0: sillZ, z1: sillZ + wH, uCenter, w: halfW * 2, h: wH });
+        }
+      }
+
+      openings.sort((o1, o2) => o1.u0 - o2.u0);
+
+      let cursor = 0;
+      for (const op of openings) {
+        const u0 = Math.max(cursor, op.u0);
+        const u1 = Math.max(u0, op.u1);
+        if (u0 > cursor + 0.02) {
+          emitSpan(cursor, u0, floorTopZ);
+        }
+        if (op.type === 'door') {
+          emitSpan(u0, u1, op.z1);
+        } else if (op.type === 'window' && u1 - u0 > 0.25) {
+          // Wall below window sill + wall above window head -> real physical rectangular hole!
+          emitSpan(u0, u1, floorTopZ, op.z0);
+          emitSpan(u0, u1, op.z1);
+
+          // Build crisp 3D walnut window reveal tunnel, sill, mullions & subtle translucent glass pane!
+          const cxWall = a.x + ux * op.uCenter;
+          const cyWall = a.y + uy * op.uCenter;
+          const czMid = (op.z0 + op.z1) * 0.5;
+          // Outward unit normal = (-nx, -ny); yaw aligns local +X along wall (ux, uy) and local +Y inward (nx, ny)
+          const winYaw = Math.atan2(uy, ux);
+          const revDepth = INTERIOR_WALL_INSET_M + 0.20; // Bridges interior drywall cleanly out to real 3D exterior facade!
+          const revY = -revDepth * 0.44;
+          const frameCol = '#4c301c';
+          const mullionCol = '#f8fafc';
+          const hw = op.w * 0.5;
+          const hh = op.h * 0.5;
+
+          // Deep wooden window reveal box (sill, head, left/right jamb liners)
+          windowFrameParts.push(
+            // Bottom sill (slightly wider & proud inside for a real cozy window ledge!)
+            makePlacedBox(cxWall, cyWall, czMid, winYaw, op.w + 0.14, revDepth + 0.12, 0.06, 0, revY + 0.04, -hh - 0.02, '#5b3e24'),
+            // Top head liner
+            makePlacedBox(cxWall, cyWall, czMid, winYaw, op.w + 0.08, revDepth + 0.04, 0.06, 0, revY, hh + 0.02, frameCol),
+            // Left & right jamb liners
+            makePlacedBox(cxWall, cyWall, czMid, winYaw, 0.06, revDepth + 0.04, op.h + 0.06, -hw - 0.02, revY, 0, frameCol),
+            makePlacedBox(cxWall, cyWall, czMid, winYaw, 0.06, revDepth + 0.04, op.h + 0.06,  hw + 0.02, revY, 0, frameCol),
+            // Crisp white sash perimeter + slim center cross mullions
+            makePlacedBox(cxWall, cyWall, czMid, winYaw, op.w - 0.02, 0.045, 0.04, 0, -0.04,  hh - 0.02, mullionCol),
+            makePlacedBox(cxWall, cyWall, czMid, winYaw, op.w - 0.02, 0.045, 0.04, 0, -0.04, -hh + 0.02, mullionCol),
+            makePlacedBox(cxWall, cyWall, czMid, winYaw, 0.04, 0.045, op.h - 0.02, -hw + 0.02, -0.04, 0, mullionCol),
+            makePlacedBox(cxWall, cyWall, czMid, winYaw, 0.04, 0.045, op.h - 0.02,  hw - 0.02, -0.04, 0, mullionCol),
+            makePlacedBox(cxWall, cyWall, czMid, winYaw, 0.028, 0.032, op.h - 0.06, 0, -0.04, 0, mullionCol),
+            makePlacedBox(cxWall, cyWall, czMid, winYaw, op.w - 0.06, 0.032, 0.028, 0, -0.04, 0.04, mullionCol)
+          );
+
+          // Ultra-clear subtle sky-tinted translucent glass pane (alpha = 0.13 so view outside is crystal clear!)
+          windowGlassParts.push(
+            makePlacedBox(cxWall, cyWall, czMid, winYaw, op.w - 0.06, 0.016, op.h - 0.06, 0, -0.04, 0, '#bae6fd', 0.13)
+          );
+
+          // Store exact house-local cutout box shifted outward through real Google 3D facade!
+          if (house._resolvedWindows.length < MAX_WINDOWS_PER_HOUSE) {
+            const outShift = 0.38; // Center cutout midway through the real exterior facade wall!
+            house._resolvedWindows.push({
+              cx: cxWall - nx * outShift,
+              cy: cyWall - ny * outShift,
+              cz: czMid,
+              halfW: hw + 0.02,
+              tx: ux,
+              ty: uy,
+              halfH: hh + 0.02,
+              cutDepth: 0.96, // Spans cleanly from inside interior drywall through entire exterior facade!
+            });
+          }
+        }
+        cursor = u1;
+      }
+      if (cursor < elen - 0.02) {
+        emitSpan(cursor, elen, floorTopZ);
       }
     }
 
@@ -1686,7 +2375,149 @@ export class HouseInteriorManager {
           asynchronous: false,
         })
       );
+
+      // Mount crisp 3D window frames/mullions & subtle translucent glass panes!
+      if (windowFrameParts.length > 0) {
+        house.windowFramesPrim = this.viewer.scene.primitives.add(
+          new Cesium.Primitive({
+            geometryInstances: windowFrameParts,
+            appearance: new Cesium.PerInstanceColorAppearance({
+              translucent: false,
+              closed: true,
+            }),
+            modelMatrix: Cesium.Matrix4.clone(house.modelMatrix),
+            shadows: Cesium.ShadowMode.DISABLED,
+            allowPicking: false,
+            asynchronous: false,
+          })
+        );
+      }
+      if (windowGlassParts.length > 0) {
+        house.windowGlassPrim = this.viewer.scene.primitives.add(
+          new Cesium.Primitive({
+            geometryInstances: windowGlassParts,
+            appearance: new Cesium.PerInstanceColorAppearance({
+              translucent: true,
+              closed: false,
+            }),
+            modelMatrix: Cesium.Matrix4.clone(house.modelMatrix),
+            shadows: Cesium.ShadowMode.DISABLED,
+            allowPicking: false,
+            asynchronous: false,
+          })
+        );
+      }
     } catch {}
+
+    // Always rebuild placed furniture (Respawn Bed & Storage Shelves + stored 3D items!)
+    this._rebuildFurniturePrimitives(house);
+  }
+
+  /**
+   * Build 3D interior furniture for this house:
+   *   - Respawn Bed (walnut frame, headboard, mattress, duvet, 2 pillows, nightstand & active glow lamp)
+   *   - Wooden 3-Tier Storage Shelves + live 3D mini-models of EVERY item stored from your backpack!
+   */
+  _rebuildFurniturePrimitives(house) {
+    this._removeFurniturePrimitives(house);
+    const parts = [];
+    const floorZ = 0.04;
+
+    // 1. Cozy 3D Respawn Bed
+    if (house.bed) {
+      const bx = house.bed.x;
+      const by = house.bed.y;
+      const yaw = house.bed.yaw || 0;
+      const isActive = this.activeRespawnBedHouseId === house.id;
+      const wood = '#5b3a20';
+      const darkWood = '#3d2514';
+      const blanketCol = isActive ? '#0284c7' : '#475569';
+      const blanketTrim = isActive ? '#38bdf8' : '#64748b';
+      const lampCol = isActive ? '#4ade80' : '#fef08a';
+
+      parts.push(
+        // 4 sturdy wooden legs
+        makePlacedBox(bx, by, floorZ, yaw, 0.09, 0.09, 0.24, -0.64, -0.96, 0.12, darkWood),
+        makePlacedBox(bx, by, floorZ, yaw, 0.09, 0.09, 0.24,  0.64, -0.96, 0.12, darkWood),
+        makePlacedBox(bx, by, floorZ, yaw, 0.09, 0.09, 0.24, -0.64,  0.96, 0.12, darkWood),
+        makePlacedBox(bx, by, floorZ, yaw, 0.09, 0.09, 0.24,  0.64,  0.96, 0.12, darkWood),
+        // Walnut bedframe box
+        makePlacedBox(bx, by, floorZ, yaw, 1.40, 2.06, 0.18, 0, 0, 0.28, wood),
+        // Tall paneled headboard at -Y end + low footboard at +Y end
+        makePlacedBox(bx, by, floorZ, yaw, 1.44, 0.10, 1.06, 0, -1.00, 0.54, darkWood),
+        makePlacedBox(bx, by, floorZ, yaw, 1.24, 0.12, 0.56, 0, -0.99, 0.68, wood),
+        makePlacedBox(bx, by, floorZ, yaw, 1.44, 0.08, 0.44, 0,  1.00, 0.28, darkWood),
+        // Plush off-white mattress
+        makePlacedBox(bx, by, floorZ, yaw, 1.32, 1.94, 0.24, 0, 0, 0.47, '#f8fafc'),
+        // Folded cozy duvet blanket covering lower 72% of bed + accent trim strip
+        makePlacedBox(bx, by, floorZ, yaw, 1.36, 1.38, 0.12, 0, 0.28, 0.58, blanketCol),
+        makePlacedBox(bx, by, floorZ, yaw, 1.38, 0.18, 0.13, 0, -0.34, 0.585, blanketTrim),
+        // Two plush white pillows against headboard
+        makePlacedBox(bx, by, floorZ, yaw, 0.54, 0.36, 0.14, -0.32, -0.70, 0.64, '#ffffff'),
+        makePlacedBox(bx, by, floorZ, yaw, 0.54, 0.36, 0.14,  0.32, -0.70, 0.64, '#ffffff'),
+        // Compact bedside nightstand + respawn-beacon lamp!
+        makePlacedBox(bx, by, floorZ, yaw, 0.44, 0.42, 0.52, 0.96, -0.76, 0.26, darkWood),
+        makePlacedBox(bx, by, floorZ, yaw, 0.08, 0.08, 0.16, 0.96, -0.76, 0.60, '#cbd5e1'),
+        makePlacedBox(bx, by, floorZ, yaw, 0.20, 0.20, 0.18, 0.96, -0.76, 0.76, lampCol)
+      );
+    }
+
+    // 2. Wooden 3-Tier Storage Shelves + Real 3D Models of Stored Backpack Items!
+    if (Array.isArray(house.shelves)) {
+      const shelfWood = '#6d4425';
+      const shelfPlank = '#9a683e';
+      const backWood = '#4a2e19';
+      // 9 neat shelf display slots across 3 horizontal tiers (top, middle, bottom)
+      const slotCoords = [
+        [-0.42, 0.02, 1.30], [0.00, 0.02, 1.30], [0.42, 0.02, 1.30],
+        [-0.42, 0.02, 0.80], [0.00, 0.02, 0.80], [0.42, 0.02, 0.80],
+        [-0.42, 0.02, 0.30], [0.00, 0.02, 0.30], [0.42, 0.02, 0.30],
+      ];
+
+      for (const s of house.shelves) {
+        const sx = s.x;
+        const sy = s.y;
+        const yaw = s.yaw || 0;
+
+        parts.push(
+          // 4 upright walnut posts
+          makePlacedBox(sx, sy, floorZ, yaw, 0.06, 0.06, 1.76, -0.65, -0.18, 0.88, shelfWood),
+          makePlacedBox(sx, sy, floorZ, yaw, 0.06, 0.06, 1.76,  0.65, -0.18, 0.88, shelfWood),
+          makePlacedBox(sx, sy, floorZ, yaw, 0.06, 0.06, 1.76, -0.65,  0.18, 0.88, shelfWood),
+          makePlacedBox(sx, sy, floorZ, yaw, 0.06, 0.06, 1.76,  0.65,  0.18, 0.88, shelfWood),
+          // Rear stabilizing backboard panel
+          makePlacedBox(sx, sy, floorZ, yaw, 1.30, 0.03, 1.66, 0, -0.19, 0.88, backWood),
+          // 4 oak horizontal shelf boards (bottom, tier 1, tier 2, top cap)
+          makePlacedBox(sx, sy, floorZ, yaw, 1.36, 0.42, 0.045, 0, 0, 0.28, shelfPlank),
+          makePlacedBox(sx, sy, floorZ, yaw, 1.36, 0.42, 0.045, 0, 0, 0.78, shelfPlank),
+          makePlacedBox(sx, sy, floorZ, yaw, 1.36, 0.42, 0.045, 0, 0, 1.28, shelfPlank),
+          makePlacedBox(sx, sy, floorZ, yaw, 1.38, 0.44, 0.050, 0, 0, 1.76, shelfWood)
+        );
+
+        // Render REAL 3D miniature models of every stored backpack item physically sitting on the shelves!
+        const stored = Array.isArray(s.items) ? s.items : [];
+        for (let idx = 0; idx < Math.min(stored.length, slotCoords.length); idx++) {
+          const sc = slotCoords[idx];
+          appendShelfStoredItemParts(parts, stored[idx], sx, sy, floorZ, yaw, sc[0], sc[1], sc[2]);
+        }
+      }
+    }
+
+    if (parts.length > 0) {
+      house.furniturePrim = this.viewer.scene.primitives.add(
+        new Cesium.Primitive({
+          geometryInstances: parts,
+          appearance: new Cesium.PerInstanceColorAppearance({
+            translucent: false,
+            closed: true,
+          }),
+          modelMatrix: Cesium.Matrix4.clone(house.modelMatrix),
+          shadows: Cesium.ShadowMode.DISABLED,
+          allowPicking: false,
+          asynchronous: false,
+        })
+      );
+    }
   }
 
   _updateDoorMatrix(house) {
@@ -1838,6 +2669,7 @@ export class HouseInteriorManager {
       if (this._doorCutWasActive) {
         this._doorCutWasActive = false;
         shader.setUniform('u_doorCutActive', 0.0);
+        shader.setUniform('u_winCount', 0.0);
         this._roomCutZScratch.x = 0.0;
         shader.setUniform('u_roomCutZ', this._roomCutZScratch);
       }
@@ -1857,9 +2689,22 @@ export class HouseInteriorManager {
     shader.setUniform('u_doorCutFwd', this._doorFwdScratch);
     shader.setUniform('u_doorCutUp', this._doorUpScratch);
 
+    // Upload all working see-through window cutout boxes so Google 3D facade geometry is discarded cleanly!
+    const wins = Array.isArray(bestH._resolvedWindows) ? bestH._resolvedWindows : [];
+    const winCount = Math.min(MAX_WINDOWS_PER_HOUSE, wins.length);
+    shader.setUniform('u_winCount', winCount);
+    for (let wi = 0; wi < winCount; wi++) {
+      const w = wins[wi];
+      const a = this._winAScratch[wi];
+      const b = this._winBScratch[wi];
+      a.x = w.cx; a.y = w.cy; a.z = w.cz; a.w = w.halfW;
+      b.x = w.tx; b.y = w.ty; b.z = w.halfH; b.w = w.cutDepth;
+      shader.setUniform(`u_win${wi}A`, a);
+      shader.setUniform(`u_win${wi}B`, b);
+    }
+
     // Discard stray Google 3D photogrammetry ONLY when camera is STRICTLY INSIDE the house!
-    // When outside, ONLY the exact doorway cutout (u_doorCutActive) punches the doorway — keeping 100% of
-    // the house's real exterior walls, bay windows, porches & roof completely untouched!
+    // When outside, ONLY the exact doorway & window cutouts punch through the real 3D exterior facade!
     const camLocal = this._worldToHouseLocal(bestH, camPos);
     const maxCeilH = bestH.maxCeilingH || bestH.ceilingH || DEFAULT_CEILING_H;
     const camInside = Boolean(
@@ -1869,11 +2714,11 @@ export class HouseInteriorManager {
       camLocal.z < maxCeilH + 0.30
     );
 
-    // Hide interior shell completely from outside when door is closed (zero chance of exterior bleed!)
+    // Show single-sided inward interior shell when inside, door open, or looking in through placed windows!
     for (const h of this.houses.values()) {
-      if (h.interiorShellPrim) {
-        h.interiorShellPrim.show = (h === bestH && (camInside || h.doorAngle > 0.08));
-      }
+      const showInside = (h === bestH && (camInside || h.doorAngle > 0.08 || (h.windows && h.windows.length > 0)));
+      if (h.interiorShellPrim) h.interiorShellPrim.show = showInside;
+      if (h.furniturePrim) h.furniturePrim.show = showInside;
     }
 
     if (camInside && bestH.roomMaskTex && bestH.roomMaskRect) {
@@ -1906,6 +2751,8 @@ export class HouseInteriorManager {
 
     if (this.houses.size === 0 || !player) {
       this.nearbyDoor = null;
+      this.nearbyShelf = null;
+      this.nearbyBed = null;
       return;
     }
 
@@ -1915,6 +2762,10 @@ export class HouseInteriorManager {
 
     let closest = null;
     let closestD = 2.9;
+    let closestShelf = null;
+    let closestShelfD = 2.55;
+    let closestBed = null;
+    let closestBedD = 2.35;
 
     for (const h of this.houses.values()) {
       const targetAngle = h.isOpen ? 1.78 : 0.0;
@@ -1932,9 +2783,36 @@ export class HouseInteriorManager {
           closestD = dH;
           closest = { house: h, distM: dH };
         }
+
+        // Check nearby interior storage shelves & respawn bed!
+        if (dH < 28 && dZ < 2.2 && (h.bed || (h.shelves && h.shelves.length > 0))) {
+          Cesium.Cartesian3.fromRadians(player.lonRad, player.latRad, h.floorH, undefined, this._scratchPt);
+          Cesium.Matrix4.multiplyByPoint(h.invModelMatrix, this._scratchPt, this._scratchLocal);
+          const plx = this._scratchLocal.x;
+          const ply = this._scratchLocal.y;
+
+          if (Array.isArray(h.shelves)) {
+            for (const s of h.shelves) {
+              const ds = Math.hypot(plx - s.x, ply - s.y);
+              if (ds < closestShelfD) {
+                closestShelfD = ds;
+                closestShelf = { house: h, shelf: s, distM: ds };
+              }
+            }
+          }
+          if (h.bed && this.activeRespawnBedHouseId !== h.id) {
+            const db = Math.hypot(plx - h.bed.x, ply - h.bed.y);
+            if (db < closestBedD) {
+              closestBedD = db;
+              closestBed = { house: h, distM: db };
+            }
+          }
+        }
       }
     }
 
     this.nearbyDoor = closest;
+    this.nearbyShelf = closestShelf;
+    this.nearbyBed = closestBed;
   }
 }
