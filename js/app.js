@@ -20,7 +20,7 @@ import { GoogleAuthManager } from './auth.js?v=76';
 import { HouseInteriorManager, STORABLE_ITEMS_META } from './interiors.js?v=89';
 import { WeatherManager } from './weather.js?v=69';
 import { WaterManager } from './water.js?v=83';
-import { MultiplayerManager, PLAYER_COLORS } from './multiplayer.js?v=81';
+import { MultiplayerManager, PLAYER_COLORS } from './multiplayer.js?v=92';
 import { ProximityVoiceManager } from './voice.js?v=69';
 import { CountryBordersManager } from './borders.js?v=59';
 import { VehicleManager } from './vehicles.js?v=65';
@@ -31,7 +31,7 @@ import { SoundEngine } from './audio.js?v=73';
 import { ARCameraManager } from './ar-camera.js?v=59';
 import { WorldScanManager, SUPABASE_SETUP_SQL } from './scans.js?v=59';
 import { GraffitiManager, GRAFFITI_COLORS } from './graffiti.js?v=59';
-import { FpvDroneManager } from './drone.js?v=81';
+import { FpvDroneManager } from './drone.js?v=92';
 import { KingOfTheHillManager } from './koth.js?v=81';
 
 const Cesium = window.Cesium;
@@ -2835,10 +2835,15 @@ class WalkTheWorldApp {
       this.combat.update(dt, inputState, inVehicleOrBoat || inDrone || inBackpack3d || this.arCamera.isActive() || this.graffiti.isActive());
       if (inBackpack3d) {
         this.backpack3d.update(dt, this.player);
+        this.drone.updateIdleTrail();
       } else if (inDrone) {
+        this.drone.setTrailColor(this.multiplayer?.playerColor || '#38bdf8');
         this.drone.update(dt, inputState, this.player);
       } else if (!inVehicleOrBoat) {
         this.player.update(dt, inputState);
+        this.drone.updateIdleTrail();
+      } else {
+        this.drone.updateIdleTrail();
       }
       this.vehicles.update(dt, inputState, this.player);
       this.boats.update(dt, inputState, this.player);
@@ -2862,7 +2867,13 @@ class WalkTheWorldApp {
       this.overlays.update(this.player);
       this.borders.update();
       this.voice.update(dt, this.player);
-      this.multiplayer.update(dt, this.player, this.combat.getNetworkState(), this.voice.getVoiceNetworkState());
+      this.multiplayer.update(
+        dt,
+        this.player,
+        this.combat.getNetworkState(),
+        this.voice.getVoiceNetworkState(),
+        this.drone.getNetworkState()
+      );
       this.koth.update(dt, this.player, this.combat.isDead, inDrone);
 
       // Continuous realistic engine / outboard / drift / water-wake audio synthesis

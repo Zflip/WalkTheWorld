@@ -70,6 +70,198 @@ function makeDroneCyl(len, rTop, rBot, tx, ty, tz, colorCss) {
   });
 }
 
+/**
+ * Shared 3D 5-inch carbon-fiber FPV quadcopter primitive builder (used for BOTH local & remote players' drones!).
+ */
+export function createQuadcopterPrimitives(viewer, accentColorHex = '#eab308', scaleMult = 1.0) {
+  const s = scaleMult;
+  const carbon = '#181c22';
+  const alumRed = '#dc2626';
+  const lipo = accentColorHex || '#eab308';
+  const lens = '#0ea5e9';
+  const ledFront = '#22c55e';
+  const ledRear = '#ef4444';
+
+  const frameParts = [
+    // Central carbon-fiber top & bottom plates
+    makeDroneBox(0.11 * s, 0.28 * s, 0.018 * s, 0, 0, -0.025 * s, carbon),
+    makeDroneBox(0.10 * s, 0.24 * s, 0.014 * s, 0, 0,  0.032 * s, carbon),
+    // Red anodized aluminum standoffs
+    makeDroneCyl(0.056 * s, 0.008 * s, 0.008 * s, -0.04 * s,  0.10 * s, 0.004 * s, alumRed),
+    makeDroneCyl(0.056 * s, 0.008 * s, 0.008 * s,  0.04 * s,  0.10 * s, 0.004 * s, alumRed),
+    makeDroneCyl(0.056 * s, 0.008 * s, 0.008 * s, -0.04 * s, -0.10 * s, 0.004 * s, alumRed),
+    makeDroneCyl(0.056 * s, 0.008 * s, 0.008 * s,  0.04 * s, -0.10 * s, 0.004 * s, alumRed),
+    // 4 Carbon-fiber X-arms
+    makeDroneBox(0.034 * s, 0.44 * s, 0.016 * s, 0, 0, -0.024 * s, carbon, 0, 0,  Math.PI * 0.25),
+    makeDroneBox(0.034 * s, 0.44 * s, 0.016 * s, 0, 0, -0.024 * s, carbon, 0, 0, -Math.PI * 0.25),
+    // 4 Brushless Motor bells (2207 motors at arm tips)
+    makeDroneCyl(0.038 * s, 0.026 * s, 0.026 * s, -0.155 * s,  0.155 * s, 0.004 * s, alumRed),
+    makeDroneCyl(0.038 * s, 0.026 * s, 0.026 * s,  0.155 * s,  0.155 * s, 0.004 * s, alumRed),
+    makeDroneCyl(0.038 * s, 0.026 * s, 0.026 * s, -0.155 * s, -0.155 * s, 0.004 * s, alumRed),
+    makeDroneCyl(0.038 * s, 0.026 * s, 0.026 * s,  0.155 * s, -0.155 * s, 0.004 * s, alumRed),
+    // Top-mounted 6S LiPo battery pack (pilot-colored accent!) + black strap
+    makeDroneBox(0.072 * s, 0.145 * s, 0.056 * s, 0, -0.02 * s, 0.068 * s, lipo),
+    makeDroneBox(0.078 * s, 0.032 * s, 0.062 * s, 0, -0.02 * s, 0.068 * s, '#111827'),
+    // Tilted front FPV action camera + glowing lens
+    makeDroneBox(0.068 * s, 0.048 * s, 0.058 * s, 0, 0.115 * s, 0.066 * s, '#1f2937', -0.42, 0, 0),
+    makeDroneBox(0.034 * s, 0.022 * s, 0.034 * s, 0, 0.142 * s, 0.074 * s, lens, -0.42, 0, 0),
+    // Rear VTX lollipop antenna & bright orientation LEDs
+    makeDroneCyl(0.11 * s, 0.006 * s, 0.006 * s, 0, -0.155 * s, 0.065 * s, '#334155'),
+    makeDroneBox(0.08 * s, 0.014 * s, 0.014 * s, 0,  0.14 * s, -0.02 * s, ledFront),
+    makeDroneBox(0.08 * s, 0.014 * s, 0.014 * s, 0, -0.14 * s, -0.02 * s, ledRear),
+  ];
+
+  const safeOrigin = Cesium.Cartesian3.fromDegrees(0, 0, 0);
+  const framePrim = viewer.scene.primitives.add(
+    new Cesium.Primitive({
+      geometryInstances: frameParts,
+      appearance: new Cesium.PerInstanceColorAppearance({ translucent: false, closed: true }),
+      modelMatrix: Cesium.Transforms.eastNorthUpToFixedFrame(safeOrigin),
+      shadows: Cesium.ShadowMode.DISABLED,
+      allowPicking: false,
+      asynchronous: false,
+      show: false,
+    })
+  );
+
+  // Translucent high-RPM spinning 5-inch prop discs
+  const propColor = 'rgba(186, 230, 253, 0.44)';
+  const propParts = [
+    makeDroneCyl(0.006 * s, 0.115 * s, 0.115 * s, -0.155 * s,  0.155 * s, 0.028 * s, propColor),
+    makeDroneCyl(0.006 * s, 0.115 * s, 0.115 * s,  0.155 * s,  0.155 * s, 0.028 * s, propColor),
+    makeDroneCyl(0.006 * s, 0.115 * s, 0.115 * s, -0.155 * s, -0.155 * s, 0.028 * s, propColor),
+    makeDroneCyl(0.006 * s, 0.115 * s, 0.115 * s,  0.155 * s, -0.155 * s, 0.028 * s, propColor),
+  ];
+  const propsPrim = viewer.scene.primitives.add(
+    new Cesium.Primitive({
+      geometryInstances: propParts,
+      appearance: new Cesium.PerInstanceColorAppearance({ translucent: true, closed: false }),
+      modelMatrix: Cesium.Transforms.eastNorthUpToFixedFrame(safeOrigin),
+      shadows: Cesium.ShadowMode.DISABLED,
+      allowPicking: false,
+      asynchronous: false,
+      show: false,
+    })
+  );
+
+  return { framePrim, propsPrim };
+}
+
+/**
+ * Smooth GPU-batched 4-stage fading 3D smoke/vapor sky trail behind any FPV drone (local or remote!).
+ * Uses a single Cesium.PolylineCollection with zero per-frame primitive recreation!
+ */
+export class DroneTrailRenderer {
+  constructor(viewer, colorHex = '#38bdf8', maxPoints = 56) {
+    this.viewer = viewer;
+    this.maxPoints = maxPoints;
+    this.points = []; // Array<{ pos: Cesium.Cartesian3, ts: number }>
+    this._colorHex = colorHex || '#38bdf8';
+    this._lastSampleMs = 0;
+    this._collection = viewer.scene.primitives.add(new Cesium.PolylineCollection());
+    this._segments = []; // 4 fading tail-to-head segments (soft translucent tail -> bright glowing head!)
+
+    const segSpecs = [
+      { width: 3.5, alpha: 0.18, glow: 0.25 },
+      { width: 5.0, alpha: 0.38, glow: 0.30 },
+      { width: 6.5, alpha: 0.62, glow: 0.35 },
+      { width: 8.0, alpha: 0.88, glow: 0.40 },
+    ];
+    for (const sp of segSpecs) {
+      const col = Cesium.Color.fromCssColorString(this._colorHex).withAlpha(sp.alpha);
+      const pl = this._collection.add({
+        positions: [],
+        width: sp.width,
+        show: false,
+        material: Cesium.Material.fromType('PolylineGlow', {
+          glowPower: sp.glow,
+          color: col,
+        }),
+      });
+      this._segments.push({ pl, alpha: sp.alpha, glow: sp.glow });
+    }
+  }
+
+  setColor(colorHex) {
+    if (!colorHex || colorHex === this._colorHex) return;
+    this._colorHex = colorHex;
+    for (const seg of this._segments) {
+      seg.pl.material.uniforms.color = Cesium.Color.fromCssColorString(this._colorHex).withAlpha(seg.alpha);
+    }
+  }
+
+  pushPoint(worldCartesian, nowMs = performance.now()) {
+    if (!worldCartesian) return;
+    const n = this.points.length;
+    if (n > 0) {
+      const last = this.points[n - 1].pos;
+      const dist = Cesium.Cartesian3.distance(last, worldCartesian);
+      // If drone teleported/reset > 80 m in one tick, start a fresh trail cleanly
+      if (dist > 80) {
+        this.points.length = 0;
+      } else if (dist < 0.35 && nowMs - this._lastSampleMs < 85) {
+        // Still update the live head tip so trail stays connected seamlessly to the quadcopter tail!
+        Cesium.Cartesian3.clone(worldCartesian, this.points[n - 1].pos);
+        this.points[n - 1].ts = nowMs;
+        this._syncPolylines(nowMs);
+        return;
+      }
+    }
+    this._lastSampleMs = nowMs;
+    this.points.push({ pos: Cesium.Cartesian3.clone(worldCartesian), ts: nowMs });
+    if (this.points.length > this.maxPoints) {
+      this.points.shift();
+    }
+    this._syncPolylines(nowMs);
+  }
+
+  fadeStep(nowMs = performance.now()) {
+    if (this.points.length === 0) return;
+    this._syncPolylines(nowMs);
+  }
+
+  _syncPolylines(nowMs) {
+    // Expire trail points older than 6.5 seconds so trails drift away cleanly!
+    const cutoff = nowMs - 6500;
+    while (this.points.length > 0 && this.points[0].ts < cutoff) {
+      this.points.shift();
+    }
+    const n = this.points.length;
+    if (n < 2) {
+      for (const seg of this._segments) seg.pl.show = false;
+      return;
+    }
+
+    const segCount = this._segments.length;
+    for (let s = 0; s < segCount; s++) {
+      const i0 = Math.floor((s / segCount) * (n - 1));
+      const i1 = s === segCount - 1 ? n - 1 : Math.floor(((s + 1) / segCount) * (n - 1));
+      if (i1 - i0 < 1) {
+        this._segments[s].pl.show = false;
+        continue;
+      }
+      const pts = [];
+      for (let k = i0; k <= i1; k++) pts.push(this.points[k].pos);
+      this._segments[s].pl.positions = pts;
+      this._segments[s].pl.show = true;
+    }
+  }
+
+  clear() {
+    this.points.length = 0;
+    for (const seg of this._segments) seg.pl.show = false;
+  }
+
+  destroy() {
+    this.clear();
+    if (this._collection && !this._collection.isDestroyed()) {
+      this.viewer.scene.primitives.remove(this._collection);
+    }
+    this._collection = null;
+    this._segments = [];
+  }
+}
+
 export class FpvDroneManager {
   constructor(viewer, world, audio = null, callbacks = {}) {
     this.viewer = viewer;
@@ -120,11 +312,14 @@ export class FpvDroneManager {
     this.isRadioThrottleMode = false; // Auto-detected uncentered throttle (RadioMaster / TBS / BetaFPV)
     this._prevGpButtons = [];
 
-    // 3D Quadcopter primitives
+    // 3D Quadcopter primitives + live glowing 3D vapor sky trail
     this.framePrim = null;
     this.propsPrim = null;
     this.primitives = [];
     this._buildQuadcopterMesh();
+    this.trail = new DroneTrailRenderer(this.viewer, '#38bdf8', 60);
+    this._worldPosScratch = new Cesium.Cartesian3();
+    this._cartoScratch = new Cesium.Cartographic();
 
     // Reusable scratch objects
     this._rotMat = new Cesium.Matrix3();
@@ -169,77 +364,14 @@ export class FpvDroneManager {
   }
 
   _buildQuadcopterMesh() {
-    const carbon = '#181c22';
-    const alumRed = '#dc2626';
-    const lipo = '#eab308';
-    const lens = '#0ea5e9';
-    const ledFront = '#22c55e';
-    const ledRear = '#ef4444';
+    const { framePrim, propsPrim } = createQuadcopterPrimitives(this.viewer, '#eab308', 1.0);
+    this.framePrim = framePrim;
+    this.propsPrim = propsPrim;
+    this.primitives.push(this.framePrim, this.propsPrim);
+  }
 
-    // Scaled slightly (1.45x real 5" frame) so it reads crisply in 3P chase & beside the pilot
-    const frameParts = [
-      // Central carbon-fiber top & bottom plates
-      makeDroneBox(0.11, 0.28, 0.018, 0, 0, -0.025, carbon),
-      makeDroneBox(0.10, 0.24, 0.014, 0, 0,  0.032, carbon),
-      // Red anodized aluminum standoffs
-      makeDroneCyl(0.056, 0.008, 0.008, -0.04,  0.10, 0.004, alumRed),
-      makeDroneCyl(0.056, 0.008, 0.008,  0.04,  0.10, 0.004, alumRed),
-      makeDroneCyl(0.056, 0.008, 0.008, -0.04, -0.10, 0.004, alumRed),
-      makeDroneCyl(0.056, 0.008, 0.008,  0.04, -0.10, 0.004, alumRed),
-      // 4 Carbon-fiber X-arms
-      makeDroneBox(0.034, 0.44, 0.016, 0, 0, -0.024, carbon, 0, 0,  Math.PI * 0.25),
-      makeDroneBox(0.034, 0.44, 0.016, 0, 0, -0.024, carbon, 0, 0, -Math.PI * 0.25),
-      // 4 Brushless Motor bells (2207 motors at arm tips)
-      makeDroneCyl(0.038, 0.026, 0.026, -0.155,  0.155, 0.004, alumRed),
-      makeDroneCyl(0.038, 0.026, 0.026,  0.155,  0.155, 0.004, alumRed),
-      makeDroneCyl(0.038, 0.026, 0.026, -0.155, -0.155, 0.004, alumRed),
-      makeDroneCyl(0.038, 0.026, 0.026,  0.155, -0.155, 0.004, alumRed),
-      // Top-mounted 6S LiPo battery pack + black strap
-      makeDroneBox(0.072, 0.145, 0.056, 0, -0.02, 0.068, lipo),
-      makeDroneBox(0.078, 0.032, 0.062, 0, -0.02, 0.068, '#111827'),
-      // Tilted front FPV action camera + glowing lens
-      makeDroneBox(0.068, 0.048, 0.058, 0, 0.115, 0.066, '#1f2937', -0.42, 0, 0),
-      makeDroneBox(0.034, 0.022, 0.034, 0, 0.142, 0.074, lens, -0.42, 0, 0),
-      // Rear VTX lollipop antenna & bright orientation LEDs
-      makeDroneCyl(0.11, 0.006, 0.006, 0, -0.155, 0.065, '#334155'),
-      makeDroneBox(0.08, 0.014, 0.014, 0,  0.14, -0.02, ledFront),
-      makeDroneBox(0.08, 0.014, 0.014, 0, -0.14, -0.02, ledRear),
-    ];
-
-    const safeOrigin = Cesium.Cartesian3.fromDegrees(0, 0, 0);
-    this.framePrim = this.viewer.scene.primitives.add(
-      new Cesium.Primitive({
-        geometryInstances: frameParts,
-        appearance: new Cesium.PerInstanceColorAppearance({ translucent: false, closed: true }),
-        modelMatrix: Cesium.Transforms.eastNorthUpToFixedFrame(safeOrigin),
-        shadows: Cesium.ShadowMode.DISABLED,
-        allowPicking: false,
-        asynchronous: false,
-        show: false,
-      })
-    );
-    this.primitives.push(this.framePrim);
-
-    // Translucent high-RPM spinning 5-inch prop discs
-    const propColor = 'rgba(186, 230, 253, 0.42)';
-    const propParts = [
-      makeDroneCyl(0.006, 0.115, 0.115, -0.155,  0.155, 0.028, propColor),
-      makeDroneCyl(0.006, 0.115, 0.115,  0.155,  0.155, 0.028, propColor),
-      makeDroneCyl(0.006, 0.115, 0.115, -0.155, -0.155, 0.028, propColor),
-      makeDroneCyl(0.006, 0.115, 0.115,  0.155, -0.155, 0.028, propColor),
-    ];
-    this.propsPrim = this.viewer.scene.primitives.add(
-      new Cesium.Primitive({
-        geometryInstances: propParts,
-        appearance: new Cesium.PerInstanceColorAppearance({ translucent: true, closed: false }),
-        modelMatrix: Cesium.Transforms.eastNorthUpToFixedFrame(safeOrigin),
-        shadows: Cesium.ShadowMode.DISABLED,
-        allowPicking: false,
-        asynchronous: false,
-        show: false,
-      })
-    );
-    this.primitives.push(this.propsPrim);
+  setTrailColor(colorHex) {
+    this.trail?.setColor(colorHex || '#38bdf8');
   }
 
   isActive() {
@@ -287,6 +419,7 @@ export class FpvDroneManager {
     // Quaternion yaw: +Y nose aligned to headingRad (clockwise from +Y North = -headingRad around +Z)
     Cesium.Quaternion.fromAxisAngle(Cesium.Cartesian3.UNIT_Z, -headingRad, this.attitude);
 
+    this.trail?.clear();
     this.active = true;
     this._syncVisibility();
     // Immediately render standing visible pilot wearing FPV Goggles & holding FPV Controller!
@@ -584,12 +717,47 @@ export class FpvDroneManager {
     // Realistic slow 6S LiPo voltage sag & drain (auto-recharges on reset!)
     this.batteryV = Math.max(21.0, this.batteryV - safeDt * (0.004 + this.throttle01 * 0.018));
 
-    // 5. Update 3D Quadcopter visual transform, FPV Camera & Brushless Motor Audio!
+    // 5. Update 3D Quadcopter visual transform, live sky trail, FPV Camera & Brushless Motor Audio!
     this._syncQuadVisuals(rotMat);
+    const droneWorldPos = this._localToWorld(this.posX, this.posY, this.posZ);
+    this.trail?.pushPoint(droneWorldPos);
     this._applyFpvCamera(rotMat);
 
     const speedKmh = Math.hypot(this.velX, this.velY, this.velZ) * 3.6;
     this.audio?.updateFpvDroneAudio(true, this.throttle01, speedKmh, this.propwash);
+  }
+
+  /**
+   * Fade out residual local drone trail cleanly after landing.
+   */
+  updateIdleTrail() {
+    if (!this.active) {
+      this.trail?.fadeStep();
+    }
+  }
+
+  /**
+   * Compact network state broadcast over multiplayer so other players see your 3D drone & sky trail in real time!
+   */
+  getNetworkState() {
+    if (!this.active) return null;
+    Cesium.Matrix4.multiplyByPoint(
+      this.homeEnu,
+      new Cesium.Cartesian3(this.posX, this.posY, this.posZ),
+      this._worldPosScratch
+    );
+    const carto = Cesium.Cartographic.fromCartesian(this._worldPosScratch, undefined, this._cartoScratch);
+    if (!carto) return null;
+    return {
+      active: true,
+      lat: Cesium.Math.toDegrees(carto.latitude),
+      lon: Cesium.Math.toDegrees(carto.longitude),
+      alt: carto.height,
+      qx: this.attitude.x,
+      qy: this.attitude.y,
+      qz: this.attitude.z,
+      qw: this.attitude.w,
+    };
   }
 
   _localToWorld(lx, ly, lz) {

@@ -13,7 +13,8 @@
  */
 
 import { HumanAvatar } from './avatar.js?v=81';
-import { formatLength } from './config.js?v=59';
+import { formatLength } from './config.js?v=91';
+import { createQuadcopterPrimitives, DroneTrailRenderer } from './drone.js?v=92';
 
 const Cesium = window.Cesium;
 
@@ -312,6 +313,11 @@ export class MultiplayerManager {
     this._scratchLabelPos = new Cesium.Cartesian3();
     this._scratchUp = new Cesium.Cartesian3();
     this._scratchFwd = new Cesium.Cartesian3();
+    this._scratchDronePos = new Cesium.Cartesian3();
+    this._scratchDroneEnu = new Cesium.Matrix4();
+    this._scratchDroneRot3 = new Cesium.Matrix3();
+    this._scratchDroneLocal = new Cesium.Matrix4();
+    this._scratchDroneWorld = new Cesium.Matrix4();
 
     this.client = new MiniMqttClient({
       onConnect: () => this._handleConnected(),
@@ -728,6 +734,22 @@ export class MultiplayerManager {
     const picture = typeof data.pic === 'string' && /^https?:\/\//i.test(data.pic) ? data.pic.slice(0, 260) : '';
     const name = typeof data.n === 'string' && data.n.trim() ? data.n.trim().slice(0, 20) : 'Explorer';
     const color = typeof data.c === 'string' && /^#[0-9a-f]{6}$/i.test(data.c) ? data.c : '#2563eb';
+    const rawDr = data.dr && Number.isFinite(data.dr.la) && Number.isFinite(data.dr.lo) ? data.dr : null;
+    const droneActive = Boolean(rawDr);
+    const dLatRad = rawDr ? Cesium.Math.toRadians(Cesium.Math.clamp(rawDr.la, -89.9999, 89.9999)) : 0;
+    const dLonRad = rawDr ? Cesium.Math.toRadians(rawDr.lo) : 0;
+    const dAlt = rawDr && Number.isFinite(rawDr.h) ? rawDr.h : 0;
+    const dQuat = rawDr && Number.isFinite(rawDr.qw)
+      ? Cesium.Quaternion.normalize(
+          new Cesium.Quaternion(
+            Number(rawDr.qx) || 0,
+            Number(rawDr.qy) || 0,
+            Number(rawDr.qz) || 0,
+            Number(rawDr.qw)
+          ),
+          new Cesium.Quaternion()
+        )
+      : new Cesium.Quaternion(0, 0, 0, 1);
 
     let remote = this.remotes.get(data.id);
     if (!remote) {
@@ -794,6 +816,20 @@ export class MultiplayerManager {
         tCrouch: crouch,
         tScale: scale,
         tSwimBlend: swimBlend,
+        // Remote FPV drone 3D model, attitude & sky trail state
+        droneActive,
+        droneLatRad: dLatRad,
+        droneLonRad: dLonRad,
+        droneAlt: dAlt,
+        droneQuat: Cesium.Quaternion.clone(dQuat),
+        tDroneLatRad: dLatRad,
+        tDroneLonRad: dLonRad,
+        tDroneAlt: dAlt,
+        tDroneQuat: Cesium.Quaternion.clone(dQuat),
+        droneFramePrim: null,
+        dronePropsPrim: null,
+        droneLabel: null,
+        droneTrail: null,
         lastSeenMs: now,
       };
       this.remotes.set(data.id, remote);
@@ -811,6 +847,7 @@ export class MultiplayerManager {
         });
         remote.avatar.setVisible(true);
         if (picture) remote.avatar.setFacePhoto(picture);
+        remote.droneTrail?.setColor(color);
       } else if (picture && remote.picture !== picture) {
         remote.avatar.setFacePhoto(picture);
       }
@@ -844,13 +881,56 @@ export class MultiplayerManager {
       remote.voiceEnabled = voiceEnabled;
       remote.speaking = speaking;
 
+      // Update remote FPV drone target pose (snapping cleanly on fresh launch or > 250 m reset)
+      if (droneActive) {
+        const wasActive = Boolean(remote.droneActive);
+        const jumpM = wasActive
+          ? Math.hypot(
+              (dLatRad - remote.droneLatRad) * 6371000,
+              (dLonRad - remote.droneLonRad) * 6371000 * Math.cos(dLatRad),
+              dAlt - remote.droneAlt
+            )
+          : Infinity;
+        if (!wasActive || jumpM > 250) {
+          remote.droneLatRad = dLatRad;
+          remote.droneLonRad = dLonRad;
+          remote.droneAlt = dAlt;
+          Cesium.Quaternion.clone(dQuat, remote.droneQuat);
+          remote.droneTrail?.clear();
+        }
+        remote.tDroneLatRad = dLatRad;
+        remote.tDroneLonRad = dLonRad;
+        remote.tDroneAlt = dAlt;
+        Cesium.Quaternion.clone(dQuat, remote.tDroneQuat);
+      }
+      remote.droneActive = droneActive;
+
       if (metaChanged) this._notifyChange();
     }
+  }
+
+  _destroyRemoteDrone(remote) {
+    const scene = this.viewer.scene;
+    if (remote.droneFramePrim && !remote.droneFramePrim.isDestroyed()) {
+      scene.primitives.remove(remote.droneFramePrim);
+    }
+    if (remote.dronePropsPrim && !remote.dronePropsPrim.isDestroyed()) {
+      scene.primitives.remove(remote.dronePropsPrim);
+    }
+    if (remote.droneLabel) {
+      this.labelCollection.remove(remote.droneLabel);
+    }
+    remote.droneTrail?.destroy();
+    remote.droneFramePrim = null;
+    remote.dronePropsPrim = null;
+    remote.droneLabel = null;
+    remote.droneTrail = null;
   }
 
   _removeRemote(id) {
     const remote = this.remotes.get(id);
     if (!remote) return;
+    this._destroyRemoteDrone(remote);
     remote.avatar.destroy();
     if (remote.label) {
       this.labelCollection.remove(remote.label);
@@ -861,6 +941,7 @@ export class MultiplayerManager {
 
   _clearAllRemotes() {
     for (const remote of this.remotes.values()) {
+      this._destroyRemoteDrone(remote);
       remote.avatar.destroy();
       if (remote.label) {
         this.labelCollection.remove(remote.label);
@@ -871,14 +952,14 @@ export class MultiplayerManager {
 
   /**
    * Called every animation frame from app.js:
-   *  - Broadcasts local player state (8 Hz moving, 1 Hz idle)
-   *  - Smoothly interpolates & animates all remote 3D avatars + nametags
+   *  - Broadcasts local player state (8 Hz moving, 15 Hz flying FPV drone, 1 Hz idle)
+   *  - Smoothly interpolates & animates all remote 3D avatars, remote FPV drones + sky trails + nametags
    *  - Cleans up timed-out peers
    */
-  update(dt, player, combatState = null, voiceState = null) {
+  update(dt, player, combatState = null, voiceState = null, droneState = null) {
     const safeDt = Math.min(dt, 0.05);
 
-    // 1. Broadcast local player state (including live combat pose, HP, swimming & voice status!)
+    // 1. Broadcast local player state (including live combat pose, HP, swimming, voice & live 3D FPV drone!)
     if (this.client.connected && player) {
       this._sendTimer += safeDt;
       const latDeg = Cesium.Math.toDegrees(player.latRad);
@@ -894,9 +975,21 @@ export class MultiplayerManager {
       const vc = voiceState?.voiceEnabled ? 1 : 0;
       const sp = voiceState?.speaking ? 1 : 0;
       const pic = this.playerPicture || '';
-      const sig = `${latDeg.toFixed(6)},${lonDeg.toFixed(6)},${Math.round(player.feetHeight * 10)},${fwd.x.toFixed(2)},${fwd.y.toFixed(2)},${player.scale.toFixed(2)},${player.crouchAmount.toFixed(2)},${hp},${ca},${w},${mf},${sw},${vc},${sp},${pic ? 1 : 0}`;
+      const dr = droneState?.active
+        ? {
+            la: Number(droneState.lat.toFixed(6)),
+            lo: Number(droneState.lon.toFixed(6)),
+            h: Number(droneState.alt.toFixed(2)),
+            qx: Number(droneState.qx.toFixed(3)),
+            qy: Number(droneState.qy.toFixed(3)),
+            qz: Number(droneState.qz.toFixed(3)),
+            qw: Number(droneState.qw.toFixed(3)),
+          }
+        : undefined;
+      const drSig = dr ? `${dr.la},${dr.lo},${dr.h},${dr.qx},${dr.qy},${dr.qz}` : '';
+      const sig = `${latDeg.toFixed(6)},${lonDeg.toFixed(6)},${Math.round(player.feetHeight * 10)},${fwd.x.toFixed(2)},${fwd.y.toFixed(2)},${player.scale.toFixed(2)},${player.crouchAmount.toFixed(2)},${hp},${ca},${w},${mf},${sw},${vc},${sp},${pic ? 1 : 0},${drSig}`;
       const moved = sig !== this._lastSentSig;
-      const interval = (ca || mf) ? 0.08 : moved ? 0.125 : 1.0;
+      const interval = dr ? 0.065 : (ca || mf) ? 0.08 : moved ? 0.125 : 1.0;
 
       if (this._sendTimer >= interval) {
         this._sendTimer = 0;
@@ -924,6 +1017,7 @@ export class MultiplayerManager {
           sw,
           vc,
           sp,
+          dr,
         });
         this.client.publish(topic, msg);
       }
@@ -1031,8 +1125,78 @@ export class MultiplayerManager {
           remote.scale,
           null,
           remoteSwim,
-          remoteCombat
+          remoteCombat,
+          remote.droneActive ? { type: 'fpv_pilot', u: 1.0 } : null
         );
+
+        // Render & smoothly interpolate this remote player's live 3D FPV Drone + glowing sky trail!
+        if (remote.droneActive) {
+          if (!remote.droneFramePrim) {
+            const { framePrim, propsPrim } = createQuadcopterPrimitives(this.viewer, remote.color, 1.35);
+            remote.droneFramePrim = framePrim;
+            remote.dronePropsPrim = propsPrim;
+            remote.droneTrail = new DroneTrailRenderer(this.viewer, remote.color, 60);
+            remote.droneLabel = this.labelCollection.add({
+              position: Cesium.Cartesian3.fromRadians(remote.droneLonRad, remote.droneLatRad, remote.droneAlt + 0.65),
+              text: `🛸 ${remote.name}`,
+              font: '600 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+              fillColor: Cesium.Color.fromCssColorString('#e0f2fe'),
+              outlineColor: Cesium.Color.BLACK,
+              outlineWidth: 2,
+              style: Cesium.LabelStyle.FILL_AND_OUTLINE,
+              showBackground: true,
+              backgroundColor: Cesium.Color.fromCssColorString('rgba(11, 16, 28, 0.72)'),
+              backgroundPadding: new Cesium.Cartesian2(6, 3),
+              horizontalOrigin: Cesium.HorizontalOrigin.CENTER,
+              verticalOrigin: Cesium.VerticalOrigin.BOTTOM,
+              pixelOffset: new Cesium.Cartesian2(0, -6),
+              disableDepthTestDistance: 12000,
+              distanceDisplayCondition: new Cesium.DistanceDisplayCondition(0, 2500),
+            });
+          }
+          const dBlend = Math.min(1, safeDt * 14);
+          remote.droneLatRad = Cesium.Math.lerp(remote.droneLatRad, remote.tDroneLatRad, dBlend);
+          let ddLon = remote.tDroneLonRad - remote.droneLonRad;
+          if (ddLon > Math.PI) ddLon -= Math.PI * 2;
+          if (ddLon < -Math.PI) ddLon += Math.PI * 2;
+          remote.droneLonRad += ddLon * dBlend;
+          remote.droneAlt = Cesium.Math.lerp(remote.droneAlt, remote.tDroneAlt, dBlend);
+          Cesium.Quaternion.slerp(remote.droneQuat, remote.tDroneQuat, dBlend, remote.droneQuat);
+
+          Cesium.Cartesian3.fromRadians(
+            remote.droneLonRad,
+            remote.droneLatRad,
+            remote.droneAlt,
+            undefined,
+            this._scratchDronePos
+          );
+          Cesium.Transforms.eastNorthUpToFixedFrame(this._scratchDronePos, undefined, this._scratchDroneEnu);
+          Cesium.Matrix3.fromQuaternion(remote.droneQuat, this._scratchDroneRot3);
+          Cesium.Matrix4.fromRotationTranslation(this._scratchDroneRot3, Cesium.Cartesian3.ZERO, this._scratchDroneLocal);
+          Cesium.Matrix4.multiply(this._scratchDroneEnu, this._scratchDroneLocal, this._scratchDroneWorld);
+
+          remote.droneFramePrim.show = true;
+          remote.dronePropsPrim.show = true;
+          Cesium.Matrix4.clone(this._scratchDroneWorld, remote.droneFramePrim.modelMatrix);
+          Cesium.Matrix4.clone(this._scratchDroneWorld, remote.dronePropsPrim.modelMatrix);
+
+          if (remote.droneLabel) {
+            remote.droneLabel.show = true;
+            remote.droneLabel.position = new Cesium.Cartesian3(
+              this._scratchDronePos.x + this._scratchUp.x * 0.65,
+              this._scratchDronePos.y + this._scratchUp.y * 0.65,
+              this._scratchDronePos.z + this._scratchUp.z * 0.65
+            );
+            const dTag = `🛸 ${remote.name}`;
+            if (remote.droneLabel.text !== dTag) remote.droneLabel.text = dTag;
+          }
+          remote.droneTrail?.pushPoint(this._scratchDronePos, now);
+        } else {
+          if (remote.droneFramePrim) remote.droneFramePrim.show = false;
+          if (remote.dronePropsPrim) remote.dronePropsPrim.show = false;
+          if (remote.droneLabel) remote.droneLabel.show = false;
+          remote.droneTrail?.fadeStep(now);
+        }
 
         // Update floating nametag above remote player's head (shows live HP when damaged!)
         const headOffset = (2.15 - remote.crouch * 0.35) * remote.scale;
