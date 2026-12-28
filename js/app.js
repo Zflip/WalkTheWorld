@@ -26,7 +26,7 @@ import { CountryBordersManager } from './borders.js?v=59';
 import { VehicleManager } from './vehicles.js?v=65';
 import { BoatManager } from './boats.js?v=59';
 import { CombatManager } from './combat.js?v=69';
-import { PlanetaryOverlaysManager } from './overlays.js?v=83';
+import { PlanetaryOverlaysManager } from './overlays.js?v=88';
 import { SoundEngine } from './audio.js?v=73';
 import { ARCameraManager } from './ar-camera.js?v=59';
 import { WorldScanManager, SUPABASE_SETUP_SQL } from './scans.js?v=59';
@@ -44,12 +44,7 @@ class WalkTheWorldApp {
     this.avatar = new HumanAvatar(this.world.viewer);
     this.weather = new WeatherManager(this.world.viewer, this.world);
     this.water = new WaterManager(this.world.viewer, this.world, this.weather);
-    this.overlays = new PlanetaryOverlaysManager(this.world.viewer, this.world, {
-      onSyncGrayChunks: (latDeg, lonDeg, chunkDeg) =>
-        this.multiplayer?.syncGrayZoneChunksAround(latDeg, lonDeg, chunkDeg),
-      onPublishGrayChunk: (chunkKey, rle, count) =>
-        this.multiplayer?.publishGrayZoneChunk(chunkKey, rle, count),
-    });
+    this.overlays = new PlanetaryOverlaysManager(this.world.viewer, this.world);
     this.player = new PlayerController(this.world, this.avatar, this.water, this.audio);
     this.backpack3d = new Backpack3DManager(this.world.viewer, this.audio, {
       onSelectItem: (itemId) => this._handleBackpackItemSelect(itemId),

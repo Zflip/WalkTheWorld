@@ -481,8 +481,8 @@ export class PlanetaryOverlaysManager {
     this._obbNorth = new Cesium.Cartesian3();
     this._obbUp = new Cesium.Cartesian3();
 
-    // Persistent Local + Shared Global MQTT Refined Gray Zone Chunk Memory!
-    // Map<chunkKey "cLat_cLon", { cLat, cLon, cells: Uint8Array(4096), fresh: Uint8Array(4096), refinedCount, dirtyCells, lastPubMs, updatedAt }>
+    // Dynamic/local grayzone generation & chunk persistence disabled by user request:
+    // ONLY static global Gray Zones are shown, and ONLY when player height >= 10 km.
     this._gzChunks = new Map();
     this._localCacheDirty = false;
     this._lastLocalSaveMs = 0;
@@ -490,9 +490,6 @@ export class PlanetaryOverlaysManager {
     this._lastChunkSyncLon = 999;
     this._sharedRxCount = 0;
     this._sharedTxCount = 0;
-    this._loadLocalChunkCache();
-    window.addEventListener('pagehide', () => this._flushChunkPersistence(true));
-    window.addEventListener('beforeunload', () => this._flushChunkPersistence(true));
 
     // Optional live tile diagnostic HUD (?tileDebug=1) for inspecting exact Cesium 3D vs 2D tile metrics in-game
     const qs = new URLSearchParams(window.location.search);
@@ -768,11 +765,8 @@ export class PlanetaryOverlaysManager {
   setGrayZonesEnabled(enabled) {
     this.grayZonesEnabled = Boolean(enabled);
     const shader = this.world?.tilesetShader;
-    if (this.grayZonesEnabled && shader && !this._grayGlobalUploaded) {
-      this._uploadGlobalGraySdf(shader);
-    }
-    if (shader) {
-      shader.setUniform('u_gzEnabled', this.grayZonesEnabled ? 1.0 : 0.0);
+    if (shader && !this.grayZonesEnabled) {
+      shader.setUniform('u_gzEnabled', 0.0);
     }
   }
 
@@ -1824,10 +1818,13 @@ export class PlanetaryOverlaysManager {
     const camCarto = this.viewer.camera.positionCartographic;
     const camAltM = camCarto ? camCarto.height : 5.0;
 
-    // 1. Eagerly load 500 m NASA Black Marble textures whenever high up OR Gray Zones are enabled!
+    // 1. Eagerly load 500 m NASA Black Marble textures only when high up (>= 45 km for night lights,
+    //    or >= 10 km when Gray Zones are enabled).
     const pScaleNow = player ? player.scale : 1.0;
     const playerHeightM = pScaleNow * 1.8;
-    if (playerHeightM > 45000 || camAltM > 50000 || this.grayZonesEnabled) {
+    const showGrayAtScale = this.grayZonesEnabled && playerHeightM >= 10000;
+
+    if (playerHeightM > 45000 || camAltM > 50000 || showGrayAtScale) {
       this._ensureNightLightsTextures(shader);
     }
 
@@ -1839,7 +1836,7 @@ export class PlanetaryOverlaysManager {
     this._nlParamsScratch.z = this._nightGlobalReady ? 1.0 : 0.0;
     shader.setUniform('u_nlParams', this._nlParamsScratch);
 
-    if (nlAlpha > 0.005 || this.grayZonesEnabled) {
+    if (nlAlpha > 0.005 || showGrayAtScale) {
       this._maybeUpdateNightDetailPatch(shader, camAltM);
       if (nlAlpha > 0.005) {
         const sf = this.world?.sunFixedDir || { x: 1, y: 0, z: 0 };
@@ -1850,51 +1847,20 @@ export class PlanetaryOverlaysManager {
       }
     }
 
-    // 2. Ground-Draped Gray Zones — DISABLED at smaller scales (< 2.2 km alt or player scale < 45)
-    //    so street-level exploration stays 100% clean while global/regional scale shows strict 3D-verified zones!
-    const pScale = player ? player.scale : 1.0;
-    const showGrayAtScale = this.grayZonesEnabled && camAltM >= 2200 && pScale >= 45;
-
-    if (this.grayZonesEnabled) {
+    // 2. Static Global Gray Zones ONLY — ALL dynamic/local grayzone generation is permanently stopped,
+    //    and ALL grayzones disappear completely once player height is under 10 km!
+    shader.setUniform('u_gzHasLocal', 0.0);
+    if (showGrayAtScale) {
       this._ensureWaterMaskTexture(shader);
       if (!this._grayGlobalUploaded) {
         this._uploadGlobalGraySdf(shader);
       }
-    }
-    shader.setUniform('u_gzEnabled', showGrayAtScale ? 1.0 : 0.0);
-
-    if (showGrayAtScale && camCarto) {
-      this._maybeUpdateGrayLocalSdf(shader, camAltM, camCarto);
-
-      const useLocalTangent = camAltM < 30000 ? 1.0 : 0.0;
-      const fillT = Cesium.Math.clamp((camAltM - 2200) / 2600, 0, 1);
-      const fillAlpha = fillT * fillT * (3 - 2 * fillT) * 0.50;
-
-      this._localParamsScratch.z = useLocalTangent;
+      const fillT = Cesium.Math.clamp((playerHeightM - 10000) / 4000, 0, 1);
+      const fillAlpha = (0.25 + 0.75 * (fillT * fillT * (3 - 2 * fillT))) * 0.50;
+      this._localParamsScratch.z = 0.0;
       this._localParamsScratch.w = fillAlpha;
       shader.setUniform('u_gzLocalParams', this._localParamsScratch);
-
-      if (this._tileDebugEnabled && camCarto) {
-        this._updateTileDebugOverlay(
-          Cesium.Math.toDegrees(camCarto.latitude),
-          Cesium.Math.toDegrees(camCarto.longitude),
-          camAltM
-        );
-      }
-
-      if (useLocalTangent > 0.5) {
-        const camPos = this.viewer.camera.positionWC;
-        Cesium.Transforms.eastNorthUpToFixedFrame(camPos, Cesium.Ellipsoid.WGS84, this._enuScratch);
-        Cesium.Matrix4.getColumn(this._enuScratch, 0, this._eastScratch);
-        Cesium.Matrix4.getColumn(this._enuScratch, 1, this._northScratch);
-        this._camOriginScratch.x = Cesium.Math.toDegrees(camCarto.latitude);
-        this._camOriginScratch.y = Cesium.Math.toDegrees(camCarto.longitude);
-        this._camOriginScratch.z = Math.max(0.2, Math.cos(camCarto.latitude));
-        this._camOriginScratch.w = 0.0;
-        shader.setUniform('u_gzCamOrigin', this._camOriginScratch);
-        shader.setUniform('u_gzCamEast', this._eastScratch);
-        shader.setUniform('u_gzCamNorth', this._northScratch);
-      }
     }
+    shader.setUniform('u_gzEnabled', showGrayAtScale ? 1.0 : 0.0);
   }
 }
