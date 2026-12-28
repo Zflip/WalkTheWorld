@@ -9,12 +9,12 @@ import {
   DEMO_ORIGIN,
   PRESET_LOCATIONS,
   STORAGE_KEYS,
-} from './config.js?v=70';
+} from './config.js?v=91';
 import { WorldManager } from './world.js?v=89';
 import { HumanAvatar } from './avatar.js?v=81';
 import { PlayerController } from './player.js?v=89';
 import { Backpack3DManager } from './backpack3d.js?v=90';
-import { InputController } from './controls.js?v=86';
+import { InputController } from './controls.js?v=91';
 import { GamepadManager } from './gamepad.js?v=74';
 import { GoogleAuthManager } from './auth.js?v=76';
 import { HouseInteriorManager, STORABLE_ITEMS_META } from './interiors.js?v=89';
@@ -455,6 +455,8 @@ class WalkTheWorldApp {
     this.selectQuality = document.getElementById('selectQuality');
     this.sliderFov = document.getElementById('sliderFov');
     this.elFovValue = document.getElementById('fovValueLabel');
+    this.sliderSensitivity = document.getElementById('sliderSensitivity');
+    this.elSensitivityValue = document.getElementById('sensitivityValueLabel');
     this.sliderCloudTransparency = document.getElementById('sliderCloudTransparency');
     this.elCloudTransparencyValue = document.getElementById('cloudTransparencyValueLabel');
     this.checkCloudPrecipColors = document.getElementById('checkCloudPrecipColors');
@@ -901,6 +903,13 @@ class WalkTheWorldApp {
       try { localStorage.setItem(STORAGE_KEYS.FOV, String(deg)); } catch {}
       this._saveAccountSettingsIfSignedIn();
     });
+    this.sliderSensitivity?.addEventListener('input', () => {
+      const val = Math.max(0.2, Math.min(3.0, parseFloat(this.sliderSensitivity.value) || 1.0));
+      if (this.elSensitivityValue) this.elSensitivityValue.textContent = `${val.toFixed(1)}×`;
+      this.input.setLookSensitivity(val);
+      try { localStorage.setItem(STORAGE_KEYS.LOOK_SENSITIVITY, val.toFixed(1)); } catch {}
+      this._saveAccountSettingsIfSignedIn();
+    });
     this.sliderCloudTransparency.addEventListener('input', () => {
       const pct = Math.max(0, Math.min(100, parseInt(this.sliderCloudTransparency.value, 10) || 0));
       this.elCloudTransparencyValue.textContent = `${pct}%`;
@@ -1042,6 +1051,12 @@ class WalkTheWorldApp {
       this.sliderFov.value = String(initFov);
       this.elFovValue.textContent = `${initFov}°`;
       if (Number.isFinite(savedFov)) this.world.setFov(initFov);
+
+      const savedSens = parseFloat(localStorage.getItem(STORAGE_KEYS.LOOK_SENSITIVITY));
+      const initSens = Number.isFinite(savedSens) ? Math.max(0.2, Math.min(3.0, savedSens)) : 1.0;
+      if (this.sliderSensitivity) this.sliderSensitivity.value = initSens.toFixed(1);
+      if (this.elSensitivityValue) this.elSensitivityValue.textContent = `${initSens.toFixed(1)}×`;
+      this.input.setLookSensitivity(initSens);
 
       const savedTransRaw = localStorage.getItem(STORAGE_KEYS.CLOUD_TRANSPARENCY);
       const savedTrans = savedTransRaw !== null ? parseInt(savedTransRaw, 10) : 60;
@@ -1725,6 +1740,7 @@ class WalkTheWorldApp {
       speedMultiplier: this.player?.speedMultiplier ?? 1.0,
       quality: this.world?.quality || 'auto',
       fovDeg: this.world?.getFovDeg() ?? 90,
+      lookSensitivity: this.input?.lookSensitivity ?? 1.0,
       cloudTransparencyPct: this.weather?.cloudTransparencyPct ?? 60,
       cloudPrecipColors: Boolean(this.weather?.showPrecipColors),
       countryBorders: Boolean(this.borders?.enabled),
@@ -1762,6 +1778,13 @@ class WalkTheWorldApp {
         if (this.sliderFov) this.sliderFov.value = String(deg);
         if (this.elFovValue) this.elFovValue.textContent = `${deg}°`;
         try { localStorage.setItem(STORAGE_KEYS.FOV, String(deg)); } catch {}
+      }
+      if (Number.isFinite(s.lookSensitivity)) {
+        const sens = Math.max(0.2, Math.min(3.0, Number(s.lookSensitivity)));
+        this.input.setLookSensitivity(sens);
+        if (this.sliderSensitivity) this.sliderSensitivity.value = sens.toFixed(1);
+        if (this.elSensitivityValue) this.elSensitivityValue.textContent = `${sens.toFixed(1)}×`;
+        try { localStorage.setItem(STORAGE_KEYS.LOOK_SENSITIVITY, sens.toFixed(1)); } catch {}
       }
       if (Number.isFinite(s.cloudTransparencyPct)) {
         const pct = Math.max(0, Math.min(100, Math.round(s.cloudTransparencyPct)));

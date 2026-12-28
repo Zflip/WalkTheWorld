@@ -20,6 +20,7 @@ export class InputController {
     this.mobileFireHeld = false;
 
     // Desktop mouse look
+    this.lookSensitivity = 1.0; // Multiplier (0.2x .. 3.0x) for mouse & touch look
     this.isPointerLocked = false;
     this._pointerLockTime = 0;
     this.isMouseDragging = false;
@@ -150,6 +151,11 @@ export class InputController {
   setForceTouch(force) {
     this.forceTouch = Boolean(force);
     this.refreshControlVisibility();
+  }
+
+  setLookSensitivity(mult) {
+    const v = parseFloat(mult);
+    this.lookSensitivity = Number.isFinite(v) ? Math.max(0.2, Math.min(3.0, v)) : 1.0;
   }
 
   setGraffitiMode(active, paintMode = true) {
@@ -406,7 +412,7 @@ export class InputController {
     window.addEventListener('mousemove', (e) => {
       if (this.paused) return;
 
-      const sensitivity = 0.0022;
+      const sensitivity = 0.0022 * this.lookSensitivity;
       if (this.isPointerLocked) {
         // Ignore the synthetic jump event Windows Chromium often fires right on lock
         if (performance.now() - this._pointerLockTime < 60) return;
@@ -416,11 +422,11 @@ export class InputController {
         // Filter out Chromium OS pointer-recenter spikes (> 120 px in a single event)
         if (Math.abs(dx) > 120 || Math.abs(dy) > 120) return;
 
-        const dYaw = Math.max(-0.22, Math.min(0.22, dx * sensitivity));
-        const dPitch = Math.max(-0.22, Math.min(0.22, -dy * sensitivity));
+        const dYaw = Math.max(-0.45, Math.min(0.45, dx * sensitivity));
+        const dPitch = Math.max(-0.45, Math.min(0.45, -dy * sensitivity));
         if (this.fpvDroneMode) {
-          this.fpvMouseRoll = Math.max(-1, Math.min(1, this.fpvMouseRoll + dx * 0.008));
-          this.fpvMousePitch = Math.max(-1, Math.min(1, this.fpvMousePitch - dy * 0.008));
+          this.fpvMouseRoll = Math.max(-1, Math.min(1, this.fpvMouseRoll + dx * 0.008 * this.lookSensitivity));
+          this.fpvMousePitch = Math.max(-1, Math.min(1, this.fpvMousePitch - dy * 0.008 * this.lookSensitivity));
         } else {
           this.callbacks.onLook?.(dYaw, dPitch);
         }
@@ -431,8 +437,8 @@ export class InputController {
         this.lastMouseY = e.clientY;
         if (Math.abs(dx) > 160 || Math.abs(dy) > 160) return;
         if (this.fpvDroneMode) {
-          this.fpvMouseRoll = Math.max(-1, Math.min(1, this.fpvMouseRoll + dx * 0.011));
-          this.fpvMousePitch = Math.max(-1, Math.min(1, this.fpvMousePitch - dy * 0.011));
+          this.fpvMouseRoll = Math.max(-1, Math.min(1, this.fpvMouseRoll + dx * 0.011 * this.lookSensitivity));
+          this.fpvMousePitch = Math.max(-1, Math.min(1, this.fpvMousePitch - dy * 0.011 * this.lookSensitivity));
         } else {
           this.callbacks.onLook?.(dx * sensitivity * 1.6, -dy * sensitivity * 1.6);
         }
@@ -563,7 +569,7 @@ export class InputController {
       this.lastLookX = e.clientX;
       this.lastLookY = e.clientY;
 
-      const touchSens = 0.0052;
+      const touchSens = 0.0052 * this.lookSensitivity;
       this.callbacks.onLook?.(dx * touchSens, -dy * touchSens);
     });
 

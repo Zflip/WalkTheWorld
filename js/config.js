@@ -77,6 +77,7 @@ export const STORAGE_KEYS = {
   LAST_MODE: 'walktheworld_last_mode',
   LAST_PLACE: 'walktheworld_last_place',
   FOV: 'walktheworld_fov_deg',
+  LOOK_SENSITIVITY: 'walktheworld_look_sensitivity',
   COUNTRY_BORDERS: 'walktheworld_country_borders',
   CLOUD_TRANSPARENCY: 'walktheworld_cloud_transparency_pct',
   CLOUD_PRECIP_COLORS: 'walktheworld_cloud_precip_colors',
