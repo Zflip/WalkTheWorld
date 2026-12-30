@@ -11,7 +11,7 @@
 
 import * as THREE from 'three';
 import { HUMAN, SIZE_LIMITS, formatLength, formatSpeedKmh } from './config.js';
-import { buildEnuBasis, transportOnGlobe } from './geo.js';
+import { buildEnuBasis, transportOnGlobe, WGS84_A } from './geo.js?v=3';
 
 export class PlayerControllerV2 {
   constructor(engine, avatar, mapData, water, audio = null) {
@@ -75,6 +75,8 @@ export class PlayerControllerV2 {
     this._groundProbeTimer = 0;
     this._landingTimer = 0;
     this._postLandingRefineUntil = 0;
+    this._scaleRefineUntil = 0;
+    this._lastValidGroundY = undefined;
     this._camPosScratch = new THREE.Vector3();
     this._camTargetScratch = new THREE.Vector3();
     this._rayOrigin = new THREE.Vector3();
@@ -119,6 +121,9 @@ export class PlayerControllerV2 {
     this.swimBlend = 0;
     this._landingTimer = 6.0;
     this._postLandingRefineUntil = performance.now() + 5500;
+    this._scaleRefineUntil = 0;
+    this._cachedGroundY = undefined;
+    this._lastValidGroundY = undefined;
     this.pitchRad = THREE.MathUtils.degToRad(-14);
 
     this.water?.resetWaterLevel();
@@ -135,10 +140,13 @@ export class PlayerControllerV2 {
       SIZE_LIMITS.MAX_HEIGHT_M
     );
     this.targetScale = nextH / HUMAN.TOTAL_HEIGHT;
+    // Keep high-altitude ground lock active while Google 3D Tiles transitions LODs (longer when scaling down!)
+    this._scaleRefineUntil = Math.max(this._scaleRefineUntil, performance.now() + (factor < 1 ? 4500 : 2800));
   }
 
   resetToHumanSize() {
     this.targetScale = 1.0;
+    this._scaleRefineUntil = Math.max(this._scaleRefineUntil, performance.now() + 4500);
   }
 
   toggleViewMode() {
@@ -154,9 +162,12 @@ export class PlayerControllerV2 {
   }
 
   snapToGround() {
-    const gY = this.engine.pickGroundLocalY(this.localPos.x, this.localPos.z, this.localPos.y + 400, 900);
+    const probeTop = Math.max(this.localPos.y + 400, 9500);
+    const gY = this.engine.pickGroundLocalY(this.localPos.x, this.localPos.z, probeTop, probeTop + 12000);
     if (Number.isFinite(gY)) {
       this.localPos.y = gY;
+      this._cachedGroundY = gY;
+      this._lastValidGroundY = gY;
       this.verticalVel = 0;
       this.isGrounded = true;
       this.hasGroundLock = true;
@@ -196,8 +207,24 @@ export class PlayerControllerV2 {
     // 1. Smooth logarithmic scale interpolation (180 cm <-> 1,500 km)
     const logCur = Math.log(Math.max(1, this.scale));
     const logTgt = Math.log(Math.max(1, this.targetScale));
+    const isScalingNow = Math.abs(logCur - logTgt) > 0.008;
+    if (isScalingNow) {
+      this._scaleRefineUntil = Math.max(this._scaleRefineUntil, performance.now() + 1800);
+    }
     this.scale = Math.exp(THREE.MathUtils.lerp(logCur, logTgt, Math.min(1, safeDt * 9.5)));
     const s = this.scale;
+
+    // When entering giant scale (> 25x), immediately center floating origin cleanly at player's lat/lon
+    // so horizontal offset never shifts ground rays or Earth curvature calculations!
+    if (s > 25 && (Math.abs(this.localPos.x) > 1.0 || Math.abs(this.localPos.z) > 1.0)) {
+      const geoNow = this.engine.localToGeodetic(this.localPos.x, this.localPos.y, this.localPos.z);
+      this.latDeg = geoNow.latDeg;
+      this.lonDeg = geoNow.lonDeg;
+      this.elevationM = geoNow.height;
+      this.engine.recenterOrigin(this.latDeg, this.lonDeg, 0);
+      this.localPos.set(0, Math.max(-450, geoNow.height), 0);
+      this._cachedGroundY = undefined;
+    }
 
     // 2. Sample pixel-accurate real-world surface at player's exact lat/lon!
     this.currentSurface = this.mapData.sampleSurface(this.latDeg, this.lonDeg);
@@ -249,10 +276,10 @@ export class PlayerControllerV2 {
       let mz = (fwdZ * fwdIn + rightZ * rightIn) / Math.max(1e-4, Math.hypot(fwdIn, rightIn));
       const stepDist = this.currentSpeedMs * safeDt;
 
-      if (s > 35) {
-        // Pole-safe great-circle planetary transport at large scale (ZERO pole veering or spinning!)
+      if (s > 25) {
+        // Pole-safe great-circle planetary transport at large scale (ZERO flattening drift, ZERO polar spin!)
         const { east, north } = buildEnuBasis(this.latDeg, this.lonDeg);
-        // Move along desired horizontal vector on sphere
+        // Local horizontal move vector (+X East, -Z North) -> ECEF tangent
         const moveE = mx;
         const moveN = -mz;
         const moveEcef = {
@@ -260,19 +287,10 @@ export class PlayerControllerV2 {
           y: east.y * moveE + north.y * moveN,
           z: east.z * moveE + north.z * moveN,
         };
-        const tr = transportOnGlobe(this.latDeg, this.lonDeg, moveEcef, stepDist);
-        // Keep player's facing vector transported cleanly along the same great-circle!
-        const trFwd = transportOnGlobe(this.latDeg, this.lonDeg, this.fwdEcef, 0.01);
+        const tr = transportOnGlobe(this.latDeg, this.lonDeg, moveEcef, stepDist, this.fwdEcef);
         this.latDeg = tr.latDeg;
         this.lonDeg = tr.lonDeg;
-        // Re-project fwdEcef gently onto tangent plane at new pole-safe location
-        const { up: newUp } = buildEnuBasis(this.latDeg, this.lonDeg);
-        const dotU = trFwd.fwdEcef.x * newUp.x + trFwd.fwdEcef.y * newUp.y + trFwd.fwdEcef.z * newUp.z;
-        const fx = trFwd.fwdEcef.x - newUp.x * dotU;
-        const fy = trFwd.fwdEcef.y - newUp.y * dotU;
-        const fz = trFwd.fwdEcef.z - newUp.z * dotU;
-        const fl = Math.hypot(fx, fy, fz) || 1;
-        this.fwdEcef = { x: fx / fl, y: fy / fl, z: fz / fl };
+        this.fwdEcef = tr.fwdEcef;
         this._syncHeadingFromEcef();
         this.engine.recenterOrigin(this.latDeg, this.lonDeg, 0);
         this.localPos.x = 0;
@@ -354,25 +372,44 @@ export class PlayerControllerV2 {
       this.isGrounded = false;
       this.isSwimming = false;
     } else {
+      const nowMs = performance.now();
       this._groundProbeTimer += safeDt;
-      const refining = performance.now() < this._postLandingRefineUntil;
-      const probeInterval = this.hasGroundLock ? (refining ? 0.10 : 0.05) : 0.12;
+      const refining = nowMs < this._postLandingRefineUntil;
+      const scaleRefining = isScalingNow || nowMs < this._scaleRefineUntil;
+      const probeInterval = !this.hasGroundLock
+        ? 0.10
+        : (s > 500 ? 0.14 : (scaleRefining ? 0.04 : (refining ? 0.08 : 0.05)));
       let groundY;
       if (this._groundProbeTimer >= probeInterval || !this.hasGroundLock) {
         this._groundProbeTimer = 0;
-        const probeTop = (!this.hasGroundLock || refining)
-          ? Math.max(this.localPos.y + 180, 260)
-          : this.localPos.y + Math.max(4.0, HUMAN.MAX_STEP_UP * s + 1.5 * s);
-        groundY = this.engine.pickGroundLocalY(this.localPos.x, this.localPos.z, probeTop, probeTop + 500);
-        if (Number.isFinite(groundY)) {
+        if (!this.hasGroundLock || refining || scaleRefining || s > 4.0) {
+          // High-altitude top-down probe: ALWAYS stays above merging city-block / mountain LOD tiles!
+          const probeTop = Math.max(this.localPos.y + Math.max(250, 4.5 * s), 9500);
+          groundY = this.engine.pickGroundLocalY(this.localPos.x, this.localPos.z, probeTop, probeTop + 14000);
+        } else {
+          // Human-scale walking: start just above head height so you can walk cleanly under trees & bridges!
+          const localTop = this.localPos.y + Math.max(3.2, HUMAN.MAX_STEP_UP * s + 1.8 * s);
+          groundY = this.engine.pickGroundLocalY(this.localPos.x, this.localPos.z, localTop, localTop + 600);
+          // Safety rescue: if local ray missed (e.g. sudden tile LOD rise put ground above head), probe from sky!
+          if (!Number.isFinite(groundY)) {
+            const skyTop = Math.max(this.localPos.y + 300, 9500);
+            groundY = this.engine.pickGroundLocalY(this.localPos.x, this.localPos.z, skyTop, skyTop + 14000);
+          }
+        }
+
+        // Reject impossible underground / outer-skirt ray artifacts (Earth dry surface is [-430 m, +8850 m])
+        if (Number.isFinite(groundY) && groundY >= -480 && groundY <= 9500) {
           this._cachedGroundY = groundY;
+          this._lastValidGroundY = groundY;
           this.water?.calibrateWaterElevation(groundY, this.currentSurface);
-          // During post-landing tile refinement, always rise cleanly onto newly streamed detailed street tiles!
-          if (refining && this.hasGroundLock && groundY > this.localPos.y + 0.35 && groundY < this.localPos.y + 90) {
+          // During post-landing or scale LOD transition, rise smoothly ON TOP of newly streamed tiles!
+          if ((refining || scaleRefining) && this.hasGroundLock && groundY > this.localPos.y + 0.15) {
             this.localPos.y = groundY;
             this.verticalVel = 0;
             this.isGrounded = true;
           }
+        } else {
+          groundY = undefined;
         }
       } else {
         groundY = this._cachedGroundY;
@@ -391,8 +428,34 @@ export class PlayerControllerV2 {
           this.hasGroundLock = true;
           this.isGrounded = true;
         }
+      } else if (s > 12.0) {
+        // Giant / continental / planetary scale: ride solidly ON TOP of Earth's surface (ZERO falling through tiles!)
+        this.isSwimming = false;
+        const targetGroundY = Number.isFinite(groundY)
+          ? Math.max(-150, groundY)
+          : Math.max(0, Number.isFinite(this._lastValidGroundY) ? this._lastValidGroundY : 0);
+
+        if (this.verticalVel > 0 || (!this.isGrounded && this.localPos.y > targetGroundY + 0.15 * s)) {
+          // Support giant jumps cleanly without ever sinking below ground
+          this.verticalVel -= HUMAN.GRAVITY * s * safeDt;
+          this.localPos.y += this.verticalVel * safeDt;
+          if (this.localPos.y <= targetGroundY) {
+            this.localPos.y = targetGroundY;
+            this.verticalVel = 0;
+            this.isGrounded = true;
+          }
+        } else {
+          // Smoothly track terrain elevation changes during scale & giant walking (never glitch under!)
+          if (targetGroundY > this.localPos.y) {
+            this.localPos.y = targetGroundY;
+          } else {
+            this.localPos.y = THREE.MathUtils.lerp(this.localPos.y, targetGroundY, Math.min(1, safeDt * 14));
+          }
+          this.verticalVel = 0;
+          this.isGrounded = true;
+        }
       } else {
-        // Check pixel-exact OpenFreeMap water surface -> smooth swimming transition!
+        // Human / neighborhood scale (1x .. 12x)
         const inWaterPixel = this.currentSurface.isWater && s <= 4.0 && this.water?.hasWaterLevel;
         const waterSurfaceY = this.water?.localWaterY ?? -9999;
 
@@ -412,10 +475,10 @@ export class PlayerControllerV2 {
             this.isSwimming = false;
           }
 
-          this.verticalVel -= HUMAN.GRAVITY * s * safeDt;
-          this.localPos.y += this.verticalVel * safeDt;
-
           if (Number.isFinite(groundY)) {
+            this.verticalVel -= HUMAN.GRAVITY * s * safeDt;
+            this.localPos.y += this.verticalVel * safeDt;
+
             const stepDiff = groundY - this.localPos.y;
             if (stepDiff >= -0.25 * s && stepDiff <= HUMAN.MAX_STEP_UP * s && this.verticalVel <= 0) {
               if (!this.isGrounded && this.verticalVel < -3.5 * Math.sqrt(s)) {
@@ -431,6 +494,13 @@ export class PlayerControllerV2 {
             } else {
               this.isGrounded = false;
             }
+          } else {
+            // Tile LOD swap temporarily returned no mesh under player: HOLD elevation safely — NEVER fall through Earth!
+            this.verticalVel = 0;
+            if (Number.isFinite(this._lastValidGroundY) && this.localPos.y < this._lastValidGroundY - 2) {
+              this.localPos.y = this._lastValidGroundY;
+            }
+            this.isGrounded = true;
           }
         }
       }
@@ -438,12 +508,21 @@ export class PlayerControllerV2 {
 
     this.swimBlend = THREE.MathUtils.lerp(this.swimBlend, this.isSwimming ? 1 : 0, Math.min(1, safeDt * 8));
 
-    // 8. Re-anchor Floating Origin smoothly every 550 m of horizontal travel at human scale!
-    if (s <= 35 && Math.hypot(this.localPos.x, this.localPos.z) > 550) {
+    // 8. Re-anchor Floating Origin smoothly every 550 m of horizontal travel at human/neighborhood scale!
+    if (s <= 25 && Math.hypot(this.localPos.x, this.localPos.z) > 550) {
       const geoNow = this.engine.localToGeodetic(this.localPos.x, this.localPos.y, this.localPos.z);
       this.latDeg = geoNow.latDeg;
       this.lonDeg = geoNow.lonDeg;
       this.elevationM = geoNow.height;
+      // Keep fwdEcef cleanly tangent to the new surface normal
+      const { up: newUp } = buildEnuBasis(this.latDeg, this.lonDeg);
+      const dotU = this.fwdEcef.x * newUp.x + this.fwdEcef.y * newUp.y + this.fwdEcef.z * newUp.z;
+      const fx = this.fwdEcef.x - newUp.x * dotU;
+      const fy = this.fwdEcef.y - newUp.y * dotU;
+      const fz = this.fwdEcef.z - newUp.z * dotU;
+      const fl = Math.hypot(fx, fy, fz) || 1;
+      this.fwdEcef = { x: fx / fl, y: fy / fl, z: fz / fl };
+      this._syncHeadingFromEcef();
       this.engine.recenterOrigin(this.latDeg, this.lonDeg, 0);
       this.localPos.x = 0;
       this.localPos.z = 0;
@@ -483,7 +562,7 @@ export class PlayerControllerV2 {
   _syncGeodeticAndCamera(safeDt) {
     // Keep geodetic lat/lon/elev strictly synced from floating-origin localPos!
     const geo = this.engine.localToGeodetic(this.localPos.x, this.localPos.y, this.localPos.z);
-    if (this.scale <= 35) {
+    if (this.scale <= 25) {
       this.latDeg = geo.latDeg;
       this.lonDeg = geo.lonDeg;
     }
@@ -539,9 +618,25 @@ export class PlayerControllerV2 {
         anchorY - lookY * dist,
         this.localPos.z - lookZ * dist
       );
-      // Prevent 3P camera clipping into street/ground behind player at human scale
-      if (s <= 4 && this.hasGroundLock && this._camPosScratch.y < this.localPos.y + 0.35 * s) {
-        this._camPosScratch.y = this.localPos.y + 0.35 * s;
+      // Prevent 3P camera from EVER clipping below Earth's surface at ANY scale (180 cm -> 1,500 km)!
+      if (this.hasGroundLock) {
+        if (s <= 500) {
+          const minCamY = this.localPos.y + 0.35 * s;
+          if (this._camPosScratch.y < minCamY) {
+            this._camPosScratch.y = minCamY;
+          }
+        } else {
+          // Planetary curvature-aware radial clamp around Earth center (0, -WGS84_A, 0)
+          const cx = this._camPosScratch.x;
+          const cy = this._camPosScratch.y + WGS84_A;
+          const cz = this._camPosScratch.z;
+          const r = Math.hypot(cx, cy, cz) || 1;
+          const minR = WGS84_A + Math.max(0, this.localPos.y) + 0.38 * s;
+          if (r < minR) {
+            const k = minR / r;
+            this._camPosScratch.set(cx * k, cy * k - WGS84_A, cz * k);
+          }
+        }
       }
     }
 

@@ -26,7 +26,7 @@ import {
   computeRealAstronomy,
   geodeticToLocal,
   localToGeodetic,
-} from './geo.js';
+} from './geo.js?v=3';
 
 const SKY_VERT = `
   varying vec3 vWorldDir;
@@ -184,7 +184,7 @@ export class WorldEngine {
     this._raycaster = new THREE.Raycaster();
     this._rayOrigin = new THREE.Vector3();
     this._rayDir = new THREE.Vector3();
-    this._meshCandidates = [];
+    this._rayHits = [];
     this._astro = computeRealAstronomy(this.originLat, this.originLon);
     this._lastAstroMs = 0;
     this._clockSec = 0;
@@ -365,6 +365,8 @@ export class WorldEngine {
     if (this.tiles) {
       this.tiles.group.matrix.copy(this.originFrame.matrix);
       this.tiles.group.matrixWorldNeedsUpdate = true;
+      // Immediately propagate world matrices so same-frame raycasts hit the exact new origin!
+      this.tiles.group.updateMatrixWorld(true);
     }
   }
 
@@ -377,7 +379,31 @@ export class WorldEngine {
   }
 
   /**
-   * Fast raycast straight DOWN onto loaded Google Photorealistic 3D Tiles meshes!
+   * Raycast ONLY against currently visible (non-cached, non-faded-out) 3D Tile meshes!
+   * Avoids phantom hits on hidden LRU-cached LOD tiles and cuts raycast cost by ~10x.
+   */
+  _raycastVisibleTiles(hitsOut) {
+    hitsOut.length = 0;
+    if (!this.tiles || !this.tilesReady) return;
+    const stack = [this.tiles.group];
+    while (stack.length > 0) {
+      const obj = stack.pop();
+      if (!obj.visible) continue;
+      if (obj.isMesh) {
+        const mat = obj.material;
+        if (mat && mat.transparent && mat.opacity !== undefined && mat.opacity < 0.25) continue;
+        obj.raycast(this._raycaster, hitsOut);
+      }
+      const ch = obj.children;
+      for (let i = 0; i < ch.length; i++) stack.push(ch[i]);
+    }
+    if (hitsOut.length > 1) {
+      hitsOut.sort((a, b) => a.distance - b.distance);
+    }
+  }
+
+  /**
+   * Fast raycast straight DOWN onto loaded & visible Google Photorealistic 3D Tiles meshes!
    * Returns local Y elevation (or undefined if tiles haven't streamed under that spot yet).
    */
   pickGroundLocalY(lx, lz, startY = 300, maxDist = 700) {
@@ -389,32 +415,27 @@ export class WorldEngine {
     this._raycaster.far = maxDist;
     this._raycaster.firstHitOnly = false;
 
-    const hits = this._raycaster.intersectObject(this.tiles.group, true);
-    if (!hits || hits.length === 0) return undefined;
+    this._raycastVisibleTiles(this._rayHits);
+    if (this._rayHits.length === 0) return undefined;
 
-    // Pick highest valid mesh hit below startY
-    for (let i = 0; i < hits.length; i++) {
-      if (hits[i].object?.visible && Number.isFinite(hits[i].point.y)) {
-        return hits[i].point.y;
+    for (let i = 0; i < this._rayHits.length; i++) {
+      if (Number.isFinite(this._rayHits[i].point.y)) {
+        return this._rayHits[i].point.y;
       }
     }
     return undefined;
   }
 
   /**
-   * Arbitrary 3D raycast against Google Photorealistic 3D Tiles (for wall bumps, ledge vaulting & aiming!).
+   * Arbitrary 3D raycast against visible Google Photorealistic 3D Tiles (for wall bumps, ledge vaulting & aiming!).
    */
   pickRay3D(originVec, dirVec, maxDist = 12) {
     if (!this.tiles || !this.tilesReady) return null;
     this._raycaster.set(originVec, dirVec);
     this._raycaster.near = 0.04;
     this._raycaster.far = maxDist;
-    const hits = this._raycaster.intersectObject(this.tiles.group, true);
-    if (!hits || hits.length === 0) return null;
-    for (let i = 0; i < hits.length; i++) {
-      if (hits[i].object?.visible) return hits[i];
-    }
-    return null;
+    this._raycastVisibleTiles(this._rayHits);
+    return this._rayHits.length > 0 ? this._rayHits[0] : null;
   }
 
   /**
@@ -438,9 +459,17 @@ export class WorldEngine {
     const playerH = playerScale * 1.8;
     const spaceMix = THREE.MathUtils.clamp((Math.log10(Math.max(1.8, playerH)) - 2.6) / 2.2, 0, 1);
 
-    // 2. Keep sky dome & starfield centered on camera (scaled cleanly to stay inside far plane)
+    // 2. Keep sky dome & starfield centered on camera and cleanly behind Earth even at 1,500 km scale!
+    const desiredNear = Math.max(0.08, Math.min(600, playerScale * 0.08));
+    const desiredFar = Math.max(30000, Math.min(60000000, playerScale * 40000 + 30000));
+    if (Math.abs(this.camera.near - desiredNear) / desiredNear > 0.15 || Math.abs(this.camera.far - desiredFar) / desiredFar > 0.2) {
+      this.camera.near = desiredNear;
+      this.camera.far = desiredFar;
+      this.camera.updateProjectionMatrix();
+    }
+
     this.skyGroup.position.copy(this.camera.position);
-    const skyScale = Math.max(1, Math.min(5000, this.camera.far * 0.00018));
+    const skyScale = Math.max(1, (this.camera.far * 0.72) / 4000);
     this.skyGroup.scale.setScalar(skyScale);
     this.skyMat.uniforms.uSunDir.value.copy(sunDir);
     this.skyMat.uniforms.uMoonDir.value.copy(moonDir);
@@ -475,16 +504,7 @@ export class WorldEngine {
       );
     }
 
-    // 4. Adaptive camera near/far planes for 180 cm street walking <-> 1,500 km planetary giant!
-    const desiredNear = Math.max(0.08, Math.min(800, playerScale * 0.10));
-    const desiredFar = Math.max(25000, Math.min(35000000, playerScale * 25000 + 25000));
-    if (Math.abs(this.camera.near - desiredNear) / desiredNear > 0.15 || Math.abs(this.camera.far - desiredFar) / desiredFar > 0.2) {
-      this.camera.near = desiredNear;
-      this.camera.far = desiredFar;
-      this.camera.updateProjectionMatrix();
-    }
-
-    // 5. Update 3D Tiles streaming!
+    // 4. Update 3D Tiles streaming!
     if (this.tiles) {
       this.camera.updateMatrixWorld();
       this.tiles.setCamera(this.camera);

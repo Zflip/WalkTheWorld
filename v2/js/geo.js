@@ -132,42 +132,77 @@ export function localToGeodetic(lx, ly, lz, originFrame) {
 }
 
 /**
- * Pole-safe true great-circle transport on the globe!
- * Walks straight over the North/South poles with ZERO veering or polar spinning!
+ * Pole-safe true great-circle transport on the globe with exact Levi-Civita parallel transport!
+ * Uses the geodetic surface normal u = (cosLat*cosLon, cosLat*sinLon, sinLat) consistently for
+ * both input and output so zero WGS84 flattening drift ever occurs (0.000 m error at stepMeters = 0),
+ * and walks dead-straight over the North/South poles with ZERO veering or spinning!
+ *
+ * Optionally parallel-transports a separate `facingEcef` vector (e.g. when strafing A/D or walking S).
  */
-export function transportOnGlobe(latDeg, lonDeg, fwdEcef, stepMeters) {
-  const p = geodeticToEcef(latDeg, lonDeg, 0);
-  const r = Math.hypot(p.x, p.y, p.z) || WGS84_A;
-  const u = { x: p.x / r, y: p.y / r, z: p.z / r };
+export function transportOnGlobe(latDeg, lonDeg, moveEcef, stepMeters, facingEcef = null) {
+  const lat = latDeg * DEG2RAD;
+  const lon = lonDeg * DEG2RAD;
+  const cosLat = Math.cos(lat);
+  const u = {
+    x: cosLat * Math.cos(lon),
+    y: cosLat * Math.sin(lon),
+    z: Math.sin(lat),
+  };
 
-  // Orthogonalize fwdEcef against surface normal u
-  const dot = fwdEcef.x * u.x + fwdEcef.y * u.y + fwdEcef.z * u.z;
-  let fx = fwdEcef.x - u.x * dot;
-  let fy = fwdEcef.y - u.y * dot;
-  let fz = fwdEcef.z - u.z * dot;
-  const fLen = Math.hypot(fx, fy, fz);
-  if (fLen < 1e-8) return { latDeg, lonDeg, fwdEcef };
-  fx /= fLen; fy /= fLen; fz /= fLen;
+  // Orthogonalize moveEcef against surface normal u
+  const dotM = moveEcef.x * u.x + moveEcef.y * u.y + moveEcef.z * u.z;
+  let mx = moveEcef.x - u.x * dotM;
+  let my = moveEcef.y - u.y * dotM;
+  let mz = moveEcef.z - u.z * dotM;
+  const mLen = Math.hypot(mx, my, mz);
+  if (mLen < 1e-8 || Math.abs(stepMeters) < 1e-9) {
+    return { latDeg, lonDeg, moveEcef, fwdEcef: facingEcef || moveEcef };
+  }
+  mx /= mLen; my /= mLen; mz /= mLen;
 
   const ang = stepMeters / WGS84_A;
   const cosA = Math.cos(ang);
   const sinA = Math.sin(ang);
 
-  // Rotate position vector u and tangent forward vector f in the great-circle plane (u, f)!
-  const nx = u.x * cosA + fx * sinA;
-  const ny = u.y * cosA + fy * sinA;
-  const nz = u.z * cosA + fz * sinA;
+  // Rotate normal u and move tangent m in the great-circle plane (u, m)
+  const nx = u.x * cosA + mx * sinA;
+  const ny = u.y * cosA + my * sinA;
+  const nz = u.z * cosA + mz * sinA;
+  const nLen = Math.hypot(nx, ny, nz) || 1;
+  const ux = nx / nLen, uy = ny / nLen, uz = nz / nLen;
 
-  const nfx = -u.x * sinA + fx * cosA;
-  const nfy = -u.y * sinA + fy * cosA;
-  const nfz = -u.z * sinA + fz * cosA;
+  const nmx = -u.x * sinA + mx * cosA;
+  const nmy = -u.y * sinA + my * cosA;
+  const nmz = -u.z * sinA + mz * cosA;
 
-  const nextLat = Math.asin(Math.max(-1, Math.min(1, nz))) * RAD2DEG;
-  const nextLon = Math.atan2(ny, nx) * RAD2DEG;
+  // Exact parallel transport of facingEcef along the great circle (u -> uNew):
+  //   f_new = (f - (f·m)m) + (f·m)m_new = f + (f·m)(m_new - m)
+  let outFwd = { x: nmx, y: nmy, z: nmz };
+  if (facingEcef) {
+    const dotFU = facingEcef.x * u.x + facingEcef.y * u.y + facingEcef.z * u.z;
+    const fx0 = facingEcef.x - u.x * dotFU;
+    const fy0 = facingEcef.y - u.y * dotFU;
+    const fz0 = facingEcef.z - u.z * dotFU;
+    const fPar = fx0 * mx + fy0 * my + fz0 * mz;
+    let nfx = fx0 + fPar * (nmx - mx);
+    let nfy = fy0 + fPar * (nmy - my);
+    let nfz = fz0 + fPar * (nmz - mz);
+    // Re-orthogonalize against new normal uNew to kill float drift
+    const dotNew = nfx * ux + nfy * uy + nfz * uz;
+    nfx -= ux * dotNew;
+    nfy -= uy * dotNew;
+    nfz -= uz * dotNew;
+    const fLen = Math.hypot(nfx, nfy, nfz) || 1;
+    outFwd = { x: nfx / fLen, y: nfy / fLen, z: nfz / fLen };
+  }
+
+  const nextLat = Math.max(-89.999, Math.min(89.999, Math.asin(Math.max(-1, Math.min(1, uz))) * RAD2DEG));
+  const nextLon = Math.atan2(uy, ux) * RAD2DEG;
   return {
     latDeg: nextLat,
     lonDeg: nextLon,
-    fwdEcef: { x: nfx, y: nfy, z: nfz },
+    moveEcef: { x: nmx, y: nmy, z: nmz },
+    fwdEcef: outFwd,
   };
 }
 

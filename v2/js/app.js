@@ -5,13 +5,13 @@
  */
 
 import { PRESET_LOCATIONS, STORAGE_KEYS } from './config.js';
-import { WorldEngine } from './engine.js?v=2';
+import { WorldEngine } from './engine.js?v=3';
 import { WorldMapDataEngine } from './mapdata.js';
 import { PhysicsEngine } from './physics.js';
 import { WaterSystem } from './water.js?v=2';
 import { WeatherSystem } from './weather.js';
 import { HumanAvatarV2 } from './avatar.js';
-import { PlayerControllerV2 } from './player.js?v=2';
+import { PlayerControllerV2 } from './player.js?v=3';
 import { InputControllerV2 } from './controls.js';
 import { QuestSystem } from './quests.js';
 import { SoundEngineV2 } from './audio.js';
@@ -48,6 +48,16 @@ class WalkTheWorldV2App {
     this.currentPlaceName = 'My Location';
     this._locationGranted = false;
     this._toastTimer = null;
+    this._debugMode = new URLSearchParams(window.location.search).get('debug') === '1';
+    this._debugMinY = Infinity;
+    this._elDebugHud = null;
+    if (this._debugMode) {
+      const dbg = document.createElement('div');
+      dbg.id = 'v2DebugHud';
+      dbg.style.cssText = 'position:fixed;left:10px;bottom:10px;z-index:9999;background:rgba(2,6,23,0.88);color:#38bdf8;font:11px/1.4 monospace;padding:6px 10px;border-radius:8px;border:1px solid rgba(56,189,248,0.4);pointer-events:none;white-space:pre;';
+      document.body.appendChild(dbg);
+      this._elDebugHud = dbg;
+    }
 
     this.input = new InputControllerV2(this.engine.renderer.domElement, {
       onLook: (dYaw, dPitch) => this.player.addLookDelta(dYaw, dPitch),
@@ -615,6 +625,15 @@ class WalkTheWorldV2App {
 
         if (this.quests.activeQuest) {
           this._updateQuestSubtext(this.quests.activeQuest);
+        }
+
+        if (this._elDebugHud) {
+          const p = this.player;
+          if (p.hasGroundLock && p.localPos.y < this._debugMinY) this._debugMinY = p.localPos.y;
+          this._elDebugHud.textContent =
+            `lat=${p.latDeg.toFixed(6)} lon=${p.lonDeg.toFixed(6)} hdg=${t.headingDeg} pitch=${Math.round((p.pitchRad * 180) / Math.PI)}\n` +
+            `scale=${p.scale.toFixed(2)} localY=${p.localPos.y.toFixed(1)} minY=${Number.isFinite(this._debugMinY) ? this._debugMinY.toFixed(1) : 'wait'} camY=${this.engine.camera.position.y.toFixed(1)}\n` +
+            `lock=${p.hasGroundLock ? 1 : 0} gnd=${p.isGrounded ? 1 : 0} tiles=${this.engine.tilesLoadedCount}`;
         }
 
         if (this.infoExpanded) {
