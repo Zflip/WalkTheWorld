@@ -108,12 +108,26 @@ export class WeatherSystem {
     }
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    const pCanvas = document.createElement('canvas');
+    pCanvas.width = 32;
+    pCanvas.height = 32;
+    const pCtx = pCanvas.getContext('2d');
+    const pg = pCtx.createRadialGradient(16, 16, 2, 16, 16, 15);
+    pg.addColorStop(0.0, 'rgba(255,255,255,0.95)');
+    pg.addColorStop(0.55, 'rgba(255,255,255,0.55)');
+    pg.addColorStop(1.0, 'rgba(255,255,255,0.0)');
+    pCtx.fillStyle = pg;
+    pCtx.fillRect(0, 0, 32, 32);
+    const precipTex = new THREE.CanvasTexture(pCanvas);
+
     this.precipMat = new THREE.PointsMaterial({
       color: 0xdbeafe,
+      map: precipTex,
       size: 0.12,
       transparent: true,
-      opacity: 0.75,
+      opacity: 0.72,
       depthWrite: false,
+      alphaTest: 0.04,
     });
     this.precipPoints = new THREE.Points(geo, this.precipMat);
     this.precipPoints.visible = false;

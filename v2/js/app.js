@@ -5,11 +5,11 @@
  */
 
 import { PRESET_LOCATIONS, STORAGE_KEYS } from './config.js';
-import { WorldEngine } from './engine.js?v=4';
+import { WorldEngine } from './engine.js?v=5';
 import { WorldMapDataEngine } from './mapdata.js?v=4';
 import { PhysicsEngine } from './physics.js';
-import { WaterSystem } from './water.js?v=4';
-import { WeatherSystem } from './weather.js?v=4';
+import { WaterSystem } from './water.js?v=5';
+import { WeatherSystem } from './weather.js?v=5';
 import { HumanAvatarV2 } from './avatar.js';
 import { PlayerControllerV2 } from './player.js?v=3';
 import { InputControllerV2 } from './controls.js';

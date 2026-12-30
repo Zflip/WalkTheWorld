@@ -119,21 +119,21 @@ const WATER_FRAG = `
     float sunsetT = smoothstep(-0.10, 0.02, uSunElev) * (1.0 - smoothstep(0.05, 0.24, uSunElev));
     float twilightT = smoothstep(-0.22, -0.02, uSunElev);
 
-    vec3 deepNight  = vec3(0.008, 0.018, 0.042);
+    vec3 deepNight  = vec3(0.012, 0.026, 0.056);
     vec3 deepDay    = vec3(0.022, 0.18, 0.31);
-    vec3 shalNight  = vec3(0.014, 0.036, 0.068);
+    vec3 shalNight  = vec3(0.020, 0.048, 0.088);
     vec3 shalDay    = vec3(0.065, 0.43, 0.51);
-    vec3 skyNight   = vec3(0.025, 0.045, 0.095);
+    vec3 skyNight   = vec3(0.032, 0.058, 0.12);
     vec3 skyDay     = vec3(0.45, 0.72, 0.96);
 
     vec3 deepCol    = mix(deepNight, deepDay, dayT);
     vec3 shallowCol = mix(shalNight, shalDay, dayT);
     vec3 skyRefl    = mix(skyNight, skyDay, dayT);
-    skyRefl = mix(skyRefl, vec3(0.76, 0.34, 0.16), sunsetT * 0.72);
+    skyRefl = mix(skyRefl, vec3(0.68, 0.32, 0.18), sunsetT * 0.68);
 
     float shoreBand = 1.0 - smoothstep(0.40, 0.88, waterMask);
     vec3 col = mix(deepCol, shallowCol, shoreBand * 0.68 + ripple * 0.14);
-    col = mix(col, skyRefl, clamp(fresnel * 0.76 + 0.06, 0.0, 0.86));
+    col = mix(col, skyRefl, clamp(fresnel * 0.72 + 0.14 + sunsetT * 0.08, 0.0, 0.88));
 
     // Real Sun specular glitter across moving waves (warm orange at sunset, crisp gold at day!)
     vec3 L = normalize(uSunDir);

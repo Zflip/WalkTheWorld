@@ -545,7 +545,7 @@ export class WorldEngine {
     );
     this.sunLight.castShadow = this.quality !== 'mobile' && playerScale < 12 && sunElevDeg > 1.5;
 
-    this.hemiLight.intensity = THREE.MathUtils.lerp(0.045 + moonUp * 0.04, 0.62, dayT) + goldenT * 0.14;
+    this.hemiLight.intensity = THREE.MathUtils.lerp(0.095 + moonUp * 0.06, 0.62, dayT) + goldenT * 0.16;
     this.hemiLight.color.setRGB(
       THREE.MathUtils.lerp(0.16, 0.72, dayT) + goldenT * 0.35,
       THREE.MathUtils.lerp(0.24, 0.85, dayT) + goldenT * 0.08,
