@@ -12,9 +12,39 @@
 
   <!-- CesiumJS 1.128.0 CDN (Official Google Photorealistic 3D Tiles support) -->
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/cesium@1.128.0/Build/Cesium/Widgets/widgets.css" />
-  <link rel="stylesheet" href="./styles.css?v=89" />
+  <link rel="stylesheet" href="./styles.css?v=93" />
 </head>
 <body>
+  <!-- Version Chooser Launcher (Compare WalkTheWorld V2 Next-Gen vs Classic!) -->
+  <div id="versionChooser" class="vc-overlay" role="dialog" aria-modal="true" aria-labelledby="vcTitle">
+    <div class="vc-card">
+      <div class="vc-badge">🌍 PLANET-SCALE 3D EARTH SANDBOX</div>
+      <h1 id="vcTitle" class="vc-title">WalkTheWorld</h1>
+      <p class="vc-sub">Choose which engine version you want to play:</p>
+      <div class="vc-grid">
+        <a id="btnLaunchV2" class="vc-option vc-v2" href="./v2/">
+          <div class="vc-opt-top">
+            <span class="vc-opt-icon">🚀</span>
+            <span class="vc-pill vc-pill-new">NEW ENGINE</span>
+          </div>
+          <h2>WalkTheWorld V2</h2>
+          <p>Built from the ground up in <strong>Three.js + Rapier WASM</strong> with higher FPS, PBR lighting, pixel-accurate <strong>Water / Forest / Road / Building</strong> vector detection &amp; live real-world <strong>Maps POI Quests</strong>.</p>
+          <span class="vc-cta vc-cta-primary">Launch V2 →</span>
+        </a>
+
+        <button id="btnLaunchClassic" class="vc-option vc-classic" type="button">
+          <div class="vc-opt-top">
+            <span class="vc-opt-icon">🌍</span>
+            <span class="vc-pill">CESIUMJS v92</span>
+          </div>
+          <h2>WalkTheWorld Classic</h2>
+          <p>Original CesiumJS build with cars, Progress boats, FPV drones + trails, combat &amp; guns, KOTH, house interiors (doors, windows, bed, shelf), graffiti &amp; AR scans.</p>
+          <span class="vc-cta">Play Classic →</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
   <!-- Mandatory Location Gate (prompt for browser popup + full-screen refusal screen) -->
   <div id="doxGateOverlay" class="dox-gate-overlay hidden" role="alertdialog" aria-modal="true" aria-labelledby="doxGateHeading">
     <div class="dox-gate-inner">
@@ -893,6 +923,6 @@
   <!-- CesiumJS Global Script -->
   <script src="https://cdn.jsdelivr.net/npm/cesium@1.128.0/Build/Cesium/Cesium.js"></script>
   <!-- App Entry Module -->
-  <script type="module" src="./js/app.js?v=92"></script>
+  <script type="module" src="./js/app.js?v=93"></script>
 </body>
 </html>
