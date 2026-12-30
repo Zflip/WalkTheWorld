@@ -21,9 +21,10 @@ import { haversineMeters, latLonToTile, tileToLatLonBounds } from './geo.js';
 const PLANET_TILEJSON_URL = 'https://tiles.openfreemap.org/planet';
 const FALLBACK_TILE_TEMPLATE = 'https://tiles.openfreemap.org/planet/20261227_080001_pt/{z}/{x}/{y}.pbf';
 
-const ATLAS_SIZE = 1024;
+const ATLAS_SIZE = 1280; // Exact 5 x 256 integer pixels per Z14 tile -> ZERO fractional tile seams!
+const BLD_MASK_SIZE = 640; // Exact 5 x 128 integer pixels per Z14 tile!
 const WATER_ZOOM = 14;
-const TILE_GRID_RADIUS = 1; // 3x3 Z14 tiles (~6-7 km square around player!)
+const TILE_GRID_RADIUS = 2; // 5x5 Z14 tiles (~7-12 km wide seamless water/forest/road/POI coverage!)
 
 const POI_CATEGORY_MAP = {
   cafe: { cat: 'cafe', label: 'Cafe', icon: '☕' },
@@ -91,7 +92,7 @@ export class WorldMapDataEngine {
     this.ctx.fillRect(0, 0, ATLAS_SIZE, ATLAS_SIZE);
 
     this.pixels = new Uint8ClampedArray(ATLAS_SIZE * ATLAS_SIZE * 4);
-    this.buildingMask = new Uint8Array(512 * 512);
+    this.buildingMask = new Uint8Array(BLD_MASK_SIZE * BLD_MASK_SIZE);
 
     this.semanticTexture = new THREE.CanvasTexture(this.canvas);
     this.semanticTexture.minFilter = THREE.LinearFilter;
@@ -174,7 +175,7 @@ export class WorldMapDataEngine {
         const vt = new VectorTile(new Pbf(buf));
         const parsed = this._parseVectorTile(vt, z, x, y);
         this._tileCache.set(key, parsed);
-        if (this._tileCache.size > 64) {
+        if (this._tileCache.size > 140) {
           const oldest = this._tileCache.keys().next().value;
           this._tileCache.delete(oldest);
         }
@@ -345,15 +346,15 @@ export class WorldMapDataEngine {
     ctx.fillRect(0, 0, ATLAS_SIZE, ATLAS_SIZE);
     ctx.globalCompositeOperation = 'lighter';
 
-    // Secondary 512x512 canvas for exact Building mask (cleanly separated from R/G/B!)
+    // Secondary 640x640 canvas for exact Building mask (cleanly separated from R/G/B!)
     const bCanvas = document.createElement('canvas');
-    bCanvas.width = 512;
-    bCanvas.height = 512;
+    bCanvas.width = BLD_MASK_SIZE;
+    bCanvas.height = BLD_MASK_SIZE;
     const bCtx = bCanvas.getContext('2d', { willReadFrequently: true });
     bCtx.fillStyle = '#000000';
-    bCtx.fillRect(0, 0, 512, 512);
+    bCtx.fillRect(0, 0, BLD_MASK_SIZE, BLD_MASK_SIZE);
     bCtx.fillStyle = '#ffffff';
-    const bTilePx = 512 / gridCount;
+    const bTilePx = BLD_MASK_SIZE / gridCount;
 
     const drawPolys = (c, rings, extent, offX, offY, scalePx) => {
       const s = scalePx / extent;
@@ -439,9 +440,57 @@ export class WorldMapDataEngine {
     }
 
     ctx.globalCompositeOperation = 'source-over';
-    this.pixels = ctx.getImageData(0, 0, ATLAS_SIZE, ATLAS_SIZE).data;
-    const bData = bCtx.getImageData(0, 0, 512, 512).data;
-    for (let i = 0; i < 512 * 512; i++) {
+    const imgData = ctx.getImageData(0, 0, ATLAS_SIZE, ATLAS_SIZE);
+    const pxData = imgData.data;
+
+    // Heal any 1-2 px MVT vector clipping seams strictly along internal tile boundaries (256, 512, 768, 1024)
+    // WITHOUT widening real coastlines! If both sides of a tile edge are water/forest, seal the seam cleanly to 255.
+    const step = Math.round(tilePx);
+    for (let k = 1; k < gridCount; k++) {
+      const b = k * step;
+      // Vertical seam at x = b
+      for (let y = 0; y < ATLAS_SIZE; y++) {
+        const row = y * ATLAS_SIZE;
+        const l2 = (row + Math.max(0, b - 2)) * 4;
+        const r2 = (row + Math.min(ATLAS_SIZE - 1, b + 2)) * 4;
+        const l3 = (row + Math.max(0, b - 3)) * 4;
+        const r3 = (row + Math.min(ATLAS_SIZE - 1, b + 3)) * 4;
+        const waterBoth = (pxData[l2] > 140 || pxData[l3] > 140) && (pxData[r2] > 140 || pxData[r3] > 140);
+        const forestBoth = pxData[l2 + 1] > 110 && pxData[r2 + 1] > 110;
+        if (waterBoth || forestBoth) {
+          for (let ox = -2; ox <= 2; ox++) {
+            const x = b + ox;
+            if (x < 0 || x >= ATLAS_SIZE) continue;
+            const i = (row + x) * 4;
+            if (waterBoth) pxData[i] = 255;
+            if (forestBoth) pxData[i + 1] = Math.max(pxData[i + 1], Math.min(pxData[l2 + 1], pxData[r2 + 1]));
+          }
+        }
+      }
+      // Horizontal seam at y = b
+      for (let x = 0; x < ATLAS_SIZE; x++) {
+        const u2 = (Math.max(0, b - 2) * ATLAS_SIZE + x) * 4;
+        const d2 = (Math.min(ATLAS_SIZE - 1, b + 2) * ATLAS_SIZE + x) * 4;
+        const u3 = (Math.max(0, b - 3) * ATLAS_SIZE + x) * 4;
+        const d3 = (Math.min(ATLAS_SIZE - 1, b + 3) * ATLAS_SIZE + x) * 4;
+        const waterBoth = (pxData[u2] > 140 || pxData[u3] > 140) && (pxData[d2] > 140 || pxData[d3] > 140);
+        const forestBoth = pxData[u2 + 1] > 110 && pxData[d2 + 1] > 110;
+        if (waterBoth || forestBoth) {
+          for (let oy = -2; oy <= 2; oy++) {
+            const y = b + oy;
+            if (y < 0 || y >= ATLAS_SIZE) continue;
+            const i = (y * ATLAS_SIZE + x) * 4;
+            if (waterBoth) pxData[i] = 255;
+            if (forestBoth) pxData[i + 1] = Math.max(pxData[i + 1], Math.min(pxData[u2 + 1], pxData[d2 + 1]));
+          }
+        }
+      }
+    }
+    ctx.putImageData(imgData, 0, 0);
+    this.pixels = pxData;
+
+    const bData = bCtx.getImageData(0, 0, BLD_MASK_SIZE, BLD_MASK_SIZE).data;
+    for (let i = 0; i < BLD_MASK_SIZE * BLD_MASK_SIZE; i++) {
       this.buildingMask[i] = bData[i * 4];
     }
 
@@ -496,9 +545,9 @@ export class WorldMapDataEngine {
     const f = this.pixels[idx + 1] / 255;
     const r = this.pixels[idx + 2] / 255;
 
-    const bx = Math.min(511, Math.max(0, Math.floor(uv.u * 512)));
-    const by = Math.min(511, Math.max(0, Math.floor(uv.v * 512)));
-    const isBuilding = this.buildingMask[by * 512 + bx] > 120;
+    const bx = Math.min(BLD_MASK_SIZE - 1, Math.max(0, Math.floor(uv.u * BLD_MASK_SIZE)));
+    const by = Math.min(BLD_MASK_SIZE - 1, Math.max(0, Math.floor(uv.v * BLD_MASK_SIZE)));
+    const isBuilding = this.buildingMask[by * BLD_MASK_SIZE + bx] > 120;
 
     // Road/bridge overrides water underneath so walking/driving on bridges stays dry!
     const isRoad = r > 0.35;

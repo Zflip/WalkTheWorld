@@ -5,11 +5,11 @@
  */
 
 import { PRESET_LOCATIONS, STORAGE_KEYS } from './config.js';
-import { WorldEngine } from './engine.js?v=3';
-import { WorldMapDataEngine } from './mapdata.js';
+import { WorldEngine } from './engine.js?v=4';
+import { WorldMapDataEngine } from './mapdata.js?v=4';
 import { PhysicsEngine } from './physics.js';
-import { WaterSystem } from './water.js?v=2';
-import { WeatherSystem } from './weather.js';
+import { WaterSystem } from './water.js?v=4';
+import { WeatherSystem } from './weather.js?v=4';
 import { HumanAvatarV2 } from './avatar.js';
 import { PlayerControllerV2 } from './player.js?v=3';
 import { InputControllerV2 } from './controls.js';
@@ -630,10 +630,13 @@ class WalkTheWorldV2App {
         if (this._elDebugHud) {
           const p = this.player;
           if (p.hasGroundLock && p.localPos.y < this._debugMinY) this._debugMinY = p.localPos.y;
+          const sunDeg = (this.engine.getSunElevRad() * 180 / Math.PI).toFixed(1);
+          const unlitN = this.engine._unlitTileMaterials?.size || 0;
+          const tint = this.engine._unlitTerrainTint;
           this._elDebugHud.textContent =
             `lat=${p.latDeg.toFixed(6)} lon=${p.lonDeg.toFixed(6)} hdg=${t.headingDeg} pitch=${Math.round((p.pitchRad * 180) / Math.PI)}\n` +
             `scale=${p.scale.toFixed(2)} localY=${p.localPos.y.toFixed(1)} minY=${Number.isFinite(this._debugMinY) ? this._debugMinY.toFixed(1) : 'wait'} camY=${this.engine.camera.position.y.toFixed(1)}\n` +
-            `lock=${p.hasGroundLock ? 1 : 0} gnd=${p.isGrounded ? 1 : 0} tiles=${this.engine.tilesLoadedCount}`;
+            `lock=${p.hasGroundLock ? 1 : 0} gnd=${p.isGrounded ? 1 : 0} tiles=${this.engine.tilesLoadedCount} sun=${sunDeg}d unlit=${unlitN} tint=${tint.r.toFixed(2)},${tint.g.toFixed(2)},${tint.b.toFixed(2)}`;
         }
 
         if (this.infoExpanded) {

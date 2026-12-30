@@ -178,8 +178,13 @@ export class WeatherSystem {
     const safeDt = Math.min(dt, 0.05);
     const opacityMult = Math.max(0, 1 - this.transparencyPct / 100);
     const sunElev = this.engine.getSunElevRad();
-    const dayLit = THREE.MathUtils.smoothstep(sunElev, -0.08, 0.22);
-    const baseBrightness = THREE.MathUtils.lerp(0.32, 0.98, dayLit);
+    const sunElevDeg = (sunElev * 180) / Math.PI;
+    const dayLit = THREE.MathUtils.smoothstep(sunElevDeg, -1.5, 22.0);
+    const goldenT = THREE.MathUtils.smoothstep(sunElevDeg, -6.5, 1.0) * (1.0 - THREE.MathUtils.smoothstep(sunElevDeg, 3.0, 18.0));
+    const baseBrightness = THREE.MathUtils.lerp(0.11, 0.96, dayLit) + goldenT * 0.14;
+    const sunsetR = 1.0 + goldenT * 0.25;
+    const sunsetG = 1.0 - goldenT * 0.16;
+    const sunsetB = 1.0 - goldenT * 0.36;
 
     const windToward = ((this.state.windFromDeg + 180) * Math.PI) / 180;
     const driftVx = Math.sin(windToward) * (this.state.windKmh / 3.6) * 0.6;
@@ -219,7 +224,11 @@ export class WeatherSystem {
       } else if (this.showPrecipColors && p.layer === 2 && isRain) {
         p.mat.color.setRGB(0.38 * baseBrightness, 0.68 * baseBrightness, 1.0 * baseBrightness);
       } else {
-        p.mat.color.setRGB(baseBrightness, baseBrightness * 1.01, Math.min(1, baseBrightness * 1.03));
+        p.mat.color.setRGB(
+          Math.min(1, baseBrightness * sunsetR),
+          Math.min(1, baseBrightness * sunsetG),
+          Math.min(1, baseBrightness * sunsetB)
+        );
       }
       p.mat.opacity = opacityMult * bubbleFade * (0.36 + cov * 0.34);
     }

@@ -185,6 +185,8 @@ export class WorldEngine {
     this._rayOrigin = new THREE.Vector3();
     this._rayDir = new THREE.Vector3();
     this._rayHits = [];
+    this._unlitTileMaterials = new Set();
+    this._unlitTerrainTint = new THREE.Color(1, 1, 1);
     this._astro = computeRealAstronomy(this.originLat, this.originLon);
     this._lastAstroMs = 0;
     this._clockSec = 0;
@@ -294,11 +296,31 @@ export class WorldEngine {
         if (obj.isMesh) {
           obj.receiveShadow = this.quality !== 'mobile';
           obj.castShadow = this.quality === 'high';
-          const mat = obj.material;
-          if (mat && mat.isMeshStandardMaterial) {
-            mat.roughness = Math.max(0.75, mat.roughness ?? 0.85);
-            mat.metalness = Math.min(0.12, mat.metalness ?? 0.0);
+          const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+          for (let i = 0; i < mats.length; i++) {
+            const mat = mats[i];
+            if (!mat) continue;
+            if (mat.isMeshBasicMaterial) {
+              // Google Photorealistic 3D Tiles ship with KHR_materials_unlit (MeshBasicMaterial):
+              // apply our real-life astronomical daylight / sunset / twilight / moonlit night tint!
+              mat.color.copy(this._unlitTerrainTint);
+              this._unlitTileMaterials.add(mat);
+            } else if (mat.isMeshStandardMaterial) {
+              mat.roughness = Math.max(0.78, mat.roughness ?? 0.85);
+              mat.metalness = Math.min(0.10, mat.metalness ?? 0.0);
+            }
           }
+        }
+      });
+    });
+
+    tiles.addEventListener('dispose-model', ({ scene: modelScene }) => {
+      if (!modelScene) return;
+      modelScene.traverse((obj) => {
+        if (!obj.isMesh || !obj.material) return;
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (let i = 0; i < mats.length; i++) {
+          this._unlitTileMaterials.delete(mats[i]);
         }
       });
     });
@@ -453,9 +475,17 @@ export class WorldEngine {
     const sunDir = this._astro.sun.dirLocal;
     const moonDir = this._astro.moon.dirLocal;
     const sunElev = this._astro.sun.elevRad;
+    const sunElevDeg = this._astro.sun.elevDeg;
 
-    const dayT = THREE.MathUtils.smoothstep(sunElev, -0.09, 0.22);
-    const sunsetT = THREE.MathUtils.smoothstep(sunElev, -0.12, 0.04) * (1 - THREE.MathUtils.smoothstep(sunElev, 0.06, 0.28));
+    // Physically grounded real-world light curves:
+    //   dayT:      0 below horizon -> 1 at +22 deg high sun
+    //   goldenT:   peaks around -2 deg .. +10 deg (true golden hour & sunset!)
+    //   twilightT: civil/nautical dusk from -12 deg .. +2 deg
+    //   moonBoost: gentle cool silver moonlight ONLY when moon is above horizon at night
+    const dayT = THREE.MathUtils.smoothstep(sunElevDeg, -1.5, 22.0);
+    const goldenT = THREE.MathUtils.smoothstep(sunElevDeg, -6.5, 1.0) * (1.0 - THREE.MathUtils.smoothstep(sunElevDeg, 3.0, 18.0));
+    const twilightT = THREE.MathUtils.smoothstep(sunElevDeg, -14.0, -0.5);
+    const moonUp = THREE.MathUtils.smoothstep(this._astro.moon.elevDeg, -2.0, 20.0);
     const playerH = playerScale * 1.8;
     const spaceMix = THREE.MathUtils.clamp((Math.log10(Math.max(1.8, playerH)) - 2.6) / 2.2, 0, 1);
 
@@ -475,32 +505,73 @@ export class WorldEngine {
     this.skyMat.uniforms.uMoonDir.value.copy(moonDir);
     this.skyMat.uniforms.uSpaceMix.value = spaceMix;
     this.skyMat.uniforms.uTime.value = this._clockSec;
-    this.starMat.opacity = Math.max(spaceMix * 0.95, (1 - dayT) * 0.92);
+    // Stars emerge naturally in twilight/night (< -2 deg) or high space (never bright during daytime/sunset!)
+    const nightStarVis = THREE.MathUtils.smoothstep(-sunElevDeg, 1.5, 11.0);
+    this.starMat.opacity = Math.max(spaceMix * 0.95, nightStarVis * 0.94);
 
-    // 3. Position real sun directional light + tight soft shadow box right around the player!
+    // 3. Real-life astronomical lighting for BOTH PBR meshes (avatar/props) AND unlit Google 3D Tiles!
+    // At sunset (0 deg), terrain drops to ~38% warm dusky amber; twilight ~18% deep blue; midnight ~7-12% moonlit!
+    const baseNightR = 0.055 + moonUp * 0.055;
+    const baseNightG = 0.072 + moonUp * 0.068;
+    const baseNightB = 0.118 + moonUp * 0.095;
+    const twiR = THREE.MathUtils.lerp(baseNightR, 0.24, twilightT);
+    const twiG = THREE.MathUtils.lerp(baseNightG, 0.22, twilightT);
+    const twiB = THREE.MathUtils.lerp(baseNightB, 0.30, twilightT);
+
+    let tintR = THREE.MathUtils.lerp(twiR, 1.00, dayT);
+    let tintG = THREE.MathUtils.lerp(twiG, 0.99, dayT);
+    let tintB = THREE.MathUtils.lerp(twiB, 0.97, dayT);
+    // Warm golden-amber sunset glow right around sunrise/sunset (-4 deg .. +12 deg)
+    tintR = Math.min(1.0, tintR + goldenT * 0.16);
+    tintG = Math.min(1.0, tintG + goldenT * 0.04);
+    tintB = Math.max(0.05, tintB - goldenT * 0.06);
+
+    this._unlitTerrainTint.setRGB(tintR, tintG, tintB);
+    if (this._unlitTileMaterials.size > 0) {
+      for (const mat of this._unlitTileMaterials) {
+        mat.color.copy(this._unlitTerrainTint);
+      }
+    }
+
+    // Matching real-life PBR lights (sun + hemisphere + minimal ambient + real moonlight)
     const shDist = Math.max(32, Math.min(180, 34 * Math.min(playerScale, 4)));
     this.sunLight.target.position.copy(playerLocalPos);
     this.sunLight.position.copy(playerLocalPos).addScaledVector(sunDir, shDist * 2.5);
-    this.sunLight.intensity = 0.15 + dayT * 2.35;
+    this.sunLight.intensity = dayT * 2.15 + goldenT * 0.32;
     this.sunLight.color.setRGB(
       1.0,
-      THREE.MathUtils.lerp(0.72, 0.97, 1 - sunsetT * 0.8),
-      THREE.MathUtils.lerp(0.45, 0.90, 1 - sunsetT * 0.9)
+      THREE.MathUtils.lerp(0.96, 0.56, goldenT),
+      THREE.MathUtils.lerp(0.90, 0.26, goldenT)
     );
-    this.sunLight.castShadow = this.quality !== 'mobile' && playerScale < 12 && dayT > 0.06;
+    this.sunLight.castShadow = this.quality !== 'mobile' && playerScale < 12 && sunElevDeg > 1.5;
 
-    this.hemiLight.intensity = THREE.MathUtils.lerp(0.62, 0.92, dayT);
-    this.ambientLight.intensity = THREE.MathUtils.lerp(0.55, 0.42, dayT);
+    this.hemiLight.intensity = THREE.MathUtils.lerp(0.045 + moonUp * 0.04, 0.62, dayT) + goldenT * 0.14;
+    this.hemiLight.color.setRGB(
+      THREE.MathUtils.lerp(0.16, 0.72, dayT) + goldenT * 0.35,
+      THREE.MathUtils.lerp(0.24, 0.85, dayT) + goldenT * 0.08,
+      THREE.MathUtils.lerp(0.42, 1.00, dayT) - goldenT * 0.15
+    );
+    this.hemiLight.groundColor.setRGB(
+      THREE.MathUtils.lerp(0.04, 0.26, dayT) + goldenT * 0.08,
+      THREE.MathUtils.lerp(0.05, 0.28, dayT) + goldenT * 0.02,
+      THREE.MathUtils.lerp(0.09, 0.34, dayT)
+    );
+
+    this.ambientLight.intensity = THREE.MathUtils.lerp(0.025 + moonUp * 0.025, 0.18, dayT) + goldenT * 0.04;
+    this.ambientLight.color.setRGB(tintR, tintG, tintB);
+
     this.moonLight.position.copy(playerLocalPos).addScaledVector(moonDir, 100);
-    this.moonLight.intensity = (1 - dayT) * Math.max(0.25, moonDir.y + 0.35) * 0.72;
+    this.moonLight.intensity = (1 - dayT) * moonUp * 0.24;
 
-    // Gentle aerial perspective fog (very light at ground level, zero haze in space!)
+    this.renderer.toneMappingExposure = THREE.MathUtils.lerp(0.86, 1.02, dayT) + goldenT * 0.04;
+
+    // Gentle aerial perspective fog matching real time of day (very light at ground level, zero haze in space!)
     if (this.scene.fog) {
-      this.scene.fog.density = (1 - spaceMix) * (playerScale < 20 ? 0.00014 : 0.000015);
+      this.scene.fog.density = (1 - spaceMix) * (playerScale < 20 ? 0.00013 : 0.000015);
       this.scene.fog.color.setRGB(
-        THREE.MathUtils.lerp(0.05, 0.62, dayT),
-        THREE.MathUtils.lerp(0.08, 0.77, dayT),
-        THREE.MathUtils.lerp(0.15, 0.92, dayT)
+        THREE.MathUtils.lerp(0.02, 0.60, dayT) + goldenT * 0.28,
+        THREE.MathUtils.lerp(0.03, 0.76, dayT) + goldenT * 0.10,
+        THREE.MathUtils.lerp(0.07, 0.92, dayT)
       );
     }
 

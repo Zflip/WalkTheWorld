@@ -53,6 +53,9 @@ const WATER_FRAG = `
   uniform vec3 uSunDir;
   uniform float uSunElev;
   uniform vec3 uCamPos;
+  uniform vec2 uMeshCenter;
+  uniform float uHalfSize;
+  uniform float uScaleFade;
   varying vec3 vWorldPos;
   varying float vWaveH;
 
@@ -112,31 +115,47 @@ const WATER_FRAG = `
     vec3 V = normalize(uCamPos - vWorldPos);
     float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.2);
 
-    float dayT = smoothstep(-0.08, 0.22, uSunElev);
-    vec3 deepCol    = mix(vec3(0.025, 0.075, 0.155), vec3(0.025, 0.19, 0.32), dayT);
-    vec3 shallowCol = mix(vec3(0.045, 0.15, 0.24), vec3(0.07, 0.45, 0.52), dayT);
-    vec3 skyRefl    = mix(vec3(0.08, 0.15, 0.28), vec3(0.45, 0.72, 0.96), dayT);
+    float dayT = smoothstep(-0.08, 0.28, uSunElev);
+    float sunsetT = smoothstep(-0.10, 0.02, uSunElev) * (1.0 - smoothstep(0.05, 0.24, uSunElev));
+    float twilightT = smoothstep(-0.22, -0.02, uSunElev);
 
-    float shoreBand = 1.0 - smoothstep(0.40, 0.90, waterMask);
-    vec3 col = mix(deepCol, shallowCol, shoreBand * 0.72 + ripple * 0.16);
-    col = mix(col, skyRefl, clamp(fresnel * 0.78 + 0.08, 0.0, 0.88));
+    vec3 deepNight  = vec3(0.008, 0.018, 0.042);
+    vec3 deepDay    = vec3(0.022, 0.18, 0.31);
+    vec3 shalNight  = vec3(0.014, 0.036, 0.068);
+    vec3 shalDay    = vec3(0.065, 0.43, 0.51);
+    vec3 skyNight   = vec3(0.025, 0.045, 0.095);
+    vec3 skyDay     = vec3(0.45, 0.72, 0.96);
 
-    // Real Sun specular glitter across moving waves
+    vec3 deepCol    = mix(deepNight, deepDay, dayT);
+    vec3 shallowCol = mix(shalNight, shalDay, dayT);
+    vec3 skyRefl    = mix(skyNight, skyDay, dayT);
+    skyRefl = mix(skyRefl, vec3(0.76, 0.34, 0.16), sunsetT * 0.72);
+
+    float shoreBand = 1.0 - smoothstep(0.40, 0.88, waterMask);
+    vec3 col = mix(deepCol, shallowCol, shoreBand * 0.68 + ripple * 0.14);
+    col = mix(col, skyRefl, clamp(fresnel * 0.76 + 0.06, 0.0, 0.86));
+
+    // Real Sun specular glitter across moving waves (warm orange at sunset, crisp gold at day!)
     vec3 L = normalize(uSunDir);
     vec3 H = normalize(L + V);
-    float spec = pow(max(dot(N, H), 0.0), 96.0) * smoothstep(-0.02, 0.12, uSunElev);
-    col += vec3(1.0, 0.94, 0.80) * spec * 1.45;
+    float spec = pow(max(dot(N, H), 0.0), 96.0) * smoothstep(-0.02, 0.10, uSunElev);
+    vec3 specCol = mix(vec3(1.0, 0.54, 0.22), vec3(1.0, 0.94, 0.80), dayT);
+    col += specCol * spec * 1.35;
 
-    // Animated shoreline lapping foam + wind-blown whitecaps
+    // Animated shoreline lapping foam + wind-blown whitecaps (properly dimmed at dusk/night!)
+    float foamLit = mix(0.18, 0.96, max(dayT, twilightT * 0.38));
+    vec3 foamCol = mix(vec3(0.92, 0.97, 1.0), vec3(1.0, 0.78, 0.62), sunsetT * 0.65) * foamLit;
     float foamWave = sin(vWorldPos.x * 0.45 + vWorldPos.z * 0.45 - uTime * 2.4 + ripple * 4.0) * 0.5 + 0.5;
-    float shoreFoam = shoreBand * smoothstep(0.42, 0.82, foamWave * 0.65 + ripple * 0.55) * 0.75;
-    float whitecap = smoothstep(0.76, 0.94, ripple + vWaveH * 0.18) * clamp(uWindStrength, 0.0, 1.0) * 0.45;
-    col = mix(col, vec3(0.92, 0.97, 1.0), clamp(shoreFoam + whitecap, 0.0, 0.85));
+    float shoreFoam = shoreBand * smoothstep(0.42, 0.82, foamWave * 0.65 + ripple * 0.55) * 0.72;
+    float whitecap = smoothstep(0.76, 0.94, ripple + vWaveH * 0.18) * clamp(uWindStrength, 0.0, 1.0) * 0.42;
+    col = mix(col, foamCol, clamp(shoreFoam + whitecap, 0.0, 0.85));
 
-    // Distance fade neatly at the outer edges of the local 7 km semantic tile atlas
+    // Silky smooth radial edge fade + semantic atlas fade -> ZERO visible rectangular mesh edges!
     float boxEdge = min(min(u, 1.0 - u), min(v, 1.0 - v));
-    float boxFade = smoothstep(0.004, 0.055, boxEdge);
-    float alpha = edgeAlpha * boxFade * mix(0.84, 0.94, fresnel);
+    float boxFade = smoothstep(0.008, 0.09, boxEdge);
+    float radDist = length(vWorldPos.xz - uMeshCenter) / max(1.0, uHalfSize);
+    float radFade = 1.0 - smoothstep(0.68, 0.99, radDist);
+    float alpha = edgeAlpha * boxFade * radFade * uScaleFade * mix(0.92, 0.98, fresnel);
 
     gl_FragColor = vec4(col, alpha);
   }
@@ -153,8 +172,9 @@ export class WaterSystem {
     this.hasWaterLevel = false;
     this._time = 0;
 
-    // High-resolution silky-smooth local 3D water mesh (follows player X/Z seamlessly!)
-    const geo = new THREE.PlaneGeometry(2600, 2600, 144, 144);
+    // Wide 6.4 km silky-smooth local 3D water mesh (matches 5x5 Z14 atlas with radial edge fade!)
+    this.halfSize = 3200;
+    const geo = new THREE.PlaneGeometry(this.halfSize * 2, this.halfSize * 2, 160, 160);
     geo.rotateX(-Math.PI / 2);
 
     this.mat = new THREE.ShaderMaterial({
@@ -173,6 +193,9 @@ export class WaterSystem {
         uSunDir: { value: new THREE.Vector3(0.4, 0.7, -0.5) },
         uSunElev: { value: 0.6 },
         uCamPos: { value: new THREE.Vector3() },
+        uMeshCenter: { value: new THREE.Vector2(0, 0) },
+        uHalfSize: { value: this.halfSize },
+        uScaleFade: { value: 1.0 },
       },
       transparent: true,
       depthWrite: false,
@@ -217,18 +240,17 @@ export class WaterSystem {
   update(dt, playerLocalPos, playerScale = 1.0) {
     this._time += Math.min(dt, 0.05);
 
-    // Hide local flat plane once zoomed out to continental/planetary scale (> 80x)
-    const showLocal = this.mapData.bounds.ready && playerScale < 80;
+    // Smoothly fade local water out between 70x and 130x scale (zero abrupt popping!)
+    const scaleFade = 1.0 - THREE.MathUtils.smoothstep(playerScale, 70, 130);
+    const showLocal = this.mapData.bounds.ready && scaleFade > 0.01;
     this.mesh.visible = showLocal;
     if (!showLocal) return;
 
-    // Snap plane center to 32 m grid increments so waves never swim/jitter when walking!
-    const snap = 32;
-    this.mesh.position.set(
-      Math.round(playerLocalPos.x / snap) * snap,
-      this.localWaterY,
-      Math.round(playerLocalPos.z / snap) * snap
-    );
+    // Snap plane center to 40 m grid increments so waves never swim/jitter when walking!
+    const snap = 40;
+    const cx = Math.round(playerLocalPos.x / snap) * snap;
+    const cz = Math.round(playerLocalPos.z / snap) * snap;
+    this.mesh.position.set(cx, this.localWaterY, cz);
 
     const mb = this.mapData.mercBounds;
     const u = this.mat.uniforms;
@@ -245,5 +267,7 @@ export class WaterSystem {
     u.uSunDir.value.copy(this.engine.getSunDirLocal());
     u.uSunElev.value = this.engine.getSunElevRad();
     u.uCamPos.value.copy(this.engine.camera.position);
+    u.uMeshCenter.value.set(cx, cz);
+    u.uScaleFade.value = scaleFade;
   }
 }
