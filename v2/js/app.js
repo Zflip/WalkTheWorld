@@ -27,14 +27,14 @@ import { SoundEngineV2 } from './audio.js?v=6';
 import { GoogleAuthManagerV2 } from './auth.js?v=6';
 import { MultiplayerManagerV2 } from './multiplayer.js?v=6';
 import { Backpack3DV2 } from './backpack3d.js?v=6';
-import { CarSystemV2 } from './cars.js?v=6';
+import { CarSystemV2 } from './cars.js?v=7';
 import { BoatSystemV2 } from './boats.js?v=6';
 import { FpvDroneV2 } from './drone.js?v=6';
 import { CombatSystemV2 } from './combat.js?v=6';
 import { KothSystemV2 } from './koth.js?v=6';
 import { HouseInteriorSystemV2 } from './interiors.js?v=6';
 import { GraffitiSystemV2 } from './graffiti.js?v=6';
-import { WorldEffectsV2 } from './worldfx.js?v=6';
+import { WorldEffectsV2 } from './worldfx.js?v=7';
 import { GamepadControllerV2 } from './gamepad.js?v=6';
 import { ArModeV2 } from './ar.js?v=6';
 

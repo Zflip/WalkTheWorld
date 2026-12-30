@@ -155,22 +155,24 @@ export class CarSystemV2 {
   }
 
   maybeSpawnRoadsideCars(latDeg, lonDeg) {
-    if (!this.mapData.bounds.ready || !this.engine.tilesReady || this.player.scale > 2.5) return;
+    // Wait until player has solid street-level ground lock & detailed tiles streamed so cars NEVER spawn floating!
+    if (!this.mapData.bounds.ready || !this.engine.tilesReady || !this.player.hasGroundLock || !this.player.isGrounded || this.engine.tilesLoadedCount < 16 || this.player.scale > 2.2) return;
     const moved = haversineMeters(latDeg, lonDeg, this._lastSpawnLat, this._lastSpawnLon);
     if (moved < 95 && this.cars.length >= 3) return;
 
-    const spots = this.mapData.findRoadsideCarSpots(latDeg, lonDeg, 240, 6);
+    const spots = this.mapData.findRoadsideCarSpots(latDeg, lonDeg, 220, 6);
     if (spots.length === 0) return;
 
     this._lastSpawnLat = latDeg;
     this._lastSpawnLon = lonDeg;
     this._clearCars();
 
+    const nowMs = performance.now();
     for (let i = 0; i < spots.length; i++) {
       const sp = spots[i];
       const local = this.engine.geodeticToLocal(sp.lat, sp.lon, 0, new THREE.Vector3());
-      const gY = this.engine.pickGroundLocalY(local.x, local.z, this.player.localPos.y + 45, 120);
-      if (!Number.isFinite(gY)) continue;
+      const gY = this.engine.pickGroundLocalY(local.x, local.z, this.player.localPos.y + 30, 120);
+      if (!Number.isFinite(gY) || Math.abs(gY - this.player.localPos.y) > 28) continue;
 
       const palette = BEATUP_PALETTES[i % BEATUP_PALETTES.length];
       const mesh = buildBeatupCarMesh(palette);
@@ -189,6 +191,7 @@ export class CarSystemV2 {
         steerRad: 0,
         pitchRad: 0,
         rollRad: 0,
+        refineUntilMs: nowMs + 4000,
       });
     }
   }
@@ -236,9 +239,17 @@ export class CarSystemV2 {
   update(dt, input) {
     const safeDt = Math.min(dt, 0.05);
     if (!this.activeCar) {
-      // Keep parked cars anchored accurately to current floating origin!
+      // Keep parked cars flush on street elevation & anchored accurately to floating origin!
+      const nowMs = performance.now();
       for (const c of this.cars) {
         this.engine.geodeticToLocal(c.lat, c.lon, c.alt, this._tmpVec);
+        if (nowMs < (c.refineUntilMs || 0)) {
+          const gY = this.engine.pickGroundLocalY(this._tmpVec.x, this._tmpVec.z, this._tmpVec.y + 18, 90);
+          if (Number.isFinite(gY) && Math.abs(gY - this.player.localPos.y) < 35) {
+            c.alt = gY;
+            this._tmpVec.y = gY;
+          }
+        }
         c.mesh.position.copy(this._tmpVec);
       }
       this.maybeSpawnRoadsideCars(this.player.latDeg, this.player.lonDeg);
