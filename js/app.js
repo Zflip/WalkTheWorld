@@ -209,8 +209,34 @@ class WalkTheWorldApp {
     this._bindUI();
     this._populatePresets();
     this._initMultiplayerUI();
-    this._hydrateSavedCredentials();
+    this._setupVersionChooser();
     this._startLoop();
+  }
+
+  _setupVersionChooser() {
+    const params = new URLSearchParams(window.location.search);
+    const engineParam = (params.get('engine') || '').toLowerCase();
+    const elChooser = document.getElementById('versionChooser');
+    const btnClassic = document.getElementById('btnLaunchClassic');
+
+    if (engineParam === 'v2') {
+      window.location.replace('./v2/' + window.location.search);
+      return;
+    }
+
+    if (!elChooser || engineParam === 'classic') {
+      elChooser?.classList.add('hidden');
+      this._hydrateSavedCredentials();
+      return;
+    }
+
+    let launched = false;
+    btnClassic?.addEventListener('click', () => {
+      if (launched) return;
+      launched = true;
+      elChooser.classList.add('hidden');
+      this._hydrateSavedCredentials();
+    });
   }
 
   _bindUI() {
