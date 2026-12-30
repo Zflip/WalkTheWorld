@@ -36,15 +36,35 @@ export const DEFAULT_CESIUM_ION_TOKEN =
 
 export const GOOGLE_3D_TILES_ASSET_ID = 2275207;
 
+export const PLAYER_COLORS = [
+  { name: 'Ocean', hex: '#2563eb' },
+  { name: 'Crimson', hex: '#dc2626' },
+  { name: 'Emerald', hex: '#059669' },
+  { name: 'Amber', hex: '#d97706' },
+  { name: 'Violet', hex: '#7c3aed' },
+  { name: 'Teal', hex: '#0891b2' },
+];
+
 export const STORAGE_KEYS = {
   FOV: 'wtw_v2_fov_deg',
   LOOK_SENSITIVITY: 'wtw_v2_look_sens',
   CLOUD_TRANSPARENCY: 'wtw_v2_cloud_trans_pct',
   CLOUD_PRECIP_COLORS: 'wtw_v2_cloud_precip_colors',
+  COUNTRY_BORDERS: 'wtw_v2_country_borders',
   QUALITY: 'wtw_v2_quality',
   AUDIO_MUTED: 'wtw_v2_audio_muted',
   SHECKLES: 'wtw_v2_sheckles',
   QUESTS_DONE: 'wtw_v2_quests_done',
+  GAMEPAD_CAL: 'wtw_v2_gamepad_cal',
+  HOUSES: 'wtw_v2_houses',
+  BED_SPAWN: 'wtw_v2_bed_spawn',
+  SHELF_ITEMS: 'wtw_v2_shelf_items',
+  GOOGLE_CLIENT_ID: 'walktheworld_google_client_id',
+  GOOGLE_USER: 'walktheworld_google_user',
+  ACCOUNT_SETTINGS_PREFIX: 'wtw_v2_acct_settings_',
+  MP_NAME: 'wtw_mp_name',
+  MP_NAME_CUSTOM: 'wtw_mp_name_custom',
+  MP_COLOR: 'wtw_mp_color',
 };
 
 export const PRESET_LOCATIONS = [

@@ -264,19 +264,53 @@ export class WorldMapDataEngine {
         if (f.type !== 2) continue;
         const cls = String(f.properties?.class || '');
         if (f.properties?.brunnel === 'tunnel') continue;
+        const isBridge = f.properties?.brunnel === 'bridge';
         if (['motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'minor', 'service', 'track', 'path'].includes(cls)) {
-          roads.push({ lines: f.loadGeometry(), cls, extent: ext });
+          const lines = f.loadGeometry();
+          const geoLines = [];
+          // Convert driveable car roads to exact lat/lon polylines for roadside car spawning!
+          if (!isBridge && ['primary', 'secondary', 'tertiary', 'minor', 'service'].includes(cls)) {
+            for (let l = 0; l < lines.length; l++) {
+              const line = lines[l];
+              if (!line || line.length < 2) continue;
+              const pts = [];
+              for (let k = 0; k < line.length; k++) {
+                pts.push(toLatLon(line[k].x, line[k].y, ext));
+              }
+              geoLines.push(pts);
+            }
+          }
+          roads.push({ lines, geoLines, cls, isBridge, extent: ext });
         }
       }
     }
 
-    // 5. Building footprints
+    // 5. Building footprints (with exact lat/lon outer polygon for instant exact-shape House Interiors!)
     const bldLayer = vt.layers.building;
     if (bldLayer) {
       const ext = bldLayer.extent || 4096;
       for (let i = 0; i < bldLayer.length; i++) {
         const f = bldLayer.feature(i);
-        if (f.type === 3) buildings.push({ rings: f.loadGeometry(), extent: ext });
+        if (f.type !== 3) continue;
+        const rings = f.loadGeometry();
+        let geoRing = null;
+        if (rings?.[0]?.length >= 3) {
+          geoRing = [];
+          let sumLat = 0, sumLon = 0;
+          const r0 = rings[0];
+          const len = r0.length;
+          for (let k = 0; k < len; k++) {
+            const ll = toLatLon(r0[k].x, r0[k].y, ext);
+            geoRing.push(ll);
+            sumLat += ll.lat;
+            sumLon += ll.lon;
+          }
+          const cLat = sumLat / len;
+          const cLon = sumLon / len;
+          buildings.push({ rings, geoRing, centerLat: cLat, centerLon: cLon, extent: ext });
+        } else {
+          buildings.push({ rings, geoRing: null, centerLat: 0, centerLon: 0, extent: ext });
+        }
       }
     }
 
@@ -390,6 +424,8 @@ export class WorldMapDataEngine {
 
     const mergedPois = [];
     const seenPoi = new Set();
+    const mergedRoads = [];
+    const mergedBuildings = [];
 
     for (const { dx, dy, tile } of tileEntries) {
       if (!tile) continue;
@@ -397,6 +433,7 @@ export class WorldMapDataEngine {
       const oy = (dy + TILE_GRID_RADIUS) * tilePx;
       const box = (dx + TILE_GRID_RADIUS) * bTilePx;
       const boy = (dy + TILE_GRID_RADIUS) * bTilePx;
+      const isNearCenter = Math.abs(dx) <= 1 && Math.abs(dy) <= 1;
 
       // RED CHANNEL: Pixel-Exact Water (oceans, lakes, ponds, wide rivers + narrow streams/canals!)
       ctx.fillStyle = '#ff0000';
@@ -423,11 +460,23 @@ export class WorldMapDataEngine {
           rd.cls === 'primary' || rd.cls === 'secondary' ? 3.8 :
           rd.cls === 'tertiary' || rd.cls === 'minor' ? 2.6 : 1.6;
         drawLines(ctx, rd.lines, rd.extent, ox, oy, tilePx, lw);
+        if (isNearCenter && rd.geoLines?.length) {
+          for (const pts of rd.geoLines) {
+            mergedRoads.push({ cls: rd.cls, pts });
+          }
+        }
       }
 
-      // BUILDING MASK
+      // BUILDING MASK & Exact Building Polygons
       for (const b of tile.buildings) {
         drawPolys(bCtx, b.rings, b.extent, box, boy, bTilePx);
+        if (isNearCenter && b.geoRing) {
+          mergedBuildings.push({
+            ring: b.geoRing,
+            centerLat: b.centerLat,
+            centerLon: b.centerLon,
+          });
+        }
       }
 
       // Collect deduplicated real-world POIs
@@ -495,6 +544,8 @@ export class WorldMapDataEngine {
     }
 
     this.pois = mergedPois;
+    this.roads = mergedRoads;
+    this.buildings = mergedBuildings;
     this.semanticTexture.needsUpdate = true;
     this.callbacks.onMapDataReady?.({
       poiCount: this.pois.length,
@@ -614,5 +665,171 @@ export class WorldMapDataEngine {
       if (p.distM >= minDistM) return p;
     }
     return list[0] || null;
+  }
+
+  /**
+   * Find exact ROADSIDE parking spots strictly NEXT TO real vector roads (offset ~4.6 m onto curb/shoulder,
+   * NEVER in water, NEVER inside buildings, NEVER in the middle of the lane!).
+   */
+  findRoadsideCarSpots(latDeg, lonDeg, maxRadiusM = 280, maxSpots = 8) {
+    if (!this.bounds.ready || this.roads.length === 0) return [];
+    const cosLat = Math.max(0.15, Math.cos((latDeg * Math.PI) / 180));
+    const candidates = [];
+
+    for (let i = 0; i < this.roads.length; i++) {
+      const pts = this.roads[i].pts;
+      for (let k = 0; k < pts.length - 1; k++) {
+        const a = pts[k];
+        const b = pts[k + 1];
+        const midLat = (a.lat + b.lat) * 0.5;
+        const midLon = (a.lon + b.lon) * 0.5;
+        const d = haversineMeters(latDeg, lonDeg, midLat, midLon);
+        if (d < 14 || d > maxRadiusM) continue;
+
+        const dE = (b.lon - a.lon) * 111320 * cosLat;
+        const dN = (b.lat - a.lat) * 111320;
+        const segLen = Math.hypot(dE, dN);
+        if (segLen < 12) continue;
+
+        const headingRad = Math.atan2(dE, dN);
+        // Right-hand curb perpendicular vector (clockwise 90 deg from road direction)
+        const rightE = dN / segLen;
+        const rightN = -dE / segLen;
+
+        // Try right curb first, then left curb (4.6 m off centerline -> parked cleanly NEXT TO road!)
+        for (const side of [1, -1]) {
+          const offsetM = 4.6 * side;
+          const pLat = midLat + (rightN * offsetM) / 111320;
+          const pLon = midLon + (rightE * offsetM) / (111320 * cosLat);
+          const sf = this.sampleSurface(pLat, pLon);
+          if (!sf.ready || sf.isWater || sf.isBuilding) continue;
+          // Double check 2 m further outward isn't water either (never spawn hanging over a river embankment!)
+          const oLat = midLat + (rightN * (offsetM + 2.2 * side)) / 111320;
+          const oLon = midLon + (rightE * (offsetM + 2.2 * side)) / (111320 * cosLat);
+          if (this.sampleSurface(oLat, oLon).isWater) continue;
+
+          candidates.push({
+            lat: pLat,
+            lon: pLon,
+            headingRad: side === 1 ? headingRad : (headingRad + Math.PI) % (Math.PI * 2),
+            distM: d,
+          });
+          break;
+        }
+      }
+    }
+
+    candidates.sort((a, b) => a.distM - b.distM);
+    const chosen = [];
+    for (const c of candidates) {
+      let tooClose = false;
+      for (const prev of chosen) {
+        if (haversineMeters(c.lat, c.lon, prev.lat, prev.lon) < 38) {
+          tooClose = true;
+          break;
+        }
+      }
+      if (!tooClose) {
+        chosen.push(c);
+        if (chosen.length >= maxSpots) break;
+      }
+    }
+    return chosen;
+  }
+
+  /**
+   * Find exact SHORELINE boat spots strictly IN WATER right next to dry land (6-12 m off shore,
+   * NEVER on land, NEVER stranded out in deep open ocean!).
+   */
+  findShorelineBoatSpots(latDeg, lonDeg, maxRadiusM = 420, maxSpots = 4) {
+    if (!this.bounds.ready) return [];
+    const cosLat = Math.max(0.15, Math.cos((latDeg * Math.PI) / 180));
+    const found = [];
+
+    // Radial ring scan around player checking exact water/land transitions!
+    for (let r = 18; r <= maxRadiusM && found.length < maxSpots; r += 26) {
+      const steps = Math.max(16, Math.round((2 * Math.PI * r) / 28));
+      for (let i = 0; i < steps && found.length < maxSpots; i++) {
+        const ang = (i / steps) * Math.PI * 2;
+        const pLat = latDeg + (Math.cos(ang) * r) / 111320;
+        const pLon = lonDeg + (Math.sin(ang) * r) / (111320 * cosLat);
+        const sf = this.sampleSurface(pLat, pLon);
+        if (!sf.ready || !sf.isWater) continue;
+
+        // Verify this water point has DRY LAND within 10-16 m (shoreline!) AND open water 12 m opposite!
+        let landDir = null;
+        for (let d = 0; d < 8; d++) {
+          const a = (d / 8) * Math.PI * 2;
+          const nLat = pLat + (Math.cos(a) * 13) / 111320;
+          const nLon = pLon + (Math.sin(a) * 13) / (111320 * cosLat);
+          const nSf = this.sampleSurface(nLat, nLon);
+          if (nSf.ready && !nSf.isWater && !nSf.isRoad) {
+            landDir = a;
+            break;
+          }
+        }
+        if (landDir === null) continue;
+
+        // Confirm opposite direction (toward open water) is also water (not a 2 m drainage ditch!)
+        const openA = landDir + Math.PI;
+        const wLat = pLat + (Math.cos(openA) * 10) / 111320;
+        const wLon = pLon + (Math.sin(openA) * 10) / (111320 * cosLat);
+        if (!this.sampleSurface(wLat, wLon).isWater) continue;
+
+        // Space boats cleanly at least 55 m apart
+        let tooClose = false;
+        for (const prev of found) {
+          if (haversineMeters(pLat, pLon, prev.lat, prev.lon) < 55) {
+            tooClose = true;
+            break;
+          }
+        }
+        if (!tooClose) {
+          found.push({
+            lat: pLat,
+            lon: pLon,
+            headingRad: openA, // Bow pointing cleanly out toward open water!
+            distM: r,
+          });
+        }
+      }
+    }
+    return found;
+  }
+
+  /**
+   * Find the exact building polygon enclosing or immediately next to (latDeg, lonDeg) — powers instant
+   * exact-shape House Interiors without waiting for external Overpass queries!
+   */
+  findNearestBuilding(latDeg, lonDeg, maxDistM = 35) {
+    if (!this.bounds.ready || this.buildings.length === 0) return null;
+    let best = null;
+    let bestDist = maxDistM;
+
+    const pointInPoly = (lat, lon, ring) => {
+      let inside = false;
+      for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+        const yi = ring[i].lat, xi = ring[i].lon;
+        const yj = ring[j].lat, xj = ring[j].lon;
+        if (((yi > lat) !== (yj > lat)) && (lon < ((xj - xi) * (lat - yi)) / ((yj - yi) || 1e-12) + xi)) {
+          inside = !inside;
+        }
+      }
+      return inside;
+    };
+
+    for (let i = 0; i < this.buildings.length; i++) {
+      const b = this.buildings[i];
+      const d = haversineMeters(latDeg, lonDeg, b.centerLat, b.centerLon);
+      if (d > maxDistM + 35) continue;
+      if (pointInPoly(latDeg, lonDeg, b.ring)) {
+        return b;
+      }
+      if (d < bestDist) {
+        bestDist = d;
+        best = b;
+      }
+    }
+    return best;
   }
 }

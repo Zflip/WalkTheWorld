@@ -1,7 +1,11 @@
 /**
- * WalkTheWorld V2 — Unified Desktop, Mobile Touch & Controller Input System
- * Includes Look Sensitivity slider scaling (0.2x..3.0x), stuck-pointer-proof mobile joystick,
- * and hold-to-grow / hold-to-shrink mobile buttons.
+ * WalkTheWorld V2 — Unified Desktop, Mobile Touch & Vehicle/Combat Input System
+ *
+ *   - Look Sensitivity slider scaling (0.2x..3.0x)
+ *   - Backpack-centric tools: B/Tab opens 3D Backpack, R reloads, E interacts (car/boat/door/shelf),
+ *     T opens chat (Esc closes), V toggles 1P/3P, M map, J quests (NO old U/F/Y/H/1-5 hotkeys!)
+ *   - Automatic Mobile Steering Arrows when driving a car/boat (replaces walking joystick cleanly!)
+ *   - Stuck-pointer-proof mobile joystick & hold-to-grow / hold-to-shrink mobile buttons
  */
 
 export class InputControllerV2 {
@@ -17,12 +21,15 @@ export class InputControllerV2 {
     this.isMouseDragging = false;
     this.lastMouseX = 0;
     this.lastMouseY = 0;
+    this.fireHeld = false;
+    this.mouseDeltaFrame = { dx: 0, dy: 0 };
 
     const coarseNoHover = window.matchMedia('(pointer: coarse) and (hover: none)').matches;
     const mobileUA = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
     this.isTouchDevice = coarseNoHover || mobileUA;
     this.forceTouch = false;
     this.paused = true;
+    this.drivingUi = false;
 
     this.joyPointerId = null;
     this.joyOriginX = 0;
@@ -31,6 +38,11 @@ export class InputControllerV2 {
     this.joyX = 0;
     this.joyY = 0;
     this.joyAutoSprint = false;
+
+    this.mobSteerLeft = false;
+    this.mobSteerRight = false;
+    this.mobGas = false;
+    this.mobBrake = false;
 
     this.lookPointerId = null;
     this.lastLookX = 0;
@@ -51,11 +63,30 @@ export class InputControllerV2 {
     this.elJoystickZone = document.getElementById('joystickZone');
     this.elJoystickBase = document.getElementById('joystickBase');
     this.elJoystickKnob = document.getElementById('joystickKnob');
+    this.elSteerArrows = document.getElementById('mobSteerArrows');
     this.elLookZone = document.getElementById('lookZone');
     this.btnMobJump = document.getElementById('mobBtnJump');
     this.btnMobSprint = document.getElementById('mobBtnSprint');
     this.btnMobGrow = document.getElementById('mobBtnGrow');
     this.btnMobShrink = document.getElementById('mobBtnShrink');
+    this.btnMobSteerL = document.getElementById('mobBtnSteerLeft');
+    this.btnMobSteerR = document.getElementById('mobBtnSteerRight');
+    this.btnMobGas = document.getElementById('mobBtnGas');
+    this.btnMobBrake = document.getElementById('mobBtnBrake');
+    this.elMobDrivePedals = document.getElementById('mobDrivePedals');
+    this.elMobWalkActions = document.getElementById('mobWalkActions');
+  }
+
+  setDrivingUi(isDriving) {
+    this.drivingUi = Boolean(isDriving);
+    if (!this.drivingUi) {
+      this.mobSteerLeft = this.mobSteerRight = this.mobGas = this.mobBrake = false;
+    } else {
+      this.joyX = this.joyY = 0;
+      this.joyPointerId = null;
+      this._resetJoyVisual();
+    }
+    this.refreshVisibility();
   }
 
   setLookSensitivity(mult) {
@@ -76,12 +107,14 @@ export class InputControllerV2 {
     this.paused = Boolean(paused);
     if (this.paused) {
       this.keys.clear();
+      this.fireHeld = false;
       this.joyX = 0;
       this.joyY = 0;
       this.joyPointerId = null;
       this.lookPointerId = null;
       this.mobileJumpHeld = false;
       this.isMouseDragging = false;
+      this.mobSteerLeft = this.mobSteerRight = this.mobGas = this.mobBrake = false;
       this._stopScaleHold();
       this._resetJoyVisual();
       if (document.pointerLockElement === this.canvas) {
@@ -97,6 +130,12 @@ export class InputControllerV2 {
     this.elMobileControls?.classList.toggle('hidden', !showTouch);
     this.elDesktopHint?.classList.toggle('hidden', !showDesktop || this.isPointerLocked);
     this.elCrosshair?.classList.toggle('hidden', !this.isPointerLocked || this.paused);
+
+    // Swap walking joystick for Left/Right steering arrows + Gas/Brake pedals while driving!
+    this.elJoystickZone?.classList.toggle('hidden', this.drivingUi);
+    this.elSteerArrows?.classList.toggle('hidden', !this.drivingUi);
+    this.elMobWalkActions?.classList.toggle('hidden', this.drivingUi);
+    this.elMobDrivePedals?.classList.toggle('hidden', !this.drivingUi);
   }
 
   _bindDesktop() {
@@ -105,14 +144,17 @@ export class InputControllerV2 {
       const tag = e.target?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       const code = e.code;
-      if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(code)) {
+      if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Tab'].includes(code)) {
         e.preventDefault();
       }
       if (!this.keys.has(code)) {
         if (code === 'KeyT') { e.preventDefault(); this.callbacks.onOpenChat?.(); return; }
+        if (code === 'KeyB' || code === 'Tab') { this.callbacks.onToggleBackpack?.(); return; }
+        if (code === 'KeyE') { this.callbacks.onInteract?.(); }
+        if (code === 'KeyR') { this.callbacks.onReload?.(); }
+        if (code === 'KeyQ') { this.callbacks.onPrimaryAction?.(); }
         if (code === 'Space') this.jumpQueued = true;
         if (code === 'KeyV') this.callbacks.onToggleView?.();
-        if (code === 'KeyF') this.callbacks.onToggleFly?.();
         if (code === 'KeyG') this.callbacks.onSnapGround?.();
         if (code === 'KeyM') this.callbacks.onOpenTeleport?.();
         if (code === 'KeyJ') this.callbacks.onOpenQuests?.();
@@ -128,6 +170,7 @@ export class InputControllerV2 {
     window.addEventListener('keyup', (e) => this.keys.delete(e.code));
     window.addEventListener('blur', () => {
       this.keys.clear();
+      this.fireHeld = false;
       this.isMouseDragging = false;
       this.joyPointerId = null;
       this.joyX = 0;
@@ -138,7 +181,10 @@ export class InputControllerV2 {
     let downX = 0, downY = 0;
     this.canvas.addEventListener('pointerdown', (e) => {
       if (this.paused || e.pointerType !== 'mouse' || e.button !== 0) return;
-      if (!this.isPointerLocked) {
+      if (this.isPointerLocked) {
+        this.fireHeld = true;
+        this.callbacks.onPrimaryDown?.();
+      } else {
         this.isMouseDragging = true;
         downX = e.clientX;
         downY = e.clientY;
@@ -150,6 +196,7 @@ export class InputControllerV2 {
     this.canvas.addEventListener('click', (e) => {
       if (this.paused || this.shouldShowTouchUI() || e.button !== 0 || this.isPointerLocked) return;
       if (Math.hypot(e.clientX - downX, e.clientY - downY) > 8) return;
+      if (this.callbacks.shouldBlockPointerLock?.()) return;
       try {
         const p = this.canvas.requestPointerLock?.({ unadjustedMovement: true });
         if (p?.catch) p.catch(() => this.canvas.requestPointerLock?.());
@@ -158,7 +205,13 @@ export class InputControllerV2 {
       }
     });
 
-    window.addEventListener('pointerup', () => { this.isMouseDragging = false; });
+    window.addEventListener('pointerup', () => {
+      this.isMouseDragging = false;
+      if (this.fireHeld) {
+        this.fireHeld = false;
+        this.callbacks.onPrimaryUp?.();
+      }
+    });
 
     this.canvas.addEventListener('wheel', (e) => {
       if (this.paused) return;
@@ -169,7 +222,13 @@ export class InputControllerV2 {
     document.addEventListener('pointerlockchange', () => {
       this.isPointerLocked = document.pointerLockElement === this.canvas;
       if (this.isPointerLocked) this._pointerLockTime = performance.now();
-      else this.isMouseDragging = false;
+      else {
+        this.isMouseDragging = false;
+        if (this.fireHeld) {
+          this.fireHeld = false;
+          this.callbacks.onPrimaryUp?.();
+        }
+      }
       this.refreshVisibility();
     });
 
@@ -181,10 +240,11 @@ export class InputControllerV2 {
         const dx = e.movementX || 0;
         const dy = e.movementY || 0;
         if (Math.abs(dx) > 120 || Math.abs(dy) > 120) return;
-        this.callbacks.onLook?.(
-          Math.max(-0.45, Math.min(0.45, dx * sens)),
-          Math.max(-0.45, Math.min(0.45, -dy * sens))
-        );
+        const rx = Math.max(-0.45, Math.min(0.45, dx * sens));
+        const ry = Math.max(-0.45, Math.min(0.45, -dy * sens));
+        this.mouseDeltaFrame.dx += rx;
+        this.mouseDeltaFrame.dy += ry;
+        this.callbacks.onLook?.(rx, ry);
       } else if (this.isMouseDragging) {
         const dx = e.clientX - this.lastMouseX;
         const dy = e.clientY - this.lastMouseY;
@@ -198,7 +258,7 @@ export class InputControllerV2 {
 
   _bindMobile() {
     this.elJoystickZone?.addEventListener('pointerdown', (e) => {
-      if (this.paused || this.joyPointerId !== null) return;
+      if (this.paused || this.drivingUi || this.joyPointerId !== null) return;
       e.preventDefault();
       e.stopPropagation();
       this.joyPointerId = e.pointerId;
@@ -227,6 +287,21 @@ export class InputControllerV2 {
     window.addEventListener('pointermove', onJoyMove, { passive: false });
     window.addEventListener('pointerup', onJoyEnd);
     window.addEventListener('pointercancel', onJoyEnd);
+
+    // Mobile Steering Left / Right Arrows + Gas / Brake while driving!
+    const bindHold = (btn, setter) => {
+      if (!btn) return;
+      const down = (e) => { e.preventDefault(); e.stopPropagation(); btn.classList.add('active'); setter(true); };
+      const up = () => { btn.classList.remove('active'); setter(false); };
+      btn.addEventListener('pointerdown', down);
+      btn.addEventListener('pointerup', up);
+      btn.addEventListener('pointercancel', up);
+      btn.addEventListener('pointerleave', up);
+    };
+    bindHold(this.btnMobSteerL, (v) => { this.mobSteerLeft = v; });
+    bindHold(this.btnMobSteerR, (v) => { this.mobSteerRight = v; });
+    bindHold(this.btnMobGas, (v) => { this.mobGas = v; });
+    bindHold(this.btnMobBrake, (v) => { this.mobBrake = v; });
 
     this.elLookZone?.addEventListener('pointerdown', (e) => {
       if (this.paused || this.lookPointerId !== null) return;
@@ -325,22 +400,35 @@ export class InputControllerV2 {
     if (this.elJoystickKnob) this.elJoystickKnob.style.transform = 'translate3d(0,0,0)';
   }
 
-  pollFrameInput() {
+  consumeMouseDelta() {
+    const out = { dx: this.mouseDeltaFrame.dx, dy: this.mouseDeltaFrame.dy };
+    this.mouseDeltaFrame.dx = 0;
+    this.mouseDeltaFrame.dy = 0;
+    return out;
+  }
+
+  pollFrameInput(gp = null) {
     if (this.paused) {
       this.jumpQueued = false;
-      return { forward: 0, right: 0, sprint: false, crouch: false, jumpPressed: false, jumpHeld: false };
+      return { forward: 0, right: 0, sprint: false, crouch: false, jumpPressed: false, jumpHeld: false, fireHeld: false };
     }
     const kbFwd = (this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0) - (this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0);
     const kbRight = (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0) - (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0);
-    const jumpPressed = this.jumpQueued;
+    const mobDriveFwd = (this.mobGas ? 1 : 0) - (this.mobBrake ? 1 : 0);
+    const mobDriveSteer = (this.mobSteerRight ? 1 : 0) - (this.mobSteerLeft ? 1 : 0);
+    const gpFwd = gp?.connected ? gp.leftY : 0;
+    const gpRight = gp?.connected ? gp.leftX : 0;
+
+    const jumpPressed = this.jumpQueued || Boolean(gp?.jumpPressed);
     this.jumpQueued = false;
     return {
-      forward: Math.max(-1, Math.min(1, kbFwd + this.joyY)),
-      right: Math.max(-1, Math.min(1, kbRight + this.joyX)),
-      sprint: this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.mobileSprint || this.joyAutoSprint,
-      crouch: this.keys.has('KeyC') || this.keys.has('ControlLeft') || this.keys.has('ControlRight'),
+      forward: Math.max(-1, Math.min(1, kbFwd + this.joyY + mobDriveFwd + gpFwd)),
+      right: Math.max(-1, Math.min(1, kbRight + this.joyX + mobDriveSteer + gpRight)),
+      sprint: this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.mobileSprint || this.joyAutoSprint || Boolean(gp?.sprint),
+      crouch: this.keys.has('KeyC') || this.keys.has('ControlLeft') || this.keys.has('ControlRight') || Boolean(gp?.crouch),
       jumpPressed,
-      jumpHeld: this.keys.has('Space') || this.mobileJumpHeld,
+      jumpHeld: this.keys.has('Space') || this.mobileJumpHeld || Boolean(gp?.jumpHeld),
+      fireHeld: this.fireHeld || Boolean(gp?.fireHeld),
     };
   }
 }

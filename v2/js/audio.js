@@ -132,6 +132,48 @@ export class SoundEngineV2 {
     this._tone(1046.5, 1046.5, 0.26, 0.10, 'triangle', 0.32);
   }
 
+  playPunch() {
+    this._tone(210, 75, 0.11, 0.11, 'triangle');
+  }
+
+  playHit() {
+    this._tone(140, 48, 0.14, 0.16, 'sawtooth');
+  }
+
+  playReload() {
+    this._tone(620, 420, 0.06, 0.06, 'square', 0);
+    this._tone(480, 760, 0.07, 0.06, 'square', 0.18);
+  }
+
+  playGunshot(weaponId = 'pistol') {
+    const ctx = this._ensure();
+    if (!ctx || !this._noiseBuf) return;
+    const now = ctx.currentTime;
+    const src = ctx.createBufferSource();
+    src.buffer = this._noiseBuf;
+    const f = ctx.createBiquadFilter();
+    f.type = 'lowpass';
+    const g = ctx.createGain();
+
+    const cfg = {
+      pistol:  { freq: 1800, dur: 0.14, vol: 0.22, punch: 150 },
+      smg:     { freq: 2200, dur: 0.09, vol: 0.16, punch: 180 },
+      rifle:   { freq: 2600, dur: 0.19, vol: 0.26, punch: 120 },
+      shotgun: { freq: 1100, dur: 0.28, vol: 0.34, punch: 85  },
+    }[weaponId] || { freq: 1800, dur: 0.14, vol: 0.22, punch: 150 };
+
+    f.frequency.setValueAtTime(cfg.freq, now);
+    f.frequency.exponentialRampToValueAtTime(180, now + cfg.dur);
+    g.gain.setValueAtTime(cfg.vol, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + cfg.dur);
+    src.connect(f);
+    f.connect(g);
+    g.connect(ctx.destination);
+    src.start(now);
+    src.stop(now + cfg.dur + 0.02);
+    this._tone(cfg.punch, 35, cfg.dur * 0.7, cfg.vol * 0.65, 'triangle');
+  }
+
   _tone(f0, f1, dur, vol, type = 'sine', delay = 0) {
     const ctx = this._ensure();
     if (!ctx) return;
