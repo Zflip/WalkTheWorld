@@ -8,7 +8,7 @@
   <meta name="theme-color" content="#070b14" />
   <link rel="icon" type="image/svg+xml" href="../icon.svg" />
   <title>WalkTheWorld V2 — Next-Gen Three.js 3D Earth</title>
-  <link rel="stylesheet" href="./styles.css?v=1" />
+  <link rel="stylesheet" href="./styles.css?v=6" />
 
   <script type="importmap">
     {
@@ -36,11 +36,17 @@
     </div>
   </div>
 
+  <!-- Optional AR Rear Camera Feed (behind 50% transparent 3D world) -->
+  <video id="arVideoBg" class="ar-video-bg hidden" playsinline autoplay muted></video>
+
   <!-- 3D Three.js WebGL2 Viewport -->
   <div id="viewport" class="viewport" aria-label="WalkTheWorld V2 3D Viewport"></div>
 
   <!-- Subtle Crosshair (Pointer Lock) -->
   <div id="crosshair" class="crosshair hidden" aria-hidden="true"><span></span></div>
+
+  <!-- 3D Backpack Item Hover Tooltip -->
+  <div id="backpackHoverTip" class="backpack-hover-tip hidden"></div>
 
   <!-- Toast Banner -->
   <div id="statusToast" class="status-toast hidden" role="status" aria-live="polite">
@@ -48,7 +54,7 @@
     <span id="statusToastText">Loading WalkTheWorld V2...</span>
   </div>
 
-  <!-- Top HUD -->
+  <!-- Top HUD (Clean — all tools/weapons live inside your 3D Physics Backpack!) -->
   <header id="topHud" class="top-hud hidden">
     <div class="hud-group">
       <button id="btnLocation" class="hud-pill" type="button" title="Teleport anywhere on Earth (M)">
@@ -73,8 +79,21 @@
     </div>
 
     <div class="hud-group">
+      <button id="btnBackpack" class="hud-icon-btn" type="button" title="Open 3D Physics Backpack (B / Tab)">
+        <span>🎒</span>
+      </button>
       <button id="btnQuests" class="hud-icon-btn quest-btn" type="button" title="Real-World Map Quests (J)">
         <span>🎯</span>
+      </button>
+      <button id="btnMultiplayer" class="hud-icon-btn" type="button" title="Online Explorers & Google Profile">
+        <span>👥</span>
+        <span id="mpCountBadge" class="mp-badge">1</span>
+      </button>
+      <button id="btnVoiceToggle" class="hud-icon-btn" type="button" title="Toggle Proximity Voice Chat">
+        <span id="voiceIconLabel">🎙️</span>
+      </button>
+      <button id="btnArMode" class="hud-icon-btn" type="button" title="AR Camera & Photoscan Mode">
+        <span>📷</span>
       </button>
       <button id="btnViewMode" class="hud-icon-btn active" type="button" title="Toggle 1st / 3rd Person (V)">
         <span id="viewModeLabel">3P</span>
@@ -94,15 +113,25 @@
   <!-- Compact Subbar (FPS, Sheckles, Expandable Info, Mobile Fullscreen) -->
   <div id="hudSubbar" class="hud-subbar hidden">
     <div id="hudFps" class="sub-badge fps-badge">-- FPS</div>
-    <div class="sub-badge sheckles-badge" title="Sheckles earned from real-world quests">🪙 <span id="hudShecklesVal">0</span></div>
+    <div class="sub-badge sheckles-badge" title="Sheckles earned from quests & KOTH">🪙 <span id="hudShecklesVal">0</span></div>
     <button id="btnInfoToggle" class="sub-btn" type="button" aria-expanded="false">
       <span>Info</span>
       <span id="infoChevron">▾</span>
     </button>
+    <button id="btnChatOpen" class="sub-btn" type="button" title="Open Global Chat (T)">💬 Chat</button>
     <button id="btnFullscreen" class="sub-btn mobile-only" type="button" title="Fullscreen">
       <span id="fullscreenIcon">⛶</span>
       <span>Full</span>
     </button>
+  </div>
+
+  <!-- KOTH HUD (Auto-hidden unless 2+ players online & within 2 km!) -->
+  <div id="kothHud" class="koth-hud hidden">
+    <div>
+      <strong id="kothHudTitle">👑 King of the Hill</strong>
+      <small id="kothHudSub">Unclaimed</small>
+    </div>
+    <div id="kothHudTimer" class="koth-timer">10:00</div>
   </div>
 
   <!-- Active Real-World POI Quest Tracker Banner -->
@@ -117,6 +146,24 @@
     <button id="btnCancelQuest" class="quest-cancel-btn" type="button" title="Clear active quest">✕</button>
   </div>
 
+  <!-- FPV Drone Minimal Acro OSD (NO aviohorizon!) -->
+  <div id="droneHud" class="drone-hud hidden">
+    <span>🛸 ACRO</span>
+    <span id="droneHudSpeed">0 km/h</span>
+    <span>AGL <strong id="droneHudAlt">0 m</strong></span>
+    <span>TILT <strong id="droneHudTilt">22°</strong></span>
+    <button id="btnDroneTiltDown" class="mini-btn" type="button">▼</button>
+    <button id="btnDroneTiltUp" class="mini-btn" type="button">▲</button>
+    <div class="drone-thr-wrap"><div id="droneThrBar" class="drone-thr-bar"></div></div>
+    <button id="btnExitDrone" class="mini-btn danger" type="button">Land / Exit</button>
+  </div>
+
+  <!-- Mobile Dual-Thumb Acro Drone Sticks -->
+  <div id="droneMobSticks" class="drone-mob-sticks hidden">
+    <div id="droneStickLeft" class="drone-stick-zone left"><div class="joystick-base"><div id="droneKnobLeft" class="joystick-knob"></div></div></div>
+    <div id="droneStickRight" class="drone-stick-zone right"><div class="joystick-base"><div id="droneKnobRight" class="joystick-knob"></div></div></div>
+  </div>
+
   <!-- Expandable Telemetry & Live Semantic Map Info Box -->
   <aside id="telemetryCard" class="telemetry-card hidden" aria-label="Player and live map telemetry">
     <div class="tel-row"><span>Player Height</span><strong id="hudPlayerHeight">180 cm</strong></div>
@@ -129,23 +176,71 @@
     <div class="tel-row"><span>Weather</span><strong id="hudWeather">Syncing...</strong></div>
   </aside>
 
+  <!-- Context Interact Pill (Car, Boat, Door, Storage Shelf — positioned safely AWAY from mobile joystick!) -->
+  <button id="interactPill" class="interact-pill hidden" type="button">🚗 Enter Car (E)</button>
+
+  <!-- Combat HUD (Auto-hidden unless near another player or holding weapon!) -->
+  <div id="combatHud" class="combat-hud hidden">
+    <div class="hp-bar-wrap"><div id="combatHpFill" class="hp-bar-fill"></div></div>
+    <strong id="combatHpText" style="font-size:12px;">100 HP</strong>
+    <span id="combatWeaponPill" class="combat-weapon-pill">🥊 Fists</span>
+    <span id="combatSizeLockPill" class="combat-lock-pill hidden">🔒 Size lock 10s</span>
+    <button id="btnHolsterWeapon" class="mini-btn hidden" type="button">Holster</button>
+  </div>
+
+  <!-- House Interior Builder Toolbar -->
+  <div id="houseBuildHud" class="tool-toolbar hidden">
+    <small id="houseBuildHint">🚪 Aim at a house wall and Left-Click to place a Door!</small>
+    <button id="btnBuildDoor" class="mini-btn" type="button">🚪 Door</button>
+    <button id="btnBuildWindow" class="mini-btn" type="button">🪟 Window</button>
+    <button id="btnBuildBed" class="mini-btn" type="button">🛏️ Respawn Bed</button>
+    <button id="btnBuildShelf" class="mini-btn" type="button">🪵 Storage Shelf</button>
+    <button id="btnExitBuild" class="mini-btn danger" type="button">Done</button>
+  </div>
+
+  <!-- 3D Freehand Graffiti Toolbar -->
+  <div id="graffitiHud" class="tool-toolbar hidden">
+    <small>🎨 Hold Left-Click to spray freehand 3D graffiti onto any wall or street!</small>
+    <div id="graffitiSwatches" style="display:flex;gap:6px;align-items:center;"></div>
+    <button id="btnClearGraffiti" class="mini-btn" type="button">Clear</button>
+    <button id="btnExitGraffiti" class="mini-btn danger" type="button">Done</button>
+  </div>
+
+  <!-- AR Camera & Photoscan Toolbar -->
+  <div id="arHud" class="tool-toolbar hidden">
+    <small>📷 AR Mode (50% Transparent Aligned 3D World)</small>
+    <button id="btnArCaptureScan" class="mini-btn" type="button">📸 Scan 3D Points</button>
+    <button id="btnExitAr" class="mini-btn danger" type="button">Exit AR</button>
+  </div>
+
+  <!-- Global Multiplayer Chat Overlay (T to open, Esc to close!) -->
+  <div id="chatPanel" class="chat-panel hidden">
+    <div id="chatLog" class="chat-log"></div>
+    <form id="chatForm" class="chat-form hidden">
+      <input id="chatInput" type="text" maxlength="180" placeholder="Say something worldwide... (Enter to send, Esc to close)" autocomplete="off" />
+      <button class="mini-btn" type="submit">Send</button>
+    </form>
+  </div>
+
   <!-- Desktop Hint Bar -->
   <div id="desktopHint" class="desktop-hint hidden">
     <span>Click to lock mouse (or drag to look)</span>
     <span class="sep">•</span>
     <span><kbd>WASD</kbd> Walk</span>
     <span><kbd>Shift</kbd> Run</span>
-    <span><kbd>Space</kbd> Jump / Vault</span>
+    <span><kbd>Space</kbd> Jump/Vault</span>
     <span><kbd>C</kbd> Crouch</span>
     <span><kbd>Scroll</kbd>/<kbd>[ ]</kbd> Size</span>
+    <span><kbd>B</kbd> Backpack</span>
+    <span><kbd>E</kbd> Car/Boat/Door</span>
+    <span><kbd>R</kbd> Reload</span>
+    <span><kbd>T</kbd> Chat</span>
     <span><kbd>J</kbd> Quests</span>
     <span><kbd>V</kbd> 1P/3P</span>
-    <span><kbd>F</kbd> Fly</span>
-    <span><kbd>G</kbd> Ground</span>
     <span><kbd>M</kbd> Map</span>
   </div>
 
-  <!-- Mobile Touch Controls -->
+  <!-- Mobile Touch Controls (Joystick swaps cleanly to Left/Right Steering Arrows while driving!) -->
   <div id="mobileControls" class="mobile-controls hidden">
     <div id="lookZone" class="look-zone" aria-label="Drag anywhere to look"></div>
     <div id="joystickZone" class="joystick-zone" aria-label="Movement joystick">
@@ -153,11 +248,19 @@
         <div id="joystickKnob" class="joystick-knob"></div>
       </div>
     </div>
-    <div class="mobile-actions">
+    <div id="mobSteerArrows" class="mob-steer-arrows hidden">
+      <button id="mobBtnSteerLeft" class="mob-steer-btn" type="button" aria-label="Steer Left">◀</button>
+      <button id="mobBtnSteerRight" class="mob-steer-btn" type="button" aria-label="Steer Right">▶</button>
+    </div>
+    <div id="mobWalkActions" class="mobile-actions">
       <button id="mobBtnShrink" class="mob-btn mob-scale" type="button"><span>➖</span><small>Smaller</small></button>
       <button id="mobBtnGrow" class="mob-btn mob-scale" type="button"><span>➕</span><small>Larger</small></button>
       <button id="mobBtnSprint" class="mob-btn" type="button"><span>⚡</span><small>Run</small></button>
       <button id="mobBtnJump" class="mob-btn mob-jump" type="button"><span>⬆️</span><small>Jump</small></button>
+    </div>
+    <div id="mobDrivePedals" class="mobile-actions hidden">
+      <button id="mobBtnBrake" class="mob-btn" type="button"><span>🛑</span><small>Rev</small></button>
+      <button id="mobBtnGas" class="mob-btn mob-jump" type="button"><span>⛽</span><small>Gas</small></button>
     </div>
   </div>
 
@@ -172,7 +275,6 @@
         </div>
         <button id="btnCloseQuests" class="modal-close" type="button" aria-label="Close">✕</button>
       </div>
-
       <div class="quest-quick-grid">
         <button class="quest-quick-btn" data-cat="cafe" type="button">☕ Nearest Cafe</button>
         <button class="quest-quick-btn" data-cat="park" type="button">🌳 Nearest Park</button>
@@ -181,9 +283,71 @@
         <button class="quest-quick-btn" data-cat="shop" type="button">🛍️ Nearest Shop</button>
         <button class="quest-quick-btn" data-cat="" type="button">✨ Random Nearby</button>
       </div>
-
       <h3 class="section-label">Nearby Real-World Places (<span id="questModalPoiCount">0</span>)</h3>
       <div id="questPoiList" class="poi-list"></div>
+    </div>
+  </div>
+
+  <!-- Multiplayer & Google Profile Modal (Single Public World!) -->
+  <div id="mpModal" class="modal-backdrop hidden">
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="mpModalTitle">
+      <div class="modal-header">
+        <div>
+          <span class="modal-badge">PUBLIC WORLD · LIVE MULTIPLAYER</span>
+          <h2 id="mpModalTitle">👥 Online Explorers (<span id="mpModalOnline">1</span>)</h2>
+        </div>
+        <button id="btnCloseMp" class="modal-close" type="button" aria-label="Close">✕</button>
+      </div>
+
+      <div class="settings-grid">
+        <label class="setting-row">
+          <span>Your Explorer Name (defaults to your spawn city)</span>
+          <input id="inputPlayerName" class="input-field" type="text" maxlength="22" placeholder="Explorer" />
+        </label>
+        <div class="setting-row">
+          <span>Jacket Color</span>
+          <div id="mpColorSwatches" style="display:flex;gap:8px;"></div>
+        </div>
+        <div class="setting-row">
+          <span>Google Account (Profile Face + Auto-Saved Settings)</span>
+          <div id="googleAccountBox" style="display:flex;flex-direction:column;gap:8px;">
+            <div id="googleSignedOutArea">
+              <div id="googleSignInBtnSlot"></div>
+              <div style="display:flex;gap:6px;margin-top:6px;">
+                <input id="inputGoogleClientId" class="input-field" type="text" placeholder="Optional Google OAuth Client ID (.apps.googleusercontent.com)" style="flex:1;font-size:11.5px;" />
+                <button id="btnSaveGoogleCid" class="mini-btn" type="button">Set</button>
+              </div>
+            </div>
+            <div id="googleSignedInArea" class="hidden" style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
+              <div style="display:flex;align-items:center;gap:8px;">
+                <img id="googleUserImg" alt="" style="width:32px;height:32px;border-radius:50%;" />
+                <div>
+                  <strong id="googleUserName" style="font-size:13px;display:block;"></strong>
+                  <small style="color:#4ade80;font-size:11px;">Settings auto-saved · Face photo active</small>
+                </div>
+              </div>
+              <button id="btnGoogleSignOut" class="mini-btn danger" type="button">Sign out</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <h3 class="section-label">Players Online Worldwide</h3>
+      <div id="mpPeerList" class="poi-list"></div>
+    </div>
+  </div>
+
+  <!-- 3D Storage Shelf Modal -->
+  <div id="shelfModal" class="modal-backdrop hidden">
+    <div class="modal-card" role="dialog" aria-modal="true">
+      <div class="modal-header">
+        <div>
+          <span class="modal-badge">HOUSE STORAGE SHELF</span>
+          <h2>🪵 Store &amp; Retrieve Backpack Items</h2>
+        </div>
+        <button id="btnCloseShelf" class="modal-close" type="button" aria-label="Close">✕</button>
+      </div>
+      <div id="shelfItemList" class="poi-list"></div>
     </div>
   </div>
 
@@ -212,7 +376,7 @@
         <label class="setting-row">
           <span>Graphics Detail (3D Tiles &amp; Shadows)</span>
           <select id="selectQuality" class="input-field">
-            <option value="auto" selected>Auto (60 FPS Balanced)</option>
+            <option value="auto" selected>Auto (60–120 FPS Balanced)</option>
             <option value="high">High Detail (Ultra 3D Tiles + Shadows)</option>
             <option value="balanced">Medium</option>
             <option value="mobile">Performance (Max FPS / No Shadows)</option>
@@ -231,28 +395,51 @@
 
         <label class="setting-row">
           <div class="slider-top"><span>Cloud Transparency</span><strong id="cloudTransValueLabel">60%</strong></div>
-          <input id="sliderCloudTrans" type="range" min="0" max="100" step="1" value="60" />
+          <input id="sliderCloudTrans" type="range" min="0" max="100" step="5" value="60" />
         </label>
 
-        <label class="setting-toggle">
-          <span>Rain &amp; Snow Cloud Colors (Top Layer Blue / Pink)</span>
+        <label class="setting-check">
           <input id="checkCloudPrecip" type="checkbox" />
+          <span>Show Rain (Blue) &amp; Snow (Pink) on Top Cloud Layer</span>
         </label>
 
-        <label class="setting-toggle">
-          <span>Walking Head Bob (1P)</span>
+        <label class="setting-check">
+          <input id="checkCountryBorders" type="checkbox" />
+          <span>Show Country Borders Shining Through Clouds</span>
+        </label>
+
+        <label class="setting-check">
           <input id="checkHeadBob" type="checkbox" checked />
+          <span>Walking Head Bob (1st-Person)</span>
         </label>
 
-        <label class="setting-toggle">
-          <span>Force Touch Controls on Desktop</span>
+        <label class="setting-check">
           <input id="checkForceTouch" type="checkbox" />
+          <span>Force Touch Controls on Desktop</span>
         </label>
+
+        <!-- Gamepad Controller Stick Calibration -->
+        <div class="gp-cal-box">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <strong style="font-size:12.5px;">🎮 Controller Calibration</strong>
+            <small id="gpStatusLabel" style="color:#94a3b8;font-size:11px;">No controller connected</small>
+          </div>
+          <div class="gp-sticks-row">
+            <div class="gp-stick-pad" title="Left Stick"><div id="gpDotL" class="gp-stick-dot"></div></div>
+            <div class="gp-stick-pad" title="Right Stick"><div id="gpDotR" class="gp-stick-dot"></div></div>
+            <div style="display:flex;flex-direction:column;gap:6px;flex:1;">
+              <button id="btnGpCalCenter" class="mini-btn" type="button">Calibrate Neutral Center</button>
+              <button id="btnGpCalReset" class="mini-btn" type="button">Reset Calibration</button>
+            </div>
+          </div>
+          <div class="slider-top" style="font-size:11.5px;"><span>Stick Deadzone</span><strong id="gpDzLabel">0.12</strong></div>
+          <input id="sliderGpDeadzone" type="range" min="0.02" max="0.40" step="0.02" value="0.12" />
+        </div>
       </div>
     </div>
   </div>
 
-  <!-- Teleport / World Map Modal -->
+  <!-- Teleport Modal -->
   <div id="teleportModal" class="modal-backdrop hidden">
     <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="tpTitle">
       <div class="modal-header">
@@ -279,6 +466,6 @@
     </div>
   </div>
 
-  <script type="module" src="./js/app.js?v=5"></script>
+  <script type="module" src="./js/app.js?v=6"></script>
 </body>
 </html>

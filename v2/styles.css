@@ -647,3 +647,301 @@ html, body {
   .preset-grid { grid-template-columns: 1fr; }
   .quest-quick-grid { grid-template-columns: 1fr 1fr; }
 }
+
+/* ===== V2 Full Feature Set HUD & Modals (Multiplayer, Chat, Backpack, Vehicles, Drone, Combat, KOTH, Interiors, Graffiti, AR) ===== */
+.ar-video-bg {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  z-index: 0;
+  pointer-events: none;
+}
+
+.mp-badge {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: #22c55e;
+  color: #052e16;
+  font-size: 10px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.hud-icon-btn { position: relative; }
+
+/* Interact Pill — Positioned cleanly at BOTTOM-CENTER, AWAY from mobile left joystick! */
+.interact-pill {
+  position: fixed;
+  bottom: calc(92px + var(--safe-bottom));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 42;
+  padding: 10px 18px;
+  border-radius: 999px;
+  border: 1px solid rgba(56, 189, 248, 0.72);
+  background: rgba(10, 20, 38, 0.90);
+  color: #e0f2fe;
+  font: 700 13px/1 inherit;
+  backdrop-filter: blur(12px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  cursor: pointer;
+}
+.interact-pill:hover { background: rgba(14, 116, 144, 0.45); }
+
+/* Mobile Steering Arrows (replaces joystick cleanly when driving car/boat!) */
+.mob-steer-arrows {
+  position: fixed;
+  left: 16px;
+  bottom: calc(28px + var(--safe-bottom));
+  z-index: 28;
+  display: flex;
+  gap: 12px;
+  pointer-events: auto;
+}
+.mob-steer-btn {
+  width: 68px;
+  height: 68px;
+  border-radius: 18px;
+  border: 2px solid rgba(148, 163, 184, 0.45);
+  background: rgba(15, 23, 42, 0.78);
+  color: #f8fafc;
+  font-size: 26px;
+  font-weight: 800;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.mob-steer-btn.active { border-color: #38bdf8; background: rgba(56, 189, 248, 0.3); }
+
+/* Backpack 3D Hover Tooltip */
+.backpack-hover-tip {
+  position: fixed;
+  z-index: 75;
+  padding: 6px 12px;
+  border-radius: 10px;
+  background: rgba(7, 12, 24, 0.92);
+  border: 1px solid rgba(56, 189, 248, 0.65);
+  color: #e0f2fe;
+  font-size: 12px;
+  font-weight: 700;
+  pointer-events: none;
+  box-shadow: 0 6px 18px rgba(0,0,0,0.45);
+}
+
+/* Combat HUD (Auto-hidden unless near another player or holding weapon!) */
+.combat-hud {
+  position: fixed;
+  bottom: calc(64px + var(--safe-bottom));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 14px;
+  border-radius: 16px;
+  background: rgba(10, 15, 28, 0.88);
+  border: 1px solid rgba(248, 113, 113, 0.45);
+  backdrop-filter: blur(12px);
+}
+.hp-bar-wrap {
+  width: 112px;
+  height: 12px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+}
+.hp-bar-fill {
+  height: 100%;
+  width: 100%;
+  background: linear-gradient(90deg, #ef4444, #22c55e);
+  transition: width 0.15s ease;
+}
+.combat-weapon-pill { font-size: 12px; font-weight: 700; color: #f8fafc; }
+.combat-lock-pill { font-size: 11px; font-weight: 700; color: #fbbf24; }
+
+/* KOTH HUD (Auto-hidden unless 2+ players & within 2 km!) */
+.koth-hud {
+  position: fixed;
+  top: calc(58px + var(--safe-top));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 16px;
+  border-radius: 14px;
+  background: rgba(20, 16, 8, 0.88);
+  border: 1px solid rgba(250, 204, 21, 0.65);
+  backdrop-filter: blur(12px);
+}
+.koth-hud strong { color: #fde047; font-size: 12.5px; display: block; }
+.koth-hud small { color: #e2e8f0; font-size: 11px; }
+.koth-timer {
+  font-family: ui-monospace, monospace;
+  font-size: 14px;
+  font-weight: 800;
+  color: #facc15;
+  padding: 3px 8px;
+  border-radius: 8px;
+  background: rgba(250, 204, 21, 0.14);
+}
+
+/* Global Multiplayer Chat Overlay */
+.chat-panel {
+  position: fixed;
+  left: 12px;
+  bottom: calc(64px + var(--safe-bottom));
+  z-index: 55;
+  width: min(340px, 86vw);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  pointer-events: none;
+}
+.chat-panel.open { pointer-events: auto; }
+.chat-log {
+  max-height: 170px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  border-radius: 12px;
+  background: rgba(7, 12, 24, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  font-size: 12px;
+}
+.chat-panel:not(.open) .chat-log:empty { display: none; }
+.chat-line strong { margin-right: 5px; }
+.chat-form {
+  display: flex;
+  gap: 6px;
+}
+.chat-form input {
+  flex: 1;
+  padding: 8px 11px;
+  border-radius: 10px;
+  border: 1px solid rgba(56, 189, 248, 0.55);
+  background: rgba(9, 15, 29, 0.94);
+  color: #f8fafc;
+  font-size: 12.5px;
+  outline: none;
+}
+
+/* FPV Drone Minimal OSD (NO aviohorizon!) + Mobile Dual-Thumb Acro Sticks */
+.drone-hud {
+  position: fixed;
+  top: calc(58px + var(--safe-top));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 44;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 14px;
+  border-radius: 14px;
+  background: rgba(7, 12, 24, 0.84);
+  border: 1px solid rgba(56, 189, 248, 0.5);
+  font: 700 12px/1 ui-monospace, monospace;
+  color: #7dd3fc;
+}
+.drone-thr-wrap { width: 62px; height: 8px; background: rgba(255,255,255,0.14); border-radius: 99px; overflow: hidden; }
+.drone-thr-bar { height: 100%; width: 30%; background: #38bdf8; }
+.drone-mob-sticks {
+  position: fixed;
+  inset: 0;
+  z-index: 43;
+  pointer-events: none;
+}
+.drone-stick-zone {
+  position: fixed;
+  bottom: calc(26px + var(--safe-bottom));
+  width: 124px;
+  height: 124px;
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.drone-stick-zone.left { left: 18px; }
+.drone-stick-zone.right { right: 18px; }
+
+/* House Builder, Graffiti & AR Toolbars */
+.tool-toolbar {
+  position: fixed;
+  bottom: calc(64px + var(--safe-bottom));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 46;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-radius: 16px;
+  background: rgba(9, 15, 29, 0.90);
+  border: 1px solid rgba(56, 189, 248, 0.48);
+  backdrop-filter: blur(12px);
+  max-width: 94vw;
+}
+.tool-toolbar small { color: #cbd5e1; font-size: 11.5px; width: 100%; text-align: center; }
+.color-swatch {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 2px solid rgba(255,255,255,0.28);
+  cursor: pointer;
+}
+.color-swatch.active { border-color: #ffffff; transform: scale(1.18); box-shadow: 0 0 10px rgba(255,255,255,0.55); }
+
+/* Gamepad Calibration Box */
+.gp-cal-box {
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.gp-sticks-row { display: flex; gap: 14px; align-items: center; }
+.gp-stick-pad {
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  border: 1px solid rgba(148,163,184,0.4);
+  background: rgba(2,6,23,0.75);
+  position: relative;
+}
+.gp-stick-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #38bdf8;
+  position: absolute;
+  left: 23px;
+  top: 23px;
+}
+.mini-btn {
+  padding: 6px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: rgba(255,255,255,0.08);
+  color: #f8fafc;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.mini-btn:hover { border-color: rgba(56,189,248,0.65); }
+.mini-btn.danger { border-color: rgba(248,113,113,0.5); color: #fecaca; }
