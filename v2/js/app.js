@@ -34,7 +34,7 @@ import { CombatSystemV2 } from './combat.js?v=6';
 import { KothSystemV2 } from './koth.js?v=6';
 import { HouseInteriorSystemV2 } from './interiors.js?v=6';
 import { GraffitiSystemV2 } from './graffiti.js?v=6';
-import { WorldEffectsV2 } from './worldfx.js?v=7';
+import { WorldEffectsV2 } from './worldfx.js?v=8';
 import { GamepadControllerV2 } from './gamepad.js?v=6';
 import { ArModeV2 } from './ar.js?v=6';
 
