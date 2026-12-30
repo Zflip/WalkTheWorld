@@ -105,17 +105,17 @@ const WATER_FRAG = `
     float ripple = n1 * 0.50 + n2 * 0.32 + n3 * 0.18;
 
     // Perturbed water surface normal for crisp Fresnel reflections & sparkling sun glints
-    float nx = (vnoise(flowUv + vec2(0.18, 0.0)) - n1) * (0.9 + uWindStrength * 1.1) + (n3 - 0.5) * 0.35;
-    float nz = (vnoise(flowUv + vec2(0.0, 0.18)) - n1) * (0.9 + uWindStrength * 1.1) + (n2 - 0.5) * 0.35;
+    float nx = (vnoise(flowUv + vec2(0.16, 0.0)) - n1) * (0.75 + uWindStrength * 0.95) + (n3 - 0.5) * 0.28;
+    float nz = (vnoise(flowUv + vec2(0.0, 0.16)) - n1) * (0.75 + uWindStrength * 0.95) + (n2 - 0.5) * 0.28;
     vec3 N = normalize(vec3(nx, 1.0, nz));
 
     vec3 V = normalize(uCamPos - vWorldPos);
-    float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.6);
+    float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.2);
 
     float dayT = smoothstep(-0.08, 0.22, uSunElev);
-    vec3 deepCol    = mix(vec3(0.015, 0.045, 0.095), vec3(0.025, 0.18, 0.30), dayT);
-    vec3 shallowCol = mix(vec3(0.03, 0.09, 0.16), vec3(0.07, 0.42, 0.48), dayT);
-    vec3 skyRefl    = mix(vec3(0.04, 0.08, 0.16), vec3(0.42, 0.68, 0.94), dayT);
+    vec3 deepCol    = mix(vec3(0.025, 0.075, 0.155), vec3(0.025, 0.19, 0.32), dayT);
+    vec3 shallowCol = mix(vec3(0.045, 0.15, 0.24), vec3(0.07, 0.45, 0.52), dayT);
+    vec3 skyRefl    = mix(vec3(0.08, 0.15, 0.28), vec3(0.45, 0.72, 0.96), dayT);
 
     float shoreBand = 1.0 - smoothstep(0.40, 0.90, waterMask);
     vec3 col = mix(deepCol, shallowCol, shoreBand * 0.72 + ripple * 0.16);
@@ -153,8 +153,8 @@ export class WaterSystem {
     this.hasWaterLevel = false;
     this._time = 0;
 
-    // High-resolution local 3D water surface mesh (follows player X/Z seamlessly!)
-    const geo = new THREE.PlaneGeometry(4200, 4200, 128, 128);
+    // High-resolution silky-smooth local 3D water mesh (follows player X/Z seamlessly!)
+    const geo = new THREE.PlaneGeometry(2600, 2600, 144, 144);
     geo.rotateX(-Math.PI / 2);
 
     this.mat = new THREE.ShaderMaterial({
@@ -176,7 +176,7 @@ export class WaterSystem {
       },
       transparent: true,
       depthWrite: false,
-      side: THREE.DoubleSide,
+      side: THREE.FrontSide,
     });
 
     this.mesh = new THREE.Mesh(geo, this.mat);

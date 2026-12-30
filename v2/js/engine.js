@@ -144,8 +144,11 @@ export class WorldEngine {
     );
     this.camera.position.set(0, 60, 0);
 
-    // 3. Real Sun Directional Light + Soft Shadows + Hemisphere Sky Bounce
-    this.hemiLight = new THREE.HemisphereLight(0xaad2ff, 0x3b4454, 0.72);
+    // 3. Real Sun Directional Light + Soft Shadows + Hemisphere Sky Bounce + Clean Ambient Fill
+    this.ambientLight = new THREE.AmbientLight(0xdbeafe, 0.58);
+    this.scene.add(this.ambientLight);
+
+    this.hemiLight = new THREE.HemisphereLight(0xb8d9ff, 0x475569, 0.85);
     this.scene.add(this.hemiLight);
 
     this.sunLight = new THREE.DirectionalLight(0xfff5e4, 2.25);
@@ -457,9 +460,10 @@ export class WorldEngine {
     );
     this.sunLight.castShadow = this.quality !== 'mobile' && playerScale < 12 && dayT > 0.06;
 
-    this.hemiLight.intensity = THREE.MathUtils.lerp(0.26, 0.78, dayT);
+    this.hemiLight.intensity = THREE.MathUtils.lerp(0.62, 0.92, dayT);
+    this.ambientLight.intensity = THREE.MathUtils.lerp(0.55, 0.42, dayT);
     this.moonLight.position.copy(playerLocalPos).addScaledVector(moonDir, 100);
-    this.moonLight.intensity = (1 - dayT) * Math.max(0, moonDir.y) * 0.48;
+    this.moonLight.intensity = (1 - dayT) * Math.max(0.25, moonDir.y + 0.35) * 0.72;
 
     // Gentle aerial perspective fog (very light at ground level, zero haze in space!)
     if (this.scene.fog) {

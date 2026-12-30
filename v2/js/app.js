@@ -5,13 +5,13 @@
  */
 
 import { PRESET_LOCATIONS, STORAGE_KEYS } from './config.js';
-import { WorldEngine } from './engine.js';
+import { WorldEngine } from './engine.js?v=2';
 import { WorldMapDataEngine } from './mapdata.js';
 import { PhysicsEngine } from './physics.js';
-import { WaterSystem } from './water.js';
+import { WaterSystem } from './water.js?v=2';
 import { WeatherSystem } from './weather.js';
 import { HumanAvatarV2 } from './avatar.js';
-import { PlayerControllerV2 } from './player.js';
+import { PlayerControllerV2 } from './player.js?v=2';
 import { InputControllerV2 } from './controls.js';
 import { QuestSystem } from './quests.js';
 import { SoundEngineV2 } from './audio.js';

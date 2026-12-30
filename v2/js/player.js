@@ -74,6 +74,7 @@ export class PlayerControllerV2 {
 
     this._groundProbeTimer = 0;
     this._landingTimer = 0;
+    this._postLandingRefineUntil = 0;
     this._camPosScratch = new THREE.Vector3();
     this._camTargetScratch = new THREE.Vector3();
     this._rayOrigin = new THREE.Vector3();
@@ -117,11 +118,12 @@ export class PlayerControllerV2 {
     this.isSwimming = false;
     this.swimBlend = 0;
     this._landingTimer = 6.0;
-    this.pitchRad = THREE.MathUtils.degToRad(-12);
+    this._postLandingRefineUntil = performance.now() + 5500;
+    this.pitchRad = THREE.MathUtils.degToRad(-14);
 
     this.water?.resetWaterLevel();
     this.engine.recenterOrigin(this.latDeg, this.lonDeg, 0);
-    this.localPos.set(0, 65, 0); // Brief elevated hover while street 3D tiles stream directly underneath!
+    this.localPos.set(0, 120, 0); // Elevated hover while detailed street 3D tiles stream directly underneath!
     this._setHeadingFromDeg(headingDeg);
     this.mapData.updateForLocation(this.latDeg, this.lonDeg, true);
   }
@@ -353,17 +355,24 @@ export class PlayerControllerV2 {
       this.isSwimming = false;
     } else {
       this._groundProbeTimer += safeDt;
-      const probeInterval = this.hasGroundLock ? 0.05 : 0.12;
+      const refining = performance.now() < this._postLandingRefineUntil;
+      const probeInterval = this.hasGroundLock ? (refining ? 0.10 : 0.05) : 0.12;
       let groundY;
       if (this._groundProbeTimer >= probeInterval || !this.hasGroundLock) {
         this._groundProbeTimer = 0;
-        const probeTop = this.hasGroundLock
-          ? this.localPos.y + Math.max(4.0, HUMAN.MAX_STEP_UP * s + 1.5 * s)
-          : this.localPos.y + 350;
+        const probeTop = (!this.hasGroundLock || refining)
+          ? Math.max(this.localPos.y + 180, 260)
+          : this.localPos.y + Math.max(4.0, HUMAN.MAX_STEP_UP * s + 1.5 * s);
         groundY = this.engine.pickGroundLocalY(this.localPos.x, this.localPos.z, probeTop, probeTop + 500);
         if (Number.isFinite(groundY)) {
           this._cachedGroundY = groundY;
           this.water?.calibrateWaterElevation(groundY, this.currentSurface);
+          // During post-landing tile refinement, always rise cleanly onto newly streamed detailed street tiles!
+          if (refining && this.hasGroundLock && groundY > this.localPos.y + 0.35 && groundY < this.localPos.y + 90) {
+            this.localPos.y = groundY;
+            this.verticalVel = 0;
+            this.isGrounded = true;
+          }
         }
       } else {
         groundY = this._cachedGroundY;
@@ -371,14 +380,14 @@ export class PlayerControllerV2 {
 
       if (!this.hasGroundLock) {
         this._landingTimer -= safeDt;
-        if (Number.isFinite(groundY)) {
+        if (Number.isFinite(groundY) && this.engine.tilesLoadedCount >= 2) {
           this.localPos.y = groundY;
           this.verticalVel = 0;
           this.isGrounded = true;
           this.hasGroundLock = true;
           this._landingTimer = 0;
         } else if (this._landingTimer <= 0) {
-          this.localPos.y = 0;
+          this.localPos.y = Number.isFinite(groundY) ? groundY : 0;
           this.hasGroundLock = true;
           this.isGrounded = true;
         }
