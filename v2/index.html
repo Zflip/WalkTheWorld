@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="theme-color" content="#070b14" />
+  <link rel="icon" type="image/svg+xml" href="../icon.svg" />
+  <title>WalkTheWorld V2 — Next-Gen Three.js 3D Earth</title>
+  <link rel="stylesheet" href="./styles.css?v=1" />
+
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://esm.sh/three@0.172.0",
+        "three/addons/": "https://esm.sh/three@0.172.0/examples/jsm/",
+        "3d-tiles-renderer": "https://esm.sh/3d-tiles-renderer@0.4.8?external=three",
+        "3d-tiles-renderer/plugins": "https://esm.sh/3d-tiles-renderer@0.4.8/plugins?external=three",
+        "@dimforge/rapier3d-compat": "https://esm.sh/@dimforge/rapier3d-compat@0.14.0",
+        "@mapbox/vector-tile": "https://esm.sh/@mapbox/vector-tile@2.0.3",
+        "pbf": "https://esm.sh/pbf@4.0.1"
+      }
+    }
+  </script>
+</head>
+<body>
+  <!-- Mandatory Location Gate -->
+  <div id="doxGateOverlay" class="dox-gate-overlay hidden" role="alertdialog" aria-modal="true" aria-labelledby="doxGateHeading">
+    <div class="dox-gate-inner">
+      <h1 id="doxGateHeading" class="dox-gate-text">YOU MUST DOX YOURSELF TO PLAY WALK THE WORLD</h1>
+      <p id="doxGateSub" class="dox-gate-sub hidden"></p>
+      <button id="btnDoxRetry" class="dox-retry-btn" type="button">📍 Share My Location</button>
+    </div>
+  </div>
+
+  <!-- 3D Three.js WebGL2 Viewport -->
+  <div id="viewport" class="viewport" aria-label="WalkTheWorld V2 3D Viewport"></div>
+
+  <!-- Subtle Crosshair (Pointer Lock) -->
+  <div id="crosshair" class="crosshair hidden" aria-hidden="true"><span></span></div>
+
+  <!-- Toast Banner -->
+  <div id="statusToast" class="status-toast hidden" role="status" aria-live="polite">
+    <span class="toast-dot"></span>
+    <span id="statusToastText">Loading WalkTheWorld V2...</span>
+  </div>
+
+  <!-- Top HUD -->
+  <header id="topHud" class="top-hud hidden">
+    <div class="hud-group">
+      <button id="btnLocation" class="hud-pill" type="button" title="Teleport anywhere on Earth (M)">
+        <span>📍</span>
+        <span class="hud-loc-text">
+          <strong id="hudPlaceName">My Location</strong>
+          <small>V2 Engine · Three.js</small>
+        </span>
+      </button>
+
+      <div id="hudSurfacePill" class="surface-pill" title="Real-time OpenFreeMap pixel-exact surface detection">
+        <span id="hudSurfaceIcon">🌍</span>
+        <span id="hudSurfaceLabel">Syncing map...</span>
+      </div>
+    </div>
+
+    <div class="hud-group hud-center">
+      <div class="compass-pill" aria-label="Compass heading">
+        <strong id="hudHeadingDir">N</strong>
+        <span id="hudHeadingDeg">000°</span>
+      </div>
+    </div>
+
+    <div class="hud-group">
+      <button id="btnQuests" class="hud-icon-btn quest-btn" type="button" title="Real-World Map Quests (J)">
+        <span>🎯</span>
+      </button>
+      <button id="btnViewMode" class="hud-icon-btn active" type="button" title="Toggle 1st / 3rd Person (V)">
+        <span id="viewModeLabel">3P</span>
+      </button>
+      <button id="btnAudioMute" class="hud-icon-btn" type="button" title="Toggle Sound">
+        <span id="audioMuteLabel">🔊</span>
+      </button>
+      <a class="hud-icon-btn" href="../index.html?engine=classic" title="Switch to WalkTheWorld Classic (CesiumJS)">
+        <span>V1</span>
+      </a>
+      <button id="btnSettings" class="hud-icon-btn" type="button" title="Settings">
+        <span>⚙️</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- Compact Subbar (FPS, Sheckles, Expandable Info, Mobile Fullscreen) -->
+  <div id="hudSubbar" class="hud-subbar hidden">
+    <div id="hudFps" class="sub-badge fps-badge">-- FPS</div>
+    <div class="sub-badge sheckles-badge" title="Sheckles earned from real-world quests">🪙 <span id="hudShecklesVal">0</span></div>
+    <button id="btnInfoToggle" class="sub-btn" type="button" aria-expanded="false">
+      <span>Info</span>
+      <span id="infoChevron">▾</span>
+    </button>
+    <button id="btnFullscreen" class="sub-btn mobile-only" type="button" title="Fullscreen">
+      <span id="fullscreenIcon">⛶</span>
+      <span>Full</span>
+    </button>
+  </div>
+
+  <!-- Active Real-World POI Quest Tracker Banner -->
+  <div id="questHud" class="quest-hud hidden" aria-live="polite">
+    <div class="quest-hud-main">
+      <span id="questHudIcon" class="quest-hud-icon">☕</span>
+      <div class="quest-hud-meta">
+        <strong id="questHudTitle">Visit Nearest Cafe</strong>
+        <small id="questHudSub">Calculating distance...</small>
+      </div>
+    </div>
+    <button id="btnCancelQuest" class="quest-cancel-btn" type="button" title="Clear active quest">✕</button>
+  </div>
+
+  <!-- Expandable Telemetry & Live Semantic Map Info Box -->
+  <aside id="telemetryCard" class="telemetry-card hidden" aria-label="Player and live map telemetry">
+    <div class="tel-row"><span>Player Height</span><strong id="hudPlayerHeight">180 cm</strong></div>
+    <div class="tel-row"><span>Speed</span><strong id="hudSpeed">0.0 km/h</strong></div>
+    <div class="tel-row"><span>Steps</span><strong id="hudSteps">0</strong></div>
+    <div class="tel-row"><span>Elevation</span><strong id="hudElevation">0 m</strong></div>
+    <div class="tel-row"><span>Surface (Live Map)</span><strong id="hudSurfaceDetail">Land</strong></div>
+    <div class="tel-row"><span>Nearby Map POIs</span><strong id="hudPoiCount">0</strong></div>
+    <div class="tel-row"><span>Physics Engine</span><strong id="hudPhysicsState">Loading Rapier...</strong></div>
+    <div class="tel-row"><span>Weather</span><strong id="hudWeather">Syncing...</strong></div>
+  </aside>
+
+  <!-- Desktop Hint Bar -->
+  <div id="desktopHint" class="desktop-hint hidden">
+    <span>Click to lock mouse (or drag to look)</span>
+    <span class="sep">•</span>
+    <span><kbd>WASD</kbd> Walk</span>
+    <span><kbd>Shift</kbd> Run</span>
+    <span><kbd>Space</kbd> Jump / Vault</span>
+    <span><kbd>C</kbd> Crouch</span>
+    <span><kbd>Scroll</kbd>/<kbd>[ ]</kbd> Size</span>
+    <span><kbd>J</kbd> Quests</span>
+    <span><kbd>V</kbd> 1P/3P</span>
+    <span><kbd>F</kbd> Fly</span>
+    <span><kbd>G</kbd> Ground</span>
+    <span><kbd>M</kbd> Map</span>
+  </div>
+
+  <!-- Mobile Touch Controls -->
+  <div id="mobileControls" class="mobile-controls hidden">
+    <div id="lookZone" class="look-zone" aria-label="Drag anywhere to look"></div>
+    <div id="joystickZone" class="joystick-zone" aria-label="Movement joystick">
+      <div id="joystickBase" class="joystick-base">
+        <div id="joystickKnob" class="joystick-knob"></div>
+      </div>
+    </div>
+    <div class="mobile-actions">
+      <button id="mobBtnShrink" class="mob-btn mob-scale" type="button"><span>➖</span><small>Smaller</small></button>
+      <button id="mobBtnGrow" class="mob-btn mob-scale" type="button"><span>➕</span><small>Larger</small></button>
+      <button id="mobBtnSprint" class="mob-btn" type="button"><span>⚡</span><small>Run</small></button>
+      <button id="mobBtnJump" class="mob-btn mob-jump" type="button"><span>⬆️</span><small>Jump</small></button>
+    </div>
+  </div>
+
+  <!-- Real-World Maps Quest Modal -->
+  <div id="questModal" class="modal-backdrop hidden">
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="questModalTitle">
+      <div class="modal-header">
+        <div>
+          <span class="modal-badge">LIVE OPENFREEMAP POI ENGINE</span>
+          <h2 id="questModalTitle">🎯 Real-World Map Quests</h2>
+          <p class="modal-sub">Every cafe, park, restaurant &amp; landmark below is live from real-world map data around you!</p>
+        </div>
+        <button id="btnCloseQuests" class="modal-close" type="button" aria-label="Close">✕</button>
+      </div>
+
+      <div class="quest-quick-grid">
+        <button class="quest-quick-btn" data-cat="cafe" type="button">☕ Nearest Cafe</button>
+        <button class="quest-quick-btn" data-cat="park" type="button">🌳 Nearest Park</button>
+        <button class="quest-quick-btn" data-cat="restaurant" type="button">🍽️ Nearest Food</button>
+        <button class="quest-quick-btn" data-cat="landmark" type="button">🏛️ Nearest Landmark</button>
+        <button class="quest-quick-btn" data-cat="shop" type="button">🛍️ Nearest Shop</button>
+        <button class="quest-quick-btn" data-cat="" type="button">✨ Random Nearby</button>
+      </div>
+
+      <h3 class="section-label">Nearby Real-World Places (<span id="questModalPoiCount">0</span>)</h3>
+      <div id="questPoiList" class="poi-list"></div>
+    </div>
+  </div>
+
+  <!-- Settings Modal -->
+  <div id="settingsModal" class="modal-backdrop hidden">
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+      <div class="modal-header">
+        <div>
+          <span class="modal-badge">WALKTHEWORLD V2 · THREE.JS + RAPIER</span>
+          <h2 id="settingsTitle">Settings</h2>
+        </div>
+        <button id="btnCloseSettings" class="modal-close" type="button" aria-label="Close">✕</button>
+      </div>
+
+      <div class="settings-grid">
+        <label class="setting-row">
+          <span>Walking Speed Multiplier</span>
+          <select id="selectSpeedMult" class="input-field">
+            <option value="1" selected>1× Default (10 km/h walk / 20 km/h run)</option>
+            <option value="2.5">2.5× Brisk Explore</option>
+            <option value="6">6× City Runner</option>
+            <option value="15">15× Super Speed</option>
+          </select>
+        </label>
+
+        <label class="setting-row">
+          <span>Graphics Detail (3D Tiles &amp; Shadows)</span>
+          <select id="selectQuality" class="input-field">
+            <option value="auto" selected>Auto (60 FPS Balanced)</option>
+            <option value="high">High Detail (Ultra 3D Tiles + Shadows)</option>
+            <option value="balanced">Medium</option>
+            <option value="mobile">Performance (Max FPS / No Shadows)</option>
+          </select>
+        </label>
+
+        <label class="setting-row">
+          <div class="slider-top"><span>Field of View (FOV)</span><strong id="fovValueLabel">90°</strong></div>
+          <input id="sliderFov" type="range" min="45" max="115" step="1" value="90" />
+        </label>
+
+        <label class="setting-row">
+          <div class="slider-top"><span>Look Sensitivity</span><strong id="sensValueLabel">1.0×</strong></div>
+          <input id="sliderSensitivity" type="range" min="0.2" max="3.0" step="0.1" value="1.0" />
+        </label>
+
+        <label class="setting-row">
+          <div class="slider-top"><span>Cloud Transparency</span><strong id="cloudTransValueLabel">60%</strong></div>
+          <input id="sliderCloudTrans" type="range" min="0" max="100" step="1" value="60" />
+        </label>
+
+        <label class="setting-toggle">
+          <span>Rain &amp; Snow Cloud Colors (Top Layer Blue / Pink)</span>
+          <input id="checkCloudPrecip" type="checkbox" />
+        </label>
+
+        <label class="setting-toggle">
+          <span>Walking Head Bob (1P)</span>
+          <input id="checkHeadBob" type="checkbox" checked />
+        </label>
+
+        <label class="setting-toggle">
+          <span>Force Touch Controls on Desktop</span>
+          <input id="checkForceTouch" type="checkbox" />
+        </label>
+      </div>
+    </div>
+  </div>
+
+  <!-- Teleport / World Map Modal -->
+  <div id="teleportModal" class="modal-backdrop hidden">
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="tpTitle">
+      <div class="modal-header">
+        <div>
+          <span class="modal-badge">EXPLORE EARTH IN 3D</span>
+          <h2 id="tpTitle">Teleport Anywhere</h2>
+        </div>
+        <button id="btnCloseTeleport" class="modal-close" type="button" aria-label="Close">✕</button>
+      </div>
+
+      <form id="searchForm" class="search-row">
+        <input id="inputSearchPlace" class="input-field" type="text" placeholder="Search any city, address, lake, forest, or cafe..." autocomplete="off" />
+        <button class="btn-primary" type="submit">Go</button>
+      </form>
+      <div id="searchFeedback" class="search-feedback hidden"></div>
+
+      <div class="tp-quick-row">
+        <button id="btnMyGps" class="btn-ghost" type="button">📍 My GPS Location</button>
+        <button id="btnSnapGround" class="btn-ghost" type="button">⬇️ Snap to Ground</button>
+      </div>
+
+      <h3 class="section-label">Featured 3D Destinations (Water, Forests &amp; Cafes)</h3>
+      <div id="presetGrid" class="preset-grid"></div>
+    </div>
+  </div>
+
+  <script type="module" src="./js/app.js?v=1"></script>
+</body>
+</html>
